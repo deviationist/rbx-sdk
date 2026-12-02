@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/rbx-sdk", "tools/rbx-golden"]
+default-members = ["crates/rbx-sdk"]
+
+[workspace.package]
+edition = "2021"
+license = "GPL-2.0-or-later"
+version = "0.1.0-alpha.1"
+
+[workspace.dependencies]
+# The upstream pin: the only place it is written in a manifest.
+rbl-analysis = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
+rbl-audio = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
+rbl-db = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
+rbl-index = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+
+# Upstream's own reason: DSP is unusable in debug builds.
+[profile.dev.package."*"]
+opt-level = 2

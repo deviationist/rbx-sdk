@@ -1,0 +1,28 @@
+[package]
+name = "rbx-golden"
+description = "Dev-only golden tool: baselines, regression compare, agreement with a library copy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+reference = ["dep:rbl-db", "dep:rbl-index"]
+
+[dependencies]
+rbx-sdk = { path = "../../crates/rbx-sdk" }
+serde.workspace = true
+serde_json.workspace = true
+rbl-db = { workspace = true, optional = true }
+rbl-index = { workspace = true, optional = true }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+# print_stdout is allowed here: this is a command-line tool.

@@ -1,0 +1,28 @@
+[package]
+name = "rbx-sdk"
+description = "Headless analysis (BPM and beat grid, key, waveform) on the Rekordbox library crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rbx_sdk"
+
+[features]
+# Exposes the `testing` module (generated audio and a WAV writer).
+test-support = []
+
+[dependencies]
+rbl-analysis.workspace = true
+rbl-audio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Turns on `testing` for the integration tests (tests/*.rs).
+rbx-sdk = { path = ".", features = ["test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
