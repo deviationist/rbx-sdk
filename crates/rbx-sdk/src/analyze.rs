@@ -67,22 +67,17 @@ pub fn analyze_samples(
         panicked: None,
     };
     if options.steps.contains(Step::Waveform) {
-        let mut sink = WaveformSink::new(sample_rate, Some(samples.len() as u64));
         let pushed = catch_unwind(AssertUnwindSafe(|| {
-            // upstream's conversion: clamp(-1, 1) * 32768, saturating
+            let mut sink = WaveformSink::new(sample_rate, Some(samples.len() as u64));
             let mut frames: Vec<[i16; 2]> = Vec::with_capacity(4096);
             for chunk in samples.chunks(4096) {
-                frames.clear();
-                #[allow(clippy::cast_possible_truncation)]
-                frames.extend(chunk.iter().map(|s| {
-                    let v = (s.clamp(-1.0, 1.0) * 32768.0) as i16;
-                    [v, v]
-                }));
+                to_stereo_i16(chunk, &mut frames);
                 sink.push(&frames);
             }
+            sink
         }));
         match pushed {
-            Ok(()) => slot.sink = Some(sink),
+            Ok(sink) => slot.sink = Some(sink),
             Err(p) => slot.panicked = Some(panic_message(&*p)),
         }
     }
@@ -94,9 +89,21 @@ pub fn analyze_samples(
         head,
         sample_rate,
         source_channels: 1,
+        total_frames: samples.len() as u64,
         duration_ms: frames_to_ms(samples.len() as u64, sample_rate),
     };
     Ok(assemble("", &decoded, slot, options))
+}
+
+/// Mono samples as upstream's stereo `i16` frames: `clamp(-1, 1) * 32768`,
+/// saturating, both channels equal.
+fn to_stereo_i16(chunk: &[f32], out: &mut Vec<[i16; 2]>) {
+    out.clear();
+    #[allow(clippy::cast_possible_truncation)]
+    out.extend(chunk.iter().map(|s| {
+        let v = (s.clamp(-1.0, 1.0) * 32768.0) as i16;
+        [v, v]
+    }));
 }
 
 /// Runs the asked-for steps on a decoded file and builds the result.
@@ -110,7 +117,14 @@ fn assemble(
     let want_key = options.steps.contains(Step::Key);
     let head = decoded.head.as_slice();
     let rate = decoded.sample_rate;
-    let run_bpm = || bpm::bpm(head, rate, decoded.duration_ms, options);
+    let run_bpm = || {
+        bpm::bpm(
+            head,
+            rate,
+            decoded.truncated.then(|| decoded.duration_secs()),
+            options,
+        )
+    };
     let run_key = || key::key(head, rate);
     let (bpm_out, key_out): (Option<StepOutcome<BpmGrid>>, Option<StepOutcome<KeyResult>>) =
         if want_bpm && want_key {
@@ -166,5 +180,53 @@ fn assemble(
         bpm: bpm_out,
         key: key_out,
         waveform: waveform_out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::StepOutcome;
+
+    #[test]
+    fn full_scale_samples_saturate() {
+        let mut out = Vec::new();
+        to_stereo_i16(&[1.0, -1.0, 2.0, -3.0, 0.0, 0.5], &mut out);
+        assert_eq!(
+            out,
+            vec![
+                [32767, 32767],
+                [-32768, -32768],
+                [32767, 32767],
+                [-32768, -32768],
+                [0, 0],
+                [16384, 16384]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_panicked_sink_fails_the_waveform_step_only() {
+        let options = AnalyzeOptions {
+            steps: "waveform".parse().unwrap(),
+            ..AnalyzeOptions::default()
+        };
+        let decoded = Decoded {
+            head: vec![0.0; 100],
+            sample_rate: 8000,
+            source_channels: 1,
+            total_frames: 100,
+            duration_ms: 13,
+            truncated: false,
+        };
+        let slot = SinkSlot {
+            sink: None,
+            panicked: Some("boom".into()),
+        };
+        let a = assemble("x", &decoded, slot, &options);
+        assert!(
+            matches!(a.waveform, Some(StepOutcome::Failed { ref message }) if message == "boom")
+        );
+        assert!(a.bpm.is_none() && a.key.is_none());
     }
 }

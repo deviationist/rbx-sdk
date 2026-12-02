@@ -57,7 +57,28 @@ pub(crate) fn decode(
 /// The pass itself, generic over what receives the stereo frames: `open` runs
 /// once with the rate and the container's frame estimate, `push` for every
 /// chunk. Returns what `open` made.
+///
+/// A panic anywhere in the pass (symphonia on a malformed file, the sink
+/// factory, a push) is caught and becomes an `unreadable` failure for this
+/// file, so one bad file never ends a batch.
 pub(crate) fn decode_with<S>(
+    path: &Path,
+    max_analysis_secs: f64,
+    open: impl FnOnce(u32, Option<u64>) -> S,
+    push: impl FnMut(&mut S, &[[i16; 2]]),
+) -> Result<(Decoded, S), AnalyzeError> {
+    catch_unwind(AssertUnwindSafe(|| {
+        decode_inner(path, max_analysis_secs, open, push)
+    }))
+    .unwrap_or_else(|p| {
+        Err(AnalyzeError::Decode {
+            kind: ErrorKind::Unreadable,
+            message: format!("the decoder panicked: {}", panic_message(&*p)),
+        })
+    })
+}
+
+fn decode_inner<S>(
     path: &Path,
     max_analysis_secs: f64,
     open: impl FnOnce(u32, Option<u64>) -> S,
@@ -88,6 +109,7 @@ pub(crate) fn decode_with<S>(
         head,
         sample_rate: rate,
         source_channels: stream.source_channels(),
+        total_frames: total,
         duration_ms: frames_to_ms(total, rate),
         truncated,
     };
@@ -148,6 +170,21 @@ mod tests {
         assert_eq!(d.head.len(), 3 * 8000);
         assert_eq!(frames, 3 * 8000);
         assert_eq!(d.duration_ms, d.analyzed_ms());
+    }
+
+    #[test]
+    fn a_panic_in_the_pass_is_an_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = wav(dir.path(), 2.0, 8000, 1);
+        let e = decode_with(&p, 5.0, |_, _| (), |(), _| panic!("boom"))
+            .err()
+            .unwrap();
+        assert_eq!(e.info().kind, ErrorKind::Unreadable);
+        assert!(e.to_string().contains("boom"));
+        let e = decode_with(&p, 5.0, |_, _| -> () { panic!("in open") }, |(), _| {})
+            .err()
+            .unwrap();
+        assert_eq!(e.info().kind, ErrorKind::Unreadable);
     }
 
     #[test]

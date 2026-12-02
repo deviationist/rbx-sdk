@@ -14,13 +14,21 @@ pub(crate) struct Decoded {
     pub head: Vec<f32>,
     pub sample_rate: u32,
     pub source_channels: u16,
-    /// The whole file, counted while decoding.
+    /// Frames in the whole file, counted while decoding.
+    pub total_frames: u64,
+    /// The whole file in milliseconds (rounded from `total_frames`).
     pub duration_ms: u64,
     /// The file is longer than the head.
     pub truncated: bool,
 }
 
 impl Decoded {
+    /// The exact length in seconds, for `extend_to`.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn duration_secs(&self) -> f64 {
+        self.total_frames as f64 / f64::from(self.sample_rate.max(1))
+    }
+
     /// Length of the head in milliseconds.
     pub(crate) fn analyzed_ms(&self) -> u64 {
         frames_to_ms(self.head.len() as u64, self.sample_rate)

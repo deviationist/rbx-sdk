@@ -28,19 +28,20 @@ pub(crate) fn upstream_options(options: &AnalyzeOptions) -> AnalysisOptions {
     up
 }
 
-/// Detection on the head, `extend_to(duration)` when the head is shorter than
-/// the file, conversion. A panic upstream is a `Failed` step.
+/// Detection on the head, `extend_to(extend_to_secs)` when given (the file is
+/// longer than the head; the exact length, frames over rate), conversion. A panic upstream is a `Failed` step.
 pub(crate) fn bpm(
     head: &[f32],
     sample_rate: u32,
-    duration_ms: u64,
+    extend_to_secs: Option<f64>,
     options: &AnalyzeOptions,
 ) -> StepOutcome<BpmGrid> {
     let up = upstream_options(options);
     let run = catch_unwind(AssertUnwindSafe(|| {
         let mut tempo = rbl_analysis::analyse_grid_with(head, sample_rate, up);
-        #[allow(clippy::cast_precision_loss)]
-        tempo.extend_to(duration_ms as f64 / 1000.0);
+        if let Some(end) = extend_to_secs {
+            tempo.extend_to(end);
+        }
         tempo
     }));
     match run {
