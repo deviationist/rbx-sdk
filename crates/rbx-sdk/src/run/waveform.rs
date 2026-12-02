@@ -27,6 +27,7 @@ impl WaveformSink {
         let waves = self.creator.finish();
         let mut overview = triples(&waves.pwv6);
         if overview.is_empty() {
+            // Same as a silent file: 1,200 zero columns.
             overview = vec![[0; 3]; OVERVIEW_COLUMNS];
         }
         WaveformResult {
@@ -42,7 +43,11 @@ fn triples(bytes: &[u8]) -> Vec<[u8; 3]> {
 }
 
 #[cfg(test)]
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 mod tests {
     use super::*;
 
@@ -117,5 +122,37 @@ mod tests {
         assert_eq!(flat(&r.overview), w.pwv6);
         assert_eq!(flat(&r.detail.unwrap()), w.pwv7);
         assert_eq!(r.gain_percent, w.pwvc);
+    }
+
+    #[test]
+    fn detail_length_for_partial_second() {
+        let mut frames = signal(2, Some((0.5, 1.0)), 10_000.0);
+        frames.extend(std::iter::repeat_n([0i16, 0], 300));
+        let d = run(&frames, true).detail.expect("detail");
+        let want = (frames.len() as f64 * 150.0 / f64::from(RATE)).ceil() as usize;
+        assert_eq!(d.len(), want);
+    }
+
+    #[test]
+    fn gain_for_silence_and_zero_frames() {
+        assert_eq!(
+            run(&signal(20, None, 0.0), false).gain_percent,
+            [300, 300, 500]
+        );
+        assert_eq!(run(&[], false).gain_percent, [300, 300, 500]);
+    }
+
+    #[test]
+    fn expected_frames_is_only_a_hint() {
+        let frames = signal(5, Some((1.0, 2.0)), 12_000.0);
+        let go = |claim: Option<u64>| {
+            let mut sink = WaveformSink::new(RATE, claim);
+            sink.push(&frames);
+            sink.finish(true)
+        };
+        let right = go(Some(frames.len() as u64));
+        assert_eq!(go(None), right);
+        assert_eq!(go(Some(10)), right);
+        assert_eq!(go(Some(frames.len() as u64 * 10)), right);
     }
 }
