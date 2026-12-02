@@ -18,8 +18,9 @@ Status: being planned. See `docs/plans/`.
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.
 
-Heads sit on top: the `rbx` CLI with JSON output first, so other programs can
-call it as a separate process.
+This repo is the library only. Anything that uses it (a CLI, a service, an
+integration in another app) lives in its own repo and depends on this one as
+a git dependency pinned to a tag.
 
 ## Tracking upstream
 
