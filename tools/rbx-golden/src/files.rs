@@ -1,6 +1,7 @@
 //! The golden files under `$RBX_GOLDEN_DIR`. They name private files and
 //! derive from copyrighted audio, so they are never committed.
 #![allow(dead_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::BTreeMap;
 
@@ -19,7 +20,7 @@ pub struct CorpusEntry {
     /// Relative to `RBX_GOLDEN_AUDIO_ROOT`.
     pub path: String,
     pub size: u64,
-    pub mtime_ns: i128,
+    pub mtime_ns: i64,
     /// Overrides path and name matching in `reference`.
     pub content_id: Option<String>,
 }
@@ -28,7 +29,7 @@ pub struct CorpusEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint {
     pub size: u64,
-    pub mtime_ns: i128,
+    pub mtime_ns: i64,
 }
 
 /// `baselines/<upstream-tag>/<set>.json`. Old baselines are kept.

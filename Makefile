@@ -2,6 +2,8 @@
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
         mirror-sync canary bump
 
+# Extra flags for rbx-golden: make golden-compare ARGS="--set rbxport"
+ARGS ?=
 GOLDEN = cargo run --locked -q -p rbx-golden
 GOLDEN_REF = cargo run --locked -q -p rbx-golden --features reference
 
@@ -9,7 +11,7 @@ GOLDEN_REF = cargo run --locked -q -p rbx-golden --features reference
 # in the PR; the reviewer reruns it.
 check:
 	cargo fmt --check
-	cargo clippy --locked -p rbx-sdk -p rbx-golden -- -D warnings
+	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden --features rbx-sdk/test-support -- -D warnings
 	cargo test --locked -p rbx-sdk -p rbx-golden
 	$(MAKE) test-scripts
 
@@ -24,19 +26,19 @@ fmt:
 	cargo fmt
 
 golden-corpus:
-	$(GOLDEN) -- corpus
+	$(GOLDEN) -- corpus $(ARGS)
 
 golden-baseline:
-	$(GOLDEN) -- baseline
+	$(GOLDEN) -- baseline $(ARGS)
 
 golden-compare:
-	$(GOLDEN) -- compare
+	$(GOLDEN) -- compare $(ARGS)
 
 golden-reference:
-	$(GOLDEN_REF) -- reference
+	$(GOLDEN_REF) -- reference $(ARGS)
 
 golden-agree:
-	$(GOLDEN) -- agree
+	$(GOLDEN) -- agree $(ARGS)
 
 mirror-sync:
 	scripts/mirror-sync.sh

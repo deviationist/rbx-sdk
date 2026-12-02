@@ -38,8 +38,8 @@ There is no CI. Before a PR merges, its author runs
 make check
 ```
 
-(`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, and the script
-tests) and puts the result in the PR. The reviewer reruns it before approving.
+(`cargo fmt --check`, `cargo clippy --all-targets -D warnings` over the
+library and the golden tool, `cargo test`, and the script tests) and puts the result in the PR. The reviewer reruns it before approving.
 
 ## Environment
 
@@ -65,6 +65,10 @@ Every variable, once. The same list with placeholder values is in
 Upstream crates come from the mirror over SSH, so cargo needs
 `git-fetch-with-cli = true` (set in `.cargo/config.toml`) and an SSH key that
 can read the mirror. Every build uses `--locked`.
+
+A project that depends on `rbx-sdk` by git over SSH needs the same
+`[net] git-fetch-with-cli = true` in **its own** cargo config: cargo does not
+read a dependency's `.cargo/config.toml`.
 
 ## Docs
 

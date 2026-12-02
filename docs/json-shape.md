@@ -18,6 +18,9 @@ One per file. The `status` field tells the two apart.
 
 `error` is `{ "kind": "not_found" | "unreadable" | "unsupported" | "invalid_options" | "internal", "message": string }`.
 
+The set of `kind` values may grow (the Rust enum is `#[non_exhaustive]`):
+consumers must tolerate an unknown `kind`.
+
 A file that cannot be decoded is a `failed` file outcome, never a failed step.
 
 ### `analyzed`
@@ -43,6 +46,14 @@ A file that cannot be decoded is a `failed` file outcome, never a failed step.
 `provenance` holds everything that changes a result and nothing that does not
 (no timings): `sdk_version`, `upstream_tag`, `preset` (`rekordbox` | `rbxport`),
 `min_bpm`, `max_bpm`, `high_precision`, `max_analysis_secs`.
+
+## Present, absent and null
+
+- A **step key** (`bpm`, `key`, `waveform`) on an analyzed file is **absent**
+  when the step was not requested.
+- Fields inside a step result are **always present**. `bpm.beats` and
+  `waveform.detail` are `null` when not asked for (`include_beats` false,
+  `waveform_detail` false).
 
 ## Step outcome
 
@@ -104,12 +115,11 @@ There is no confidence value: upstream has none.
 |---|---|---|
 | `overview` | array | 1,200 columns of `[low, mid, high]` |
 | `gain_percent` | array | per-band gain, three values |
-| `detail_per_sec` | number or `null` | `150.0` when `detail` is present |
-| `detail` | array or `null` | `[low, mid, high]` at 150 per second; only when asked for |
+| `detail` | array or `null` | `[low, mid, high]` at a constant 150 columns per second (PWV7); `null` unless asked for |
 
 ```json
 { "status": "ok", "overview": [[1, 2, 3]], "gain_percent": [100, 110, 120],
-  "detail_per_sec": null, "detail": null }
+  "detail": null }
 ```
 
 (A real overview has 1,200 columns.)

@@ -135,8 +135,6 @@ pub struct WaveformResult {
     pub overview: Vec<[u8; 3]>,
     /// Per-band gain (PWVC).
     pub gain_percent: [u16; 3],
-    /// 150.0 when `detail` is present.
-    pub detail_per_sec: Option<f64>,
-    /// PWV7, only with `waveform_detail`.
+    /// PWV7 at 150 columns per second; `None` unless `waveform_detail`.
     pub detail: Option<Vec<[u8; 3]>>,
 }

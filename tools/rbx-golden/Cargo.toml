@@ -16,6 +16,12 @@ serde_json.workspace = true
 rbl-db = { workspace = true, optional = true }
 rbl-index = { workspace = true, optional = true }
 
+[dev-dependencies]
+tempfile.workspace = true
+rbx-sdk = { path = "../../crates/rbx-sdk", features = ["test-support"] }
+
+# Keep this block in sync with `[workspace.lints]` in the root Cargo.toml
+# (only `print_stdout` differs: this is a command-line tool).
 [lints.rust]
 unsafe_code = "deny"
 

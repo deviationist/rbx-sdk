@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 /// What kind of failure a file or a call ended in. Stable: it is in the JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ErrorKind {
     /// The file does not exist.
     NotFound,
@@ -28,6 +29,7 @@ pub struct ErrorInfo {
 
 /// Every way a call into the SDK can fail.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum AnalyzeError {
     #[error("invalid options: {0}")]
     InvalidOptions(String),

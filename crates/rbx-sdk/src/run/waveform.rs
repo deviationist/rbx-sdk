@@ -20,7 +20,6 @@ impl WaveformSink {
         WaveformResult {
             overview: Vec::new(),
             gain_percent: [0; 3],
-            detail_per_sec: detail.then_some(150.0),
             detail: detail.then(Vec::new),
         }
     }

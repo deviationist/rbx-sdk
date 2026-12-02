@@ -1,6 +1,6 @@
 //! Pin checks: the version constant and the toolchain file agree with the
 //! workspace pin.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,20 +12,30 @@ fn workspace_root() -> PathBuf {
         .unwrap()
 }
 
-/// The `tag` or `rev` value of the `rbl-analysis` entry in the workspace
-/// manifest (a canary `rev` build rewrites it).
-fn pin_value(manifest: &str) -> String {
-    let line = manifest
+/// Value of `key = "..."` on a manifest line.
+fn quoted(line: &str, key: &str) -> Option<String> {
+    let start = line.find(&format!("{key} = \""))? + key.len() + 4;
+    let rest = &line[start..];
+    Some(rest[..rest.find('"')?].to_string())
+}
+
+/// Every `rbl-*` git dependency in the workspace manifest as (name, url,
+/// tag-or-rev). A canary `rev` build rewrites the tag to a rev.
+fn rbl_pins(manifest: &str) -> Vec<(String, String, String)> {
+    let pins: Vec<_> = manifest
         .lines()
-        .find(|l| l.trim_start().starts_with("rbl-analysis") && l.contains("git"))
-        .expect("rbl-analysis pin line in the workspace Cargo.toml");
-    for key in ["tag", "rev"] {
-        if let Some(i) = line.find(&format!("{key} = \"")) {
-            let rest = &line[i + key.len() + 4..];
-            return rest[..rest.find('"').unwrap()].to_string();
-        }
-    }
-    panic!("no tag or rev in {line}");
+        .filter(|l| l.starts_with("rbl-") && l.contains("git ="))
+        .map(|l| {
+            let name = l.split([' ', '=']).next().unwrap().to_string();
+            let url = quoted(l, "git").expect("git url");
+            let rev = quoted(l, "tag")
+                .or_else(|| quoted(l, "rev"))
+                .expect("tag or rev");
+            (name, url, rev)
+        })
+        .collect();
+    assert!(!pins.is_empty(), "no rbl-* pins found");
+    pins
 }
 
 fn channel(toolchain_toml: &str) -> String {
@@ -50,7 +60,13 @@ fn host_triple() -> String {
 #[test]
 fn upstream_tag_matches_the_workspace_pin() {
     let manifest = std::fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
-    assert_eq!(rbx_sdk::UPSTREAM_TAG, pin_value(&manifest));
+    let pins = rbl_pins(&manifest);
+    let (_, url0, rev0) = &pins[0];
+    for (name, url, rev) in &pins {
+        assert_eq!(url, url0, "{name} uses a different git URL");
+        assert_eq!(rev, rev0, "{name} uses a different tag or rev");
+    }
+    assert_eq!(rbx_sdk::UPSTREAM_TAG, rev0);
 }
 
 #[test]

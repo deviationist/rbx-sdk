@@ -1,7 +1,7 @@
 //! Shape lock: a hand-built outcome per variant serialises to exactly the
 //! fixture and round-trips. Any change here is a deliberate fixture edit in
 //! the same PR (see `docs/json-shape.md`, versioning rule).
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)] // one data table
 
 use rbx_sdk::{
     AudioInfo, BpmGrid, ErrorInfo, ErrorKind, FileAnalysis, FileFailure, FileOutcome, GridBeat,
@@ -79,7 +79,6 @@ fn outcomes() -> Vec<(&'static str, FileOutcome)> {
         waveform: Some(StepOutcome::Ok(WaveformResult {
             overview: vec![[1, 2, 3], [4, 5, 6]],
             gain_percent: [100, 110, 120],
-            detail_per_sec: Some(150.0),
             detail: Some(vec![[7, 8, 9]]),
         })),
         ..analysis()
@@ -118,7 +117,6 @@ fn outcomes() -> Vec<(&'static str, FileOutcome)> {
         waveform: Some(StepOutcome::Ok(WaveformResult {
             overview: vec![],
             gain_percent: [0, 0, 0],
-            detail_per_sec: None,
             detail: None,
         })),
         ..analysis()

@@ -106,7 +106,7 @@ impl FromStr for StepSet {
                 "phrase" | "vocal" => {
                     return Err(AnalyzeError::UnavailableStep {
                         step: name,
-                        reason: format!("upstream has only a stub at {}", crate::UPSTREAM_TAG),
+                        reason: format!("upstream has only a stub (at {})", crate::UPSTREAM_TAG),
                     });
                 }
                 _ => return Err(AnalyzeError::UnknownStep(name)),
@@ -270,7 +270,7 @@ mod tests {
             match name.parse::<StepSet>() {
                 Err(AnalyzeError::UnavailableStep { step, reason }) => {
                     assert_eq!(step, name);
-                    assert!(reason.contains("v1.11.0"), "{reason}");
+                    assert!(reason.contains(crate::UPSTREAM_TAG), "{reason}");
                 }
                 other => panic!("{other:?}"),
             }

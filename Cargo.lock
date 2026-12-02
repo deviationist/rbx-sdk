@@ -1004,6 +1004,7 @@ dependencies = [
  "rbx-sdk",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
