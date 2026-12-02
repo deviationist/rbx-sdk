@@ -106,7 +106,7 @@ asks for a contract change.
 ## The merge gate
 
 There is no CI. Before a PR merges, its builder runs `make check` (`cargo fmt
---check`, `cargo clippy --locked -p rbx-sdk -p rbx-golden -- -D warnings`,
+--check`, `cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden --features rbx-sdk/test-support -- -D warnings` (tests are linted; the `reference` feature is not enabled, it builds SQLCipher),
 `cargo test --locked -p rbx-sdk -p rbx-golden`, `make test-scripts`) and puts
 the result in the PR. The reviewer reruns it before approving. `README.md`
 states this rule. Heavier, local-only runs (`--features reference`, golden
@@ -216,7 +216,6 @@ pub enum Mode { Major, Minor }
 pub struct WaveformResult {
     pub overview: Vec<[u8; 3]>,        // 1,200 columns of [low, mid, high] (PWV6)
     pub gain_percent: [u16; 3],        // per-band gain (PWVC)
-    pub detail_per_sec: Option<f64>,   // 150.0 when detail is present
     pub detail: Option<Vec<[u8; 3]>>,  // PWV7, only with waveform_detail
 }
 ```
@@ -373,7 +372,9 @@ Branch `feat/phase-1-analysis-engine`. Agent: `builder`; escalate to
 `builder-deep` if the decode loop's head/tail behaviour fails its tests twice.
 
 Owns: `crates/rbx-sdk/src/analyze.rs`, `src/run/mod.rs`, `src/run/decode.rs`,
-`src/run/bpm.rs`, `src/run/key.rs`, `crates/rbx-sdk/tests/{engine,bpm_key,decode}.rs`.
+`src/run/bpm.rs`, `src/run/key.rs`, `crates/rbx-sdk/tests/{engine,bpm_key}.rs`. Tests of internals (the decode loop)
+live in `#[cfg(test)] mod tests` inside the `run/*.rs` file; `tests/*.rs` use
+only the public API.
 
 Delivers:
 - One decode pass (`MonoStream::open`, `next_frames`), **always to the end of
@@ -423,13 +424,14 @@ Proof: `make check`.
 
 Branch `feat/phase-1-analysis-waveform`. Agent: `builder`.
 
-Owns: `crates/rbx-sdk/src/run/waveform.rs`, `crates/rbx-sdk/tests/waveform.rs`.
+Owns: `crates/rbx-sdk/src/run/waveform.rs` (its tests are a `#[cfg(test)] mod
+tests` in that file, since the sink is `pub(crate)`).
 
 Delivers: `WaveformSink` over `wave_creator::WaveCreator` (`reserve` from
 expected frames); `finish` regroups `pwv6` into 1,200 `[low, mid, high]`,
 `pwvc` into `gain_percent`, and `pwv7` into detail only when asked.
 
-Tests (call the sink directly; no engine needed):
+Tests (in-file, call the sink directly; no engine needed):
 - Silence: 1,200 overview columns, all zero.
 - A 1 s burst at 10 s of a 20 s signal: 1,200 columns over 20 s is 60 columns
   a second, so the burst covers columns about 600 to 660. Non-zero columns

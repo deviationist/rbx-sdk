@@ -1,0 +1,146 @@
+{
+  "analyzed_all_ok": {
+    "status": "analyzed",
+    "schema_version": 1,
+    "path": "a.wav",
+    "audio": {
+      "sample_rate": 44100,
+      "source_channels": 2,
+      "duration_ms": 30000,
+      "analyzed_ms": 30000,
+      "truncated": false
+    },
+    "provenance": {
+      "sdk_version": "0.1.0-alpha.1",
+      "upstream_tag": "v1.11.0",
+      "preset": "rekordbox",
+      "min_bpm": 70.0,
+      "max_bpm": 180.0,
+      "high_precision": true,
+      "max_analysis_secs": 1800.0
+    },
+    "bpm": {
+      "status": "ok",
+      "bpm": 128.0,
+      "bpm_x100": 12800,
+      "confidence": 0.97,
+      "constant_tempo": true,
+      "first_beat_ms": 12.5,
+      "segments": [
+        { "from_ms": 0.0, "to_ms": 30000.0, "bpm": 128.0, "first_beat_ms": 12.5 }
+      ],
+      "beats": [
+        { "time_ms": 12, "number": 1, "bpm_x100": 12800 },
+        { "time_ms": 481, "number": 2, "bpm_x100": 12800 }
+      ]
+    },
+    "key": {
+      "status": "ok",
+      "name": "Am",
+      "tonic": 9,
+      "mode": "minor",
+      "camelot": "8A"
+    },
+    "waveform": {
+      "status": "ok",
+      "overview": [[1, 2, 3], [4, 5, 6]],
+      "gain_percent": [100, 110, 120],
+      "detail": [[7, 8, 9]]
+    }
+  },
+  "analyzed_not_found_and_failed": {
+    "status": "analyzed",
+    "schema_version": 1,
+    "path": "a.wav",
+    "audio": {
+      "sample_rate": 44100,
+      "source_channels": 2,
+      "duration_ms": 30000,
+      "analyzed_ms": 30000,
+      "truncated": false
+    },
+    "provenance": {
+      "sdk_version": "0.1.0-alpha.1",
+      "upstream_tag": "v1.11.0",
+      "preset": "rekordbox",
+      "min_bpm": 70.0,
+      "max_bpm": 180.0,
+      "high_precision": true,
+      "max_analysis_secs": 1800.0
+    },
+    "bpm": { "status": "not_found", "reason": "no beat found" },
+    "key": { "status": "not_found", "reason": "too short or no pitch content" },
+    "waveform": { "status": "failed", "message": "upstream panicked" }
+  },
+  "analyzed_key_only": {
+    "status": "analyzed",
+    "schema_version": 1,
+    "path": "a.wav",
+    "audio": {
+      "sample_rate": 44100,
+      "source_channels": 2,
+      "duration_ms": 30000,
+      "analyzed_ms": 30000,
+      "truncated": false
+    },
+    "provenance": {
+      "sdk_version": "0.1.0-alpha.1",
+      "upstream_tag": "v1.11.0",
+      "preset": "rekordbox",
+      "min_bpm": 70.0,
+      "max_bpm": 180.0,
+      "high_precision": true,
+      "max_analysis_secs": 1800.0
+    },
+    "key": {
+      "status": "ok",
+      "name": "C",
+      "tonic": 0,
+      "mode": "major",
+      "camelot": "8B"
+    }
+  },
+  "analyzed_no_beats_no_detail": {
+    "status": "analyzed",
+    "schema_version": 1,
+    "path": "a.wav",
+    "audio": {
+      "sample_rate": 44100,
+      "source_channels": 2,
+      "duration_ms": 30000,
+      "analyzed_ms": 30000,
+      "truncated": false
+    },
+    "provenance": {
+      "sdk_version": "0.1.0-alpha.1",
+      "upstream_tag": "v1.11.0",
+      "preset": "rekordbox",
+      "min_bpm": 70.0,
+      "max_bpm": 180.0,
+      "high_precision": true,
+      "max_analysis_secs": 1800.0
+    },
+    "bpm": {
+      "status": "ok",
+      "bpm": 90.5,
+      "bpm_x100": 9050,
+      "confidence": 0.5,
+      "constant_tempo": false,
+      "first_beat_ms": 0.0,
+      "segments": [],
+      "beats": null
+    },
+    "waveform": {
+      "status": "ok",
+      "overview": [],
+      "gain_percent": [0, 0, 0],
+      "detail": null
+    }
+  },
+  "failed": {
+    "status": "failed",
+    "schema_version": 1,
+    "path": "missing.wav",
+    "error": { "kind": "not_found", "message": "io error: entity not found" }
+  }
+}

@@ -1,16 +1,17 @@
 # rbx-sdk
 
-A headless Rust SDK and CLI built on the Rekordbox library crates (`rbl-*`) of
+A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: being planned. See `docs/plans/`.
+Status: phase 1 (analysis) in progress. See `docs/plans/`.
 
 ## Scope, in order
 
-1. **Analysis, compute only**: BPM and beat grid, key, waveform, phrases, each
-   a separate step, run on any audio file with one decode per batch. No
-   library is read or written.
+1. **Analysis, compute only**: BPM and beat grid, key, waveform, each
+   a separate step, run on any audio file with one decode per file. No
+   library is read or written. (Phrase and vocal detection are stubs
+   upstream and wait for it.)
 2. **Tags**: read every field and the artwork; later, write with a verified
    rewrite (new file built beside the original, audio compared, then renamed).
 3. **Library reads**: queries against a copy of a `master.db`, read-only.
@@ -28,6 +29,53 @@ Upstream moves fast and promises no API stability. The pinned release is
 checked ahead of every upgrade: a scheduled job builds this workspace against
 newer upstream releases and runs golden tests on real audio and a real
 library copy. A failure means the upgrade waits.
+
+## Merge gate
+
+There is no CI. Before a PR merges, its author runs
+
+```
+make check
+```
+
+(`cargo fmt --check`, `cargo clippy --all-targets -D warnings` over the
+library and the golden tool, `cargo test`, and the script tests) and puts the result in the PR. The reviewer reruns it before approving.
+
+## Environment
+
+Every variable, once. The same list with placeholder values is in
+`deploy/rbx-sdk.env.example`.
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `RBX_GOLDEN_DIR` | rbx-golden, canary, bump | golden folder; default `golden/local` in the checkout |
+| `RBX_GOLDEN_AUDIO_ROOT` | rbx-golden | folder of real audio the corpus paths are relative to; read-only |
+| `RBX_GOLDEN_MASTER_DB` | rbx-golden `reference` | a **copy** of a `master.db`; never the live library |
+| `RBX_GOLDEN_PATH_MAP` | rbx-golden `reference` | `;`-separated `from=to` pairs: a library path prefix and the local prefix it maps to (`<library prefix>=<local prefix>`) |
+| `RBX_UPSTREAM_URL` | scripts | upstream repo; default its public GitHub URL |
+| `RBX_MIRROR_URL` | scripts | the mirror; default `ssh://git@github.com/deviationist/rbxport-mirror.git` |
+| `RBX_CACHE_DIR` | scripts | default `${XDG_CACHE_HOME:-$HOME/.cache}/rbx-sdk` (bare upstream clone, canary target dirs, temp trees) |
+| `RBX_STATE_DIR` | canary | default `${XDG_STATE_HOME:-$HOME/.local/state}/rbx-sdk` (verdict cache, reports) |
+| `RBX_SENDMAIL` | canary | a sendmail-compatible command, called as `<cmd> -t -i` with `To:` and `Subject:` headers; default `/usr/sbin/sendmail` |
+| `RBX_MAILTO` | canary | recipient; unset = print the report, send nothing |
+| `RBX_CANARY_KEEP_TARGETS` | canary | target dirs kept, one per toolchain; default 2 |
+
+## Building
+
+Upstream crates come from the mirror over SSH, so cargo needs
+`git-fetch-with-cli = true` (set in `.cargo/config.toml`) and an SSH key that
+can read the mirror. Every build uses `--locked`.
+
+A project that depends on `rbx-sdk` by git over SSH needs the same
+`[net] git-fetch-with-cli = true` in **its own** cargo config: cargo does not
+read a dependency's `.cargo/config.toml`.
+
+## Docs
+
+- `docs/json-shape.md`: the JSON schema, field by field, and its versioning rule
+- `docs/plans/`: the plans
+- `docs/golden.md` and `docs/upstream-tracking.md` arrive with the golden tool
+  and the upstream-tracking slices
 
 ## Licence
 

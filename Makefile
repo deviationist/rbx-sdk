@@ -1,0 +1,52 @@
+.PHONY: check test test-scripts fmt \
+        golden-corpus golden-baseline golden-compare golden-reference golden-agree \
+        mirror-sync canary bump
+
+# Extra flags for rbx-golden: make golden-compare ARGS="--set rbxport"
+ARGS ?=
+GOLDEN = cargo run --locked -q -p rbx-golden
+GOLDEN_REF = cargo run --locked -q -p rbx-golden --features reference
+
+# The merge gate. There is no CI: the builder runs this and puts the result
+# in the PR; the reviewer reruns it.
+check:
+	cargo fmt --check
+	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden --features rbx-sdk/test-support -- -D warnings
+	cargo test --locked -p rbx-sdk -p rbx-golden
+	$(MAKE) test-scripts
+
+test:
+	cargo test --locked -p rbx-sdk -p rbx-golden
+
+# Filled in by the upstream-tracking slice; empty until scripts/tests/run.sh exists.
+test-scripts:
+	@if [ -x scripts/tests/run.sh ]; then scripts/tests/run.sh; else echo "test-scripts: no script tests yet"; fi
+
+fmt:
+	cargo fmt
+
+golden-corpus:
+	$(GOLDEN) -- corpus $(ARGS)
+
+golden-baseline:
+	$(GOLDEN) -- baseline $(ARGS)
+
+golden-compare:
+	$(GOLDEN) -- compare $(ARGS)
+
+golden-reference:
+	$(GOLDEN_REF) -- reference $(ARGS)
+
+golden-agree:
+	$(GOLDEN) -- agree $(ARGS)
+
+mirror-sync:
+	scripts/mirror-sync.sh
+
+canary:
+	scripts/canary.sh
+
+# make bump TAG=v1.12.0
+bump:
+	@test -n "$(TAG)" || { echo "usage: make bump TAG=<upstream-tag>"; exit 2; }
+	scripts/bump-upstream.sh $(TAG)
