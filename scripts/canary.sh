@@ -57,9 +57,26 @@ PIN_COMMIT=$(git -C "$UP" rev-parse -q --verify "$PIN_VAL^{commit}") ||
   die 30 "the pin $PIN_VAL is not in the upstream clone"
 PIN_CHANNEL=$(git -C "$RBX_ROOT" show HEAD:rust-toolchain.toml |
   sed -nE 's/^channel *= *"([^"]*)".*/\1/p' | head -n1)
-SDK_SHA=$(git -C "$RBX_ROOT" rev-parse HEAD)
+SDK_SHA=$(git -C "$RBX_ROOT" rev-parse HEAD) # shown to people; never part of a key
 
 sha() { sha256sum | cut -d' ' -f1; }
+
+# What can change a build or a verdict: the committed content of these paths
+# (git tree/blob ids of HEAD, the same source `archive_to` builds from), plus
+# the canary's own logic. A docs-only commit leaves the key alone.
+SDK_INPUT_PATHS=(crates tools Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml
+  scripts/canary.sh scripts/lib)
+# Uncommitted edits to those paths would not be built (the build reads HEAD)
+# but would change the logic that runs: the verdict would be filed under the
+# wrong key. Refuse rather than cache it.
+if [ -n "$(git -C "$RBX_ROOT" status --porcelain --untracked-files=no -- "${SDK_INPUT_PATHS[@]}")" ]; then
+  die 30 "uncommitted changes in the canary's inputs (${SDK_INPUT_PATHS[*]}); commit or stash them"
+fi
+SDK_KEY=$(
+  for p in "${SDK_INPUT_PATHS[@]}"; do
+    printf '%s %s\n' "$p" "$(git -C "$RBX_ROOT" rev-parse -q --verify "HEAD:$p" 2>/dev/null || echo -)"
+  done | sha
+)
 
 # ---- candidates ----------------------------------------------------------
 
@@ -135,6 +152,24 @@ if [ ! -f "$CLEAN_MAILED" ]; then
 fi
 CLEAN_NEW=()
 CLEAN_TAGS=()
+
+# Last verdict seen per release candidate (not dev): `<ref>\t<commit>\t<verdict>`,
+# appended, the last line of a ref wins. A CHANGED or BROKEN mail goes out only
+# when the verdict or the ref's commit (a moved tag) differs from it, so a
+# re-test after an SDK change does not repeat a mail. Written after the send.
+# Absent file: seeded from the newest cached verdict of each ref, at the ref's
+# current commit, so an upgrade does not mail old verdicts.
+REC_FILE=$CANARY_STATE/mailed.tsv
+if [ ! -f "$REC_FILE" ]; then
+  : >"$REC_FILE.new"
+  while IFS=$'\t' read -r r v; do
+    rc=$(git -C "$UP" rev-parse -q --verify "$r^{commit}") || continue
+    printf '%s\t%s\t%s\n' "$r" "$rc" "$v" >>"$REC_FILE.new"
+  done < <(awk -F'\t' '$4 != "" && $4 != "control" && $4 != "dev" { v[$4] = $2 } END { for (r in v) print r "\t" v[r] }' "$VERDICTS")
+  mv "$REC_FILE.new" "$REC_FILE"
+fi
+rec_get() { awk -F'\t' -v k="$1" '$1 == k { c = $2; v = $3 } END { if (c != "") print c "\t" v }' "$REC_FILE"; }
+REC_NEW=()
 
 # ---- building ------------------------------------------------------------
 
@@ -219,7 +254,7 @@ CONTROL_DONE=0
 ensure_control() {
   [ "$CONTROL_DONE" -eq 0 ] || return 0
   local key tree logf r=0
-  key=$(printf 'control %s %s %s' "$PIN_COMMIT" "$SDK_SHA" "$BASELINE_HASH" | sha)
+  key=$(printf 'control %s %s %s' "$PIN_COMMIT" "$SDK_KEY" "$BASELINE_HASH" | sha)
   if [ -n "$(cache_get "$key")" ]; then
     CONTROL_DONE=1
     return 0
@@ -357,7 +392,7 @@ for i in "${!CAND_REF[@]}"; do
   ref=${CAND_REF[$i]}
   commit=${CAND_COMMIT[$i]}
   adv=${CAND_ADV[$i]}
-  key=$(printf 'cand %s %s %s' "$commit" "$SDK_SHA" "$BASELINE_HASH" | sha)
+  key=$(printf 'cand %s %s %s' "$commit" "$SDK_KEY" "$BASELINE_HASH" | sha)
   hit=$(cache_get "$key")
   cached=0
   if [ -n "$hit" ]; then
@@ -401,8 +436,15 @@ for i in "${!CAND_REF[@]}"; do
       CLEAN_NEW+=("$ref"$'\t'"$commit")
       CLEAN_TAGS+=("$ref")
     fi
-  elif [ "$cached" -eq 0 ] && { [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; }; then
-    want_mail=1
+  elif [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; then
+    # Any other candidate: mail a verdict once. Same verdict on the same
+    # commit as the last one seen is a repeat (an SDK change re-tested it).
+    [ "$(rec_get "$ref")" = "$commit"$'\t'"$V" ] || want_mail=1
+  fi
+  if [ "$adv" -eq 1 ] && [ "$ref" = dev ]; then
+    : # dev has its own record (dev-last)
+  elif [ "$V" != CONFIG ] && [ "$(rec_get "$ref")" != "$commit"$'\t'"$V" ]; then
+    REC_NEW+=("$ref"$'\t'"$commit"$'\t'"$V")
   fi
   if [ "$want_mail" -eq 1 ]; then
     MAIL_LINES+=("$line")
@@ -427,7 +469,7 @@ done
 
 report=$CANARY_STATE/report-$(date -u +%Y%m%dT%H%M%SZ).txt
 {
-  echo "canary run $(date -u +%FT%TZ): pin $PIN_VAL, sdk ${SDK_SHA:0:12}, ${#CAND_REF[@]} candidate(s)"
+  echo "canary run $(date -u +%FT%TZ): pin $PIN_VAL, sdk ${SDK_SHA:0:12} (inputs ${SDK_KEY:0:12}), ${#CAND_REF[@]} candidate(s)"
   [ "${#REPORT_LINES[@]}" -eq 0 ] || printf '%s\n' "${REPORT_LINES[@]}"
 } >"$report"
 cp "$report" "$CANARY_STATE/latest.txt"
@@ -459,6 +501,7 @@ if [ "$mail_failed" -eq 1 ]; then
   exit 30
 fi
 for entry in ${CLEAN_NEW[@]+"${CLEAN_NEW[@]}"}; do printf '%s\n' "$entry" >>"$CLEAN_MAILED"; done
+for entry in ${REC_NEW[@]+"${REC_NEW[@]}"}; do printf '%s\n' "$entry" >>"$REC_FILE"; done
 if [ -n "$DEV_NEW" ]; then printf '%s\n' "$DEV_NEW" >"$DEV_LAST"; fi
 for entry in ${PENDING[@]+"${PENDING[@]}"}; do printf '%s\n' "$entry" >>"$VERDICTS"; done
 

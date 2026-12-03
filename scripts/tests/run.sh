@@ -199,6 +199,18 @@ clear_cache() { rm -f "$T/state/canary/verdicts.tsv"; }
 # v1.12.0 (the stable candidate) counts as already mailed, for cases about other mail.
 seed_clean_mailed() { mkdir -p "$T/state/canary"; printf "v1.12.0\tseeded\n" >"$T/state/canary/clean-mailed.tsv"; }
 
+sdk_change() { # a commit that changes SDK code: the cache key changes
+  echo "// change $RANDOM$RANDOM" >>"$T/sdk/crates/rbx-sdk/src/lib.rs"
+  git -C "$T/sdk" add -A
+  git -C "$T/sdk" commit -q -m "sdk change"
+}
+docs_change() { # a commit outside the canary's inputs: the cache key stays
+  mkdir -p "$T/sdk/docs"
+  echo "note $RANDOM$RANDOM" >>"$T/sdk/docs/notes.md"
+  git -C "$T/sdk" add -A
+  git -C "$T/sdk" commit -q -m "docs change"
+}
+
 # ---- cases ----------------------------------------------------------------
 
 case_sync_pushes_exactly_and_is_idempotent() {
@@ -475,7 +487,7 @@ case_clean_stable_tag_mails_once() {
   has "$(report)" "v1.12.0 .* CLEAN .*\[cached\]" "second run is a cache hit"
   eq "$(mails)" 1 "cache hit does not mail again"
   # an SDK change re-tests the tag; same verdict, same tag: no mail
-  git -C "$T/sdk" commit -q --allow-empty -m "sdk change"
+  sdk_change
   canary --only v1.12.0
   hasnt "$(report)" "v1.12.0 .*\[cached\]" "really re-tested"
   eq "$(mails)" 1 "re-test with the same verdict does not mail"
@@ -503,11 +515,128 @@ case_clean_after_changed_mails() {
   eq "$(mails)" 1 "CHANGED mails"
   hasnt "$(cat "$T"/ctl/mail/mail-0.txt)" "ready to adopt" "CHANGED mail is the usual one"
   rm -f "$T/ctl/compare.$(usha v1.12.0)@1.100.0"
-  git -C "$T/sdk" commit -q --allow-empty -m "sdk change"
+  sdk_change
   canary --only v1.12.0
   eq "$RC" 0 "now CLEAN"
   eq "$(mails)" 2 "CHANGED -> CLEAN on the same tag mails"
   has "$(cat "$T"/ctl/mail/mail-1.txt)" "ready to adopt" "adoption mail"
+}
+
+case_changed_mailed_once_per_verdict() {
+  seed_clean_mailed
+  v=$(usha v1.12.0)
+  setrc "compare.$v@1.100.0" 10
+  canary --only v1.12.0
+  eq "$RC" 10 "CHANGED"
+  eq "$(mails)" 1 "CHANGED mails"
+  eq "$(grep -c "^v1.12.0	$v	CHANGED$" "$T/state/canary/mailed.tsv")" 1 "record written after the send"
+  # an SDK code change re-tests; the same verdict is not mailed again
+  sdk_change
+  canary --only v1.12.0
+  hasnt "$(report)" "v1.12.0 .*\[cached\]" "really re-tested"
+  eq "$(mails)" 1 "same verdict after an SDK change: no mail"
+  # another verdict mails
+  setrc "compare.$v@1.100.0" 101
+  sdk_change
+  canary --only v1.12.0
+  eq "$RC" 20 "BROKEN"
+  eq "$(mails)" 2 "CHANGED -> BROKEN mails"
+  sdk_change
+  canary --only v1.12.0
+  eq "$(mails)" 2 "BROKEN again: no mail"
+  # a moved tag is a new candidate: same verdict, new commit, mails
+  git -C "$T/upwork" tag -f v1.12.0 "$(git -C "$T/upwork" rev-parse triodeb)" >/dev/null
+  git -C "$T/upwork" push -q -f "$T/up.git" v1.12.0
+  rm -rf "$T/cache/upstream.git"
+  git clone -q --mirror "$T/up.git" "$T/cache/upstream.git"
+  setrc "compare.$(usha v1.12.0)@1.99.0" 101
+  canary --no-sync --only v1.12.0
+  eq "$(mails)" 3 "moved tag with the same verdict mails"
+}
+
+case_changed_lost_mail_is_retried() {
+  seed_clean_mailed
+  v=$(usha v1.12.0)
+  setrc "compare.$v@1.100.0" 10
+  setrc sendmail_rc 1
+  canary --only v1.12.0
+  eq "$RC" 30 "failed mail exits 30"
+  eq "$(wc -l <"$T/state/canary/mailed.tsv")" 0 "nothing recorded after a failed send"
+  rm -f "$T/ctl/sendmail_rc"
+  canary --only v1.12.0
+  eq "$RC" 10 "retry"
+  eq "$(mails)" 2 "mail attempted twice"
+  canary --only v1.12.0
+  eq "$(mails)" 2 "no mail once recorded"
+}
+
+case_advisory_triode_changed_mailed_once() {
+  seed_clean_mailed
+  setrc "compare.$(usha triode-v1.12.0)@1.99.0" 10
+  canary --only triode-v1.12.0
+  eq "$(mails)" 1 "triode CHANGED mails"
+  sdk_change
+  canary --only triode-v1.12.0
+  eq "$(mails)" 1 "triode: same verdict after an SDK change, no mail"
+}
+
+case_changed_then_clean_mails_once_each() {
+  v=$(usha v1.12.0)
+  setrc "compare.$v@1.100.0" 10
+  canary --only v1.12.0
+  eq "$(mails)" 1 "CHANGED mails"
+  rm -f "$T/ctl/compare.$v@1.100.0"
+  sdk_change
+  canary --only v1.12.0
+  eq "$(mails)" 2 "CLEAN after CHANGED: exactly one adoption mail"
+  has "$(cat "$T"/ctl/mail/mail-1.txt)" "ready to adopt" "adoption mail"
+  setrc "compare.$v@1.100.0" 10
+  sdk_change
+  canary --only v1.12.0
+  eq "$(mails)" 3 "CHANGED again after CLEAN mails"
+}
+
+case_upgrade_seeds_mailed_record() {
+  v=$(usha v1.12.0)
+  mkdir -p "$T/state/canary"
+  printf 'oldkey\tCHANGED\tcode\tv1.12.0\noldkey2\tCLEAN\t\tv1.11.0\n' >"$T/state/canary/verdicts.tsv"
+  printf 'v1.12.0\tseeded\n' >"$T/state/canary/clean-mailed.tsv"
+  setrc "compare.$v@1.100.0" 10
+  canary --only v1.12.0
+  eq "$RC" 10 "CHANGED"
+  hasnt "$(report)" "\[cached\]" "old keys miss: re-tested once"
+  eq "$(mails)" 0 "first run after the upgrade mails nothing old"
+  eq "$(grep -c '^v1.12.0	' "$T/state/canary/mailed.tsv")" 1 "seeded record"
+}
+
+case_docs_commit_hits_cache_code_commit_retests() {
+  seed_clean_mailed
+  canary --only v1.12.0
+  eq "$(calls 'cargo update')" 1 "first run builds"
+  docs_change
+  canary --only v1.12.0
+  has "$(report)" "v1.12.0 .* CLEAN .*\[cached\]" "docs-only commit: cache hit"
+  eq "$(calls 'cargo update')" 1 "docs-only commit: no re-test"
+  sdk_change
+  canary --only v1.12.0
+  hasnt "$(report)" "\[cached\]" "crates/ change: re-tested"
+  eq "$(calls 'cargo update')" 2 "re-tested once"
+  echo "# change" >>"$T/sdk/scripts/canary.sh"
+  git -C "$T/sdk" commit -q -am "canary logic"
+  canary --only v1.12.0
+  eq "$(calls 'cargo update')" 3 "a canary logic change re-tests"
+}
+
+case_uncommitted_inputs_are_refused() {
+  echo "// dirty" >>"$T/sdk/crates/rbx-sdk/src/version.rs"
+  canary --only v1.12.0
+  eq "$RC" 30 "uncommitted change in crates/ exits 30"
+  has "$OUT" "uncommitted changes" "message"
+  eq "$(calls 'cargo update')" 0 "nothing built"
+  git -C "$T/sdk" checkout -q -- crates
+  echo "x" >"$T/sdk/untracked.txt"
+  canary --only v1.12.0
+  eq "$RC" 0 "an untracked file elsewhere is fine"
 }
 
 case_clean_triode_and_dev_stay_quiet() {

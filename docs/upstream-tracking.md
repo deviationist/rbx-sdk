@@ -108,7 +108,19 @@ while resolving dependencies, a failed mail) are never cached as verdicts, so
 the candidate is retried on the next run; a failed mail exits 30.
 
 Verdict cache: `$RBX_STATE_DIR/canary/verdicts.tsv`, keyed by (candidate
-commit, checkout commit, hash of the baseline files). A CHANGED or BROKEN
+commit, SDK inputs hash, hash of the baseline files). The SDK inputs hash is
+made from the git tree ids at `HEAD` of `crates/`, `tools/`, `Cargo.toml`,
+`Cargo.lock`, `rust-toolchain.toml`, `.cargo/config.toml`, `scripts/canary.sh`
+and `scripts/lib/`: the content that the build reads (it builds from
+`git archive HEAD`) plus the canary's own logic. A docs or TODO commit leaves
+it unchanged and costs no re-test; a change to any of those paths re-tests
+every candidate. The report and mail still show the short `HEAD` (and the
+short inputs hash). Uncommitted changes to tracked files in those paths make
+the run exit 30 ("uncommitted changes in the canary's inputs"): the build
+would ignore them while the logic would not, so the verdict could not be
+filed under an honest key. Changing the key format invalidates the cache once:
+the first run after it re-tests every candidate, and `mailed.tsv` (below)
+keeps that from mailing old verdicts again. A CHANGED or BROKEN
 verdict is cached only after its mail was sent. A cache hit is reported
 (`[cached]`) and not rebuilt. Reports and per-candidate build logs are in
 `$RBX_STATE_DIR/canary/` (`latest.txt` is the last report).
@@ -116,10 +128,23 @@ verdict is cached only after its mail was sent. A cache hit is reported
 Exit codes: 0 CLEAN or nothing to test, 10 CHANGED, 20 BROKEN, 30
 configuration or infrastructure (the worst non-advisory verdict wins).
 
-Mail: sent for a **new** CHANGED or BROKEN verdict (one computed this
-run), and for the first CLEAN of a stable release tag (below), as one message
-per run, advisory ones labelled. Other CLEAN verdicts, configuration errors and
-cached verdicts send nothing.
+Mail: sent for a CHANGED or BROKEN verdict that is **new for its ref**
+(see below), and for the first CLEAN of a stable release tag (below), as one message
+per run, advisory ones labelled. Other CLEAN verdicts and configuration errors send nothing.
+
+**Once per verdict, every candidate except `dev`** (stable and `triode-v*`
+tags alike). `$RBX_STATE_DIR/canary/mailed.tsv` holds one line per change, as
+`<ref><TAB><upstream commit><TAB><CLEAN|CHANGED|BROKEN>`; the last line of a
+ref wins. A CHANGED or BROKEN verdict is mailed only when its verdict or its
+commit differs from that line, so an unadopted release that is re-tested after
+an SDK change does not mail the same news again, while a changed verdict or a
+moved tag does. A CLEAN verdict (mailed or not) is recorded too, so
+CHANGED, CLEAN, CHANGED mails the second CHANGED. Lines are appended only after
+the mail went out (a failed send is retried next run) and only for a verdict
+that differs from the last line. The first CLEAN of a stable tag still goes
+through `clean-mailed.tsv`, so a CHANGED tag that later tests CLEAN mails one
+adoption mail. When `mailed.tsv` is absent it is seeded from the newest
+verdict of each ref in `verdicts.tsv`, at the ref's current upstream commit.
 
 **CLEAN stable release tag** (`v<digit>...`, not `triode-v*`, not `dev`): the
 first CLEAN verdict of a tag mails "upstream `<tag>` tested CLEAN, ready to
