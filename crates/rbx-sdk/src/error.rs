@@ -19,6 +19,26 @@ pub enum ErrorKind {
     Internal,
 }
 
+impl ErrorKind {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::Unreadable => "unreadable",
+            Self::Unsupported => "unsupported",
+            Self::InvalidOptions => "invalid_options",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+impl std::fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A failure as it appears in the JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,6 +97,20 @@ impl AnalyzeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_matches_the_json_name() {
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::Unreadable,
+            ErrorKind::Unsupported,
+            ErrorKind::InvalidOptions,
+            ErrorKind::Internal,
+        ] {
+            let json = serde_json::to_value(kind).unwrap();
+            assert_eq!(json.as_str(), Some(kind.to_string().as_str()));
+        }
+    }
 
     #[test]
     fn usage_errors_are_the_request_not_the_file() {
