@@ -901,7 +901,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "rbl-analysis"
 version = "1.11.0"
-source = "git+ssh://git@github.com/deviationist/rbxport-mirror.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
+source = "git+https://github.com/chrisle/rbxport.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
 dependencies = [
  "realfft",
  "serde",
@@ -913,7 +913,7 @@ dependencies = [
 [[package]]
 name = "rbl-anlz"
 version = "1.11.0"
-source = "git+ssh://git@github.com/deviationist/rbxport-mirror.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
+source = "git+https://github.com/chrisle/rbxport.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
 dependencies = [
  "rbl-core",
  "serde",
@@ -924,7 +924,7 @@ dependencies = [
 [[package]]
 name = "rbl-audio"
 version = "1.11.0"
-source = "git+ssh://git@github.com/deviationist/rbxport-mirror.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
+source = "git+https://github.com/chrisle/rbxport.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
 dependencies = [
  "mp3lame-encoder",
  "rbl-core",
@@ -938,7 +938,7 @@ dependencies = [
 [[package]]
 name = "rbl-core"
 version = "1.11.0"
-source = "git+ssh://git@github.com/deviationist/rbxport-mirror.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
+source = "git+https://github.com/chrisle/rbxport.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
 dependencies = [
  "chrono",
  "dirs",
@@ -956,7 +956,7 @@ dependencies = [
 [[package]]
 name = "rbl-db"
 version = "1.11.0"
-source = "git+ssh://git@github.com/deviationist/rbxport-mirror.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
+source = "git+https://github.com/chrisle/rbxport.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
 dependencies = [
  "base64",
  "blowfish",
@@ -980,7 +980,7 @@ dependencies = [
 [[package]]
 name = "rbl-index"
 version = "1.11.0"
-source = "git+ssh://git@github.com/deviationist/rbxport-mirror.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
+source = "git+https://github.com/chrisle/rbxport.git?tag=v1.11.0#243aa6bd1b1ae8efc9666aeacc52662b6e2c5f13"
 dependencies = [
  "crc32fast",
  "icu_collator",

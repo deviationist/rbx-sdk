@@ -1,6 +1,9 @@
 # shellcheck shell=bash
 # Shared by mirror-sync.sh, canary.sh and bump-upstream.sh. Source it; do not run it.
 
+# Fail at once instead of prompting for credentials.
+export GIT_TERMINAL_PROMPT=0
+
 RBX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 : "${RBX_UPSTREAM_URL:=https://github.com/chrisle/rbxport.git}"

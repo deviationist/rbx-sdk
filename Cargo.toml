@@ -10,10 +10,10 @@ version = "0.4.0"
 
 [workspace.dependencies]
 # The upstream pin: the only place it is written in a manifest.
-rbl-analysis = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
-rbl-audio = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
-rbl-db = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
-rbl-index = { git = "ssh://git@github.com/deviationist/rbxport-mirror.git", tag = "v1.11.0" }
+rbl-analysis = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-audio = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-db = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-index = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
