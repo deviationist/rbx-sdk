@@ -12,10 +12,12 @@ Status of this page: the reads are implemented (phase 2, slice S3). Tests:
 `tests/library.rs`, `tests/library_installed.rs` and the unit tests in
 `src/library/`. The path map in both directions, the mapped flag, the lookup
 by local path and the path check are the path mapping round
-(`plans/path-mapping.md`, SDK `0.3.0`). In `0.3.0-alpha.1`, the contract
-release, the map and its normaliser are complete, but the mapped flag is
-never set and the lookup and the path check return an `internal` error ("not
-implemented in the contract release").
+(`plans/path-mapping.md`, SDK `0.3.0`); the path check's tests are
+`tests/library_paths.rs`, `tests/library_paths_no_open.rs` and the unit tests
+in `src/library/paths.rs`. The contract release `0.3.0-alpha.1` held the map
+and its normaliser only: there the mapped flag is never set, and the lookup
+and the path check return an `internal` error ("not implemented in the
+contract release").
 
 ## The copy rule
 
@@ -294,8 +296,16 @@ no map every track is unmapped and the report lists the prefixes to map.
 
 **Stat only.** The check calls `std::fs::metadata` and nothing else: no file
 or folder is opened, read, listed or written. `metadata` follows symlinks, so
-a link to a file is `present` and a dangling link is `missing`. Unmapped
-tracks are never stat'ed.
+a link to a file is `present`, a link to a folder is `wrong_kind` and a
+dangling link is `missing`. Unmapped tracks and tracks without a path are
+never stat'ed. `tests/library_paths_no_open.rs` proves it: with an inotify
+watch on every folder of a music tree, for every open, read, close, change,
+creation, removal and move, the check raises no event at all, while a read, a
+listing and a write-mode open each show on the same watch.
+
+The code is `crates/rbx-sdk/src/library/paths.rs`. Its unit tests drive the
+rules below with a fake stat; `tests/library_paths.rs` runs them against a
+real tree.
 
 ### Options
 
@@ -306,7 +316,38 @@ as `invalid_options` before anything is opened):
 |---|---|---|
 | `stat_files` | `true` | `false` stats no mapped file or folder: the report holds the prefixes and counts only. (Opening the copy may still look for cloud-shared tracks' copies, as *Where `library_path` comes from* says.) |
 | `prefix_depth` | 2 | folders kept when grouping unmapped paths; 0 is invalid |
-| `examples` | 3 | examples kept per pair and state, per unmapped prefix, and of shared local paths |
+| `examples` | 3 | examples kept per pair and state, per unmapped prefix, and of shared local paths; 0 keeps none |
+
+### The report
+
+`PathReport`, field by field. The JSON types are in `json-shape.md` (*Path
+check*); the rules behind each field are in the parts that follow.
+
+| Field | What it says |
+|---|---|
+| `schema_version` | the library schema's version |
+| `source` | the `master.db` given to `open` |
+| `path_map` | the map as it prints (`from=to;from=to`); empty with no map |
+| `complete` | *Completeness* |
+| `tracks`, `without_path`, `mapped`, `unmapped` | *What is counted* |
+| `files_checked` | `options.stat_files`: whether the check was asked to stat |
+| `stat_calls` | how many stat calls the check made (*Cost*) |
+| `pairs` | one entry per pair of the map, in map order |
+| `unmapped_prefixes` | the unmapped tracks by prefix (*What is counted*) |
+| `shared_local_paths`, `shared_examples` | local paths that several mapped tracks land on (*What is counted*) |
+| `provenance` | the SDK version and the upstream tag |
+
+A pair (`PairReport`):
+
+| Field | What it says |
+|---|---|
+| `from`, `to` | the pair as the map stores it |
+| `tracks` | how many tracks this pair maps; 0 for a pair no track uses, as a shadowed pair is |
+| `root` | the state of the pair's local folder: its `to`, in normal form (*States*). `null` when files were not checked |
+| `root_error` | the stat's message when `root` is `error`, else `null` |
+| `mount_point` | *Mount points* |
+| `files` | the pair's tracks by the state of their local file: `present`, `missing`, `wrong_kind` and `error` add up to `tracks`. `null` when files were not checked |
+| `files.examples` | up to `examples` tracks per state, in collection order: `id`, `library_path` (as the library gives it), `local_path` (through the map, in normal form), `state`, and `error`, the message, when the state is `error` |
 
 ### What is counted
 
@@ -316,7 +357,8 @@ One pass over the collection, in row order:
 - a track a pair covers (`map_path`) counts `mapped`, under that pair;
 - any other track counts `unmapped`, under its prefix.
 
-`tracks` is the sum of the three.
+`tracks` is the sum of the three. This is the same rule as the mapped flag
+(*The mapped flag*): absent, `true`, `false`.
 
 **Unmapped prefixes.** An unmapped path is grouped, in its normal form, by
 the first `prefix_depth` folders of its parent folder: with the default 2,
@@ -324,14 +366,16 @@ the first `prefix_depth` folders of its parent folder: with the default 2,
 `C:\Music\Juliet\a.wav` under `C:/Music`. A parent with fewer folders is its
 own prefix (`/a.mp3` is under `/`). A path with no `/` has no folder: its
 prefix is `""`, which heads show as "no folder". Prefixes come with the most
-tracks first, then by prefix.
+tracks first, then by prefix; each names up to `examples` of its tracks, in
+collection order, with the path as the library gives it.
 
 **Shared local paths.** `shared_local_paths` counts the local paths that two
 or more mapped tracks land on (a many-to-one map, or two rows for one file);
-`shared_examples` names some, by local path, with their ids.
+`shared_examples` names up to `examples` of them, by local path, each with
+its tracks' ids in collection order.
 
 **Pairs.** Every pair is listed, in map order, also one no track uses
-(`tracks: 0`, as a shadowed pair has).
+(`tracks: 0`, as a shadowed pair has). Its root is stat'ed all the same.
 
 ### States
 
@@ -344,35 +388,83 @@ or more mapped tracks land on (a many-to-one map, or two rows for one file);
 | `wrong_kind` | exists, not a regular file | exists, not a folder; every track under it counts `missing` (no file can exist under it) |
 | `error` | the stat failed another way; the message is beside it | the same; every track under it counts `error` with the root's message |
 
+A track's file gets its state in three steps, each stat settling as much as
+it can:
+
+1. **The root.** The pair's `to`, in normal form, is stat'ed first. A root
+   that is not `present` settles every track of the pair as the table says,
+   with that one stat.
+2. **The folder.** Under a root that is a folder, the tracks are taken in
+   path order, folder by folder, and each folder is stat'ed once. A folder
+   that is not there, or is not a folder, settles its files as `missing`. A
+   folder whose stat is denied settles them as `error` with its message.
+3. **The file.** In a folder that is there, each file is stat'ed: a regular
+   file is `present`, anything else that exists is `wrong_kind`, not there is
+   `missing`.
+
+A file that cannot be stat'ed is `error`, with the system's message:
+
+- **About that one path**: permission denied, or a name the system refuses
+  (too long for the file system, or with a NUL in it). The file (or the
+  folder's files) is `error` and the check goes on.
+- **Anything else** (a timeout, an I/O error, a stale handle): *The stop
+  rule*, below.
+
+A name on disk that differs from the library's only by letter case or Unicode
+form is another name to a file system that tells them apart, so the track
+shows as `missing` (*The normal form*).
+
+A relative `to` gives relative local paths, which the system resolves from
+the process's working directory; the SDK joins nothing. A `to` that names no
+folder (`.`) maps no track and is not stat'ed: its root reads `missing`.
+
 **Mount points.** Each pair's root carries `mount_point`: whether the root's
-device differs from its parent folder's. It is `null` when files were not
-checked, when the root is not present, and where the platform has no device
-id. An empty folder where a mount should be shows `mount_point: false`
-beside every track `missing`: that is what an unmounted share looks like.
+device differs from its parent folder's. The root is what the stat finds
+there (a link is followed); the parent is the folder that holds it by the
+path's text (`/local/music` is held by `/local`). It is `null` when files
+were not checked, when the root is not `present`, where the platform has no
+device id, and when the parent's stat does not give one. An empty folder
+where a mount should be shows `mount_point: false` beside every track
+`missing`: that is what an unmounted share looks like. The file system's root
+(`/`) is its own parent, so it reads `false`.
 
 ### Cost
 
-The check is serial, in path order, with no threads. Per pair: one stat for
-the root and one for its parent; then one per distinct parent folder of the
-pair's tracks; then one per file in a folder that is present. A missing root
-or folder settles its tracks with no further stat. `stat_calls` in the report
-is the total.
+The check is serial, in path order, with no threads. Per pair:
 
-**The stop rule.** A stat error other than not-found or permission-denied (a
-timeout, an I/O error, a stale handle) stops the check **for that pair**: its
-remaining tracks count `error` with `not checked: <the first error>`. So a
-dead mount costs one timeout per pair, not one per track. A hard mount that
-hangs still hangs the call.
+- one stat for the root;
+- when the root is a folder, one for its parent (for `mount_point`);
+- then one per distinct folder of the pair's tracks;
+- then one per file in a folder that is there.
+
+A root or a folder that is not there settles its tracks with no further
+stat. Within a pair no path is stat'ed twice: the root is also the folder of
+the tracks directly in it, and two tracks on one local path share one stat.
+Nothing is remembered from one pair to the next or between calls.
+`stat_calls` in the report is the total.
+
+**The stop rule.** A stat error that is not about the one path (a timeout, an
+I/O error, a stale handle) stops the check **for that pair**. The file whose
+stat failed is `error` with that message (when it was a folder's stat, every
+file of that folder is); every track of the pair after it, in path order, is
+`error` with `not checked: <that message>` and is never stat'ed. The next
+pair starts afresh. So a dead mount costs one timeout per pair, not one per
+track. A hard mount that hangs still hangs the call.
 
 On a network file system every stat is a round trip to the server unless it
 is cached, so the time on a local disk is a floor, not the cost on a mount.
+The scale test (`tests/library_paths.rs`: 3,000 tracks in 300 folders, every
+file there, 3,302 stat calls) prints its time and asserts none: about 50 ms
+in a debug build, on a local temp folder. That is the floor only; the cost on
+a mount is about that mount's round trip times `stat_calls`.
 
 ### Completeness
 
 `PathReport.complete` is true when no track is unmapped and, when files were
 checked, no pair has a `missing`, `wrong_kind` or `error` file. Tracks
-without a path and shared local paths do not count against it. It is
-information only: no exit code follows from it.
+without a path, shared local paths and a pair no track uses (whatever its
+root) do not count against it. It is information only: no exit code follows
+from it.
 
 ## Queries
 
