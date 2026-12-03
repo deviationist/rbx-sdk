@@ -10,9 +10,10 @@ Path mapping works both ways: a library path to a local one (`local_path`, with
 a per-track `mapped` flag), a local path back to its library track (lookup by
 local path), and a stat-only path check that reports which library prefixes a
 map covers and which mapped files exist. **Tag writing is not available in this
-release**: `write_tags` and `write_tags_files` return an `unsupported` failure
-("tag writing is not available in this release") and touch nothing. See
-`docs/plans/`.
+release**: `write_tags` and `write_tags_files` exist only with the `write`
+feature, are refused in read-only mode (the default), and otherwise return an
+`unsupported` failure ("tag writing is not available in this release") and
+touch nothing. See `docs/access.md` and `docs/plans/`.
 
 ## Scope, in order
 
@@ -40,6 +41,7 @@ a git dependency pinned to a tag.
 |---|---|---|
 | `default` | analysis only: no SQLCipher, no library crates | a consumer that only analyses audio |
 | `rekordbox` | tags and library reads: `rbl-db` (SQLCipher with vendored OpenSSL, slow on a first build), `rbl-index`, `lofty` | a consumer that reads tags or reads a library |
+| `write` | the write API (implies `rekordbox`) | off by default; nothing writes without it, and with it every call still needs `AccessMode::ReadWrite` (`docs/access.md`) |
 | `test-support` | the `testing` module (generated and committed audio, fixtures); its tag and library helpers also need `rekordbox` | tests, here and in a crate that depends on this one |
 
 The default build is kept free of SQLCipher by `scripts/check-default-tree.sh`,
@@ -62,9 +64,11 @@ make check
 
 (`cargo fmt --check`; `cargo clippy -D warnings` on the default build and,
 over all targets, on the library, the golden tool and the tag probe with
-`rekordbox`; `scripts/check-default-tree.sh`; `scripts/check-write-surface.py`;
-`cargo test` on the default build and with `rekordbox` (under
-`RBXPORT_TEST=1`); and the script tests) and puts the result in the PR. The
+`rekordbox`; clippy again with `write`; `scripts/check-write-api.sh` (the write API is absent
+without `write`, and no tool turns it on); `scripts/check-default-tree.sh`;
+`scripts/check-write-surface.py`; `cargo test` on the default build and with
+`rekordbox` (under `RBXPORT_TEST=1`), and the access tests with `write`; and
+the script tests) and puts the result in the PR. The
 reviewer reruns it before approving.
 
 **The write-surface rule: no code writes audio files or a master.db; any new
@@ -131,6 +135,8 @@ read a dependency's `.cargo/config.toml`.
 
 - `docs/json-shape.md`: the JSON schema (analysis, tags, library), field by
   field, and its versioning rule
+- `docs/access.md`: the `write` feature, the access mode and the rule for
+  every write entry point
 - `docs/tags.md`: tag reads and writes, the owner and xattr rules, refusals
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path check
