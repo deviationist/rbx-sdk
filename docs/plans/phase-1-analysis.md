@@ -558,8 +558,9 @@ rustup, flock, coreutils and the sendmail command:
   4. **Per candidate**, in a temp tree from `git archive HEAD` (no worktree in
      the checkout): `pin_rewrite`, `rustup toolchain install` the candidate's
      channel if missing, `cargo update -p rbl-analysis`, `cargo test --locked
-     -p rbx-sdk`, then `rbx-golden compare --baseline <pin> --label <cand>
-     --results-out <tmp>/cand.json` (both option sets).
+     -p rbx-sdk`, then, once per option set, `rbx-golden compare --set <set>
+     --baseline <pin> --label <cand> --results-out <tmp>/<cand>-<set>.json`
+     (`--results-out` and `--baseline-file` require `--set`).
      `CARGO_TARGET_DIR` = `$RBX_CACHE_DIR/canary/target-<toolchain>`, the
      oldest pruned past `RBX_CANARY_KEEP_TARGETS`.
   5. **Verdict**: resolve, build or test failure -> BROKEN; compare 0 ->
