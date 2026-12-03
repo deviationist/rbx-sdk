@@ -1,0 +1,152 @@
+# Upstream tracking
+
+How the pinned upstream release is kept honest. Plan:
+`docs/plans/phase-1-analysis.md`, slice S4. Variables: the table in
+`README.md`; placeholder values in `deploy/rbx-sdk.env.example`.
+
+The pin is every `rbl-*` line in the workspace `Cargo.toml` (same URL, same
+tag), `UPSTREAM_TAG` in `crates/rbx-sdk/src/version.rs` and
+`rust-toolchain.toml`. The `pins` test checks that they agree. One function,
+`pin_rewrite` in `scripts/lib/common.sh`, rewrites all of them; the canary
+and the bump script both use it.
+
+## Scripts
+
+All three take one lock (`$RBX_CACHE_DIR/lock`): a second run waits.
+
+| Command | What it does |
+|---|---|
+| `make mirror-sync` | Keeps a bare clone in `$RBX_CACHE_DIR/upstream.git`; fetches upstream `main`, `dev` (forced) and all tags (never forced); pushes exactly those refs to the mirror. Creates no commits, touches no other ref. |
+| `make canary` | Runs the sync, then builds and golden-tests newer upstream releases against the pin (below). Flags: `--no-sync`, `--only <ref>`. |
+| `make bump TAG=<tag>` | Moves the pin to `<tag>` on branch `chore/upstream-<tag>`; never pushes. `--accept-changes` (call the script directly) writes new baselines when results changed. |
+
+### Mirror sync
+
+A tag that moved upstream, or that differs between upstream and the mirror,
+stops the sync before anything is pushed: exit 30, and a mail every time
+(this is outside the canary's new-verdict rule; upstream promises immutable
+tags, so a moved one is an anomaly). The mirror keeps its tag. Look at upstream
+before doing anything else; the mirror is never edited by hand.
+
+Any other sync failure (cannot reach upstream or the mirror, a failed fetch or
+push) also exits 30 and mails; pushes are atomic, so the mirror is never left
+half updated.
+
+**While an anomalous tag blocks the nightly**, every run stops at the sync and
+mails again. To keep testing in the meantime, run the canary without the sync:
+`scripts/canary.sh --no-sync` (it uses the last good clone). To resolve it:
+check with upstream whether the tag was moved on purpose. If upstream is right
+and the mirror holds a stale object, the operator deletes that one tag on the
+mirror by hand and the next sync pushes upstream's. If upstream's tag moved,
+decide whether to trust it; until then the pin stays where it is.
+
+### Canary
+
+Candidates: `v*` and `triode-v*` tags whose commit descends from the pin's
+commit and is not the pin's commit, one per commit. `triode-*` tags that do not
+descend, and `dev` HEAD, are **advisory**: tested and mailed on a new bad
+verdict, but they never set the exit code. Older `v*` tags that do not
+descend are ignored. `--only <ref>` skips selection (it exits 30 when `<ref>` is the pin itself).
+Only tags that look like `v<digit>...` or `triode-v<digit>...` are considered.
+
+Each candidate is built in a temp tree from `git archive HEAD` (the checkout
+is never touched): `pin_rewrite` with a `rev`, `cargo update -p rbl-analysis`,
+`cargo test --locked -p rbx-sdk`, then `rbx-golden compare` for both option
+sets. Verdicts:
+
+| Verdict | Meaning |
+|---|---|
+| CLEAN | builds, tests pass, golden compare exit 0 |
+| CHANGED | golden compare exit 10 |
+| BROKEN | resolve, build or test failed, or compare crashed |
+| configuration | compare exit 30: exit 30, nothing cached, nothing mailed |
+
+On CHANGED with a different toolchain than the pin's, the cause is found by
+building the pin with the candidate's toolchain: clean means `code`; changed
+means the candidate is compared with that result: clean is `toolchain`,
+changed is `code and toolchain`. Same toolchain: `code`.
+
+Before the first candidate is built, the **control** must pass: the pinned
+build against its own baselines must be CLEAN. If not, exit 30 "baseline
+stale or golden setup broken" and no candidate verdicts. (The control, like
+every verdict, is cached, so a night with nothing new builds nothing.)
+
+Infrastructure failures (a toolchain that cannot be installed, a network error
+while resolving dependencies, a failed mail) are never cached as verdicts, so
+the candidate is retried on the next run; a failed mail exits 30.
+
+Verdict cache: `$RBX_STATE_DIR/canary/verdicts.tsv`, keyed by (candidate
+commit, checkout commit, hash of the baseline files). A CHANGED or BROKEN
+verdict is cached only after its mail was sent. A cache hit is reported
+(`[cached]`) and not rebuilt. Reports and per-candidate build logs are in
+`$RBX_STATE_DIR/canary/` (`latest.txt` is the last report).
+
+Exit codes: 0 CLEAN or nothing to test, 10 CHANGED, 20 BROKEN, 30
+configuration or infrastructure (the worst non-advisory verdict wins).
+
+Mail: sent only for a **new** CHANGED or BROKEN verdict (one computed this
+run), as one message per run, advisory ones labelled. CLEAN, configuration
+errors and cached verdicts send nothing. Mail uses `RBX_SENDMAIL -t -i` and
+`RBX_MAILTO`; with no recipient the text is printed instead.
+
+Target dirs: `$RBX_CACHE_DIR/canary/target-<toolchain>`, the newest
+`RBX_CANARY_KEEP_TARGETS` kept. Temp trees are removed on every exit path,
+including SIGTERM.
+
+### Bump
+
+`bump-upstream.sh <tag>` refuses a dirty tree and a tag the mirror lacks or
+holds at a different object than upstream. On branch `chore/upstream-<tag>`
+it runs `pin_rewrite`, `cargo update -p rbl-analysis`, `make check`, builds
+`rbx-golden --features reference`, and (when `$RBX_GOLDEN_DIR/corpus.json`
+exists) compares against the old pin's baselines. CHANGED without
+`--accept-changes`: exit 10, branch left uncommitted for inspection. Otherwise
+it writes baselines for the new pin and commits. It never pushes. On any failure it deletes the new branch and checks the
+original one out again (except CHANGED without `--accept-changes`, where the
+branch stays for inspection and the log prints how to give up).
+
+## The nightly unit
+
+`deploy/systemd/rbx-sdk-nightly.service.in` and `.timer.in` are templates
+(one user timer, `OnCalendar` with an explicit `Europe/Oslo` zone and a random
+delay; the service runs `canary.sh`, which syncs first; exit 10 counts as
+success). Install on the machine that holds the checkout and the audio:
+
+1. Render both with the checkout path (it must not contain spaces; the
+   unit's `ExecStart` is not quoted):
+   `sed "s|@CHECKOUT@|<checkout path>|g" rbx-sdk-nightly.service.in > ~/.config/systemd/user/rbx-sdk-nightly.service`
+   (the same for the timer).
+2. Write `~/.config/rbx-sdk/env` from `deploy/rbx-sdk.env.example`
+   (`RBX_GOLDEN_AUDIO_ROOT`, `RBX_MAILTO`, `RBX_SENDMAIL`, ...).
+3. `systemctl --user daemon-reload`, `systemctl --user enable --now rbx-sdk-nightly.timer`,
+   then run the service once by hand and read `$RBX_STATE_DIR/canary/latest.txt`.
+4. For a timer that must run with nobody logged in: `loginctl enable-linger`.
+
+## Tests
+
+`scripts/tests/run.sh` (part of `make check` through `make test-scripts`) runs
+against bare repos in a temp dir and stubbed `cargo`, `rustup`, `make` and
+sendmail. With `RBX_TEST=1` the scripts refuse any URL that is not `file://`
+and any `RBX_SENDMAIL` outside `RBX_TEST_ROOT`, so a test cannot reach GitHub,
+the real mirror or a mailbox. `shellcheck` runs too when it is installed.
+
+## Positive control (acceptance, after the engine and the golden tool merge)
+
+The machinery above is tested with stubs. Whether the canary detects a real
+analysis change needs the engine and the golden tool, so it is run once after
+both are merged and a baseline exists:
+
+1. In the upstream clone (`$RBX_CACHE_DIR/upstream.git`), find an older tag
+   pair whose analysis code changed:
+   `git log vA..vB -- crates/rbl-analysis crates/rbl-audio`, where the older
+   tag still builds against the SDK.
+2. `scripts/canary.sh --only <older tag>` against the pinned baseline must
+   report CHANGED. Use the real corpus when one is configured, otherwise a
+   generated one in a temporary `RBX_GOLDEN_DIR`.
+3. If no older tag both builds and differs: use a local `file://` clone of the
+   mirror with one extra commit that changes a tempo default (never pushed),
+   and run the canary against that with `RBX_UPSTREAM_URL` and
+   `RBX_MIRROR_URL` pointed at it.
+4. Record here which of the two was used and the date.
+
+Result: not yet run.

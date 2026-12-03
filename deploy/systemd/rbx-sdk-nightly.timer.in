@@ -1,0 +1,12 @@
+# Template, installed next to the rendered service (see docs/upstream-tracking.md).
+[Unit]
+Description=Nightly rbx-sdk upstream canary
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Oslo
+RandomizedDelaySec=30min
+Persistent=true
+Unit=rbx-sdk-nightly.service
+
+[Install]
+WantedBy=timers.target
