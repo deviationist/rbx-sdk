@@ -1,18 +1,38 @@
 # Reviewed write sites for scripts/check-write-surface.py (make check).
 #
 # The rule: no code writes audio files or a master.db. Any other Rust source
-# (not #[cfg(test)], tests/, src/testing/) that can write, create, rename,
-# truncate, remove or change permissions must have an entry here, added in a
-# reviewed PR.
+# (not #[cfg(test)], not a crate's tests/ folder) that can write, create,
+# rename, truncate, remove or change permissions must have an entry here,
+# added in a reviewed PR.
 #
-# Format, one line per file:   path | rule[, rule] | why this site is safe
-# An entry that no longer matches anything fails the check: remove it.
-# Rules: open_options open_flag file_create fs_write fs_copy rename remove
-#        create_dir link permissions truncate times tempfile db_readwrite
-#        db_writer (patterns in the script).
+# Format, one line per file and rule:   path | rule | count | why this site is safe
+# `count` is how many matches of that rule the file has now. A different
+# number fails the check, so a new write site in a listed file needs its own
+# reviewed change here. An entry that matches nothing fails too: remove it.
+# Rules and their patterns are in the script (RULES).
 
-crates/rbx-sdk/src/library/open.rs | open_options, open_flag, permissions, tempfile | The private temp copy: the library API only ever opens its own mode-0600 copy of a master.db in a private mode-0700 temp folder, never the source, which is read-only and refused when it is the installed library or a link to it.
+# The private temp copy: the library API only ever opens its own mode-0600 copy of a master.db in a private mode-0700 temp folder, never the source (which is read-only and refused when it is the installed library or a link to it).
+crates/rbx-sdk/src/library/open.rs | open_options | 2 | the private temp copy (create_new, mode 0600, in a private temp folder)
+crates/rbx-sdk/src/library/open.rs | open_flag | 4 | the same two OpenOptions builders (write, create_new)
+crates/rbx-sdk/src/library/open.rs | permissions | 2 | mode 0600 on the copy and 0700 on its private temp folder
+crates/rbx-sdk/src/library/open.rs | tempfile | 1 | the private temp folder that holds the copy
 
-tools/rbx-golden/src/fsutil.rs | create_dir, fs_write, rename | The golden tool's baselines and reports in RBX_GOLDEN_DIR (JSON, written through a temp file and a rename); it never writes audio or a library.
+# Test-support helpers: ship in the library but are only built with the test-support feature (or under test). They write generated fixtures into a folder the caller gives them.
+crates/rbx-sdk/src/testing.rs | fs_write | 1 | test-support helpers, only built with the test-support feature
+crates/rbx-sdk/src/testing.rs | file_create | 1 | test-support helpers, only built with the test-support feature
+crates/rbx-sdk/src/testing.rs | handle_write | 1 | test-support helpers, only built with the test-support feature
+crates/rbx-sdk/src/testing/id3_raw.rs | fs_write | 2 | test-support helpers, only built with the test-support feature
+crates/rbx-sdk/src/testing/tagged.rs | handle_write | 1 | test-support helpers, only built with the test-support feature (tags a generated file)
+crates/rbx-sdk/src/testing/library.rs | db_readwrite | 2 | test-support helpers, only built with the test-support feature (builds a fixture library in a temp folder)
+crates/rbx-sdk/src/testing/library.rs | sqlite | 1 | test-support helpers, only built with the test-support feature (fills that fixture library)
 
-tools/rbx-tagprobe/src/main.rs | open_options, open_flag, remove | The tag probe's --out report file: created exclusively (create_new, mode 0600), refused inside the probed folder or through a link; the only file it removes is a stale plain report at that path.
+# The golden tool: baselines and reports in RBX_GOLDEN_DIR (JSON, through a temp file and a rename); it never writes audio or a library.
+tools/rbx-golden/src/fsutil.rs | create_dir | 1 | golden baselines and reports in RBX_GOLDEN_DIR
+tools/rbx-golden/src/fsutil.rs | fs_write | 1 | golden baselines and reports in RBX_GOLDEN_DIR
+tools/rbx-golden/src/fsutil.rs | rename | 1 | golden baselines and reports in RBX_GOLDEN_DIR
+
+# The tag probe's --out report: created exclusively (create_new, mode 0600), refused inside the probed folder or through a link; the only file it removes is a stale plain report at that path.
+tools/rbx-tagprobe/src/main.rs | open_options | 2 | the --out report file
+tools/rbx-tagprobe/src/main.rs | open_flag | 2 | the --out report file (write, create_new)
+tools/rbx-tagprobe/src/main.rs | remove | 1 | removes a stale plain report at the --out path
+tools/rbx-tagprobe/src/main.rs | handle_write | 1 | streams the report to that file

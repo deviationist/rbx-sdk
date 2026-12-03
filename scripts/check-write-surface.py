@@ -8,7 +8,14 @@ the allowlist (`scripts/write-surface-allowlist.txt`, one reviewed entry per
 site with the reason).
 
 Exempt without an entry: `#[cfg(test)]` items (inline test modules and
-files pulled in by `#[cfg(test)] mod name;` included), any `tests/` folder, `src/testing/` and `src/testing.rs`.
+files pulled in by `#[cfg(test)] mod name;` included) and each crate's
+top-level `tests/` folder (integration tests; a folder with a Cargo.toml
+beside it). Nothing else: `src/testing*` ships under the `test-support`
+feature and is allowlisted like any other site.
+
+Allowlist: `path | rule | count | reason`. The number of matches of that rule
+in that file must equal count, so a new write site in an allowlisted file
+needs its own reviewed allowlist change.
 
 Usage: check-write-surface.py [--root DIR] [--allowlist FILE]
 Exit: 0 clean, 1 findings or a stale allowlist entry, 2 usage or allowlist
@@ -23,24 +30,45 @@ import re
 import sys
 
 # rule id -> regex over code with comments and strings blanked.
+CALL = r"(?:\s*::\s*<[^;{}]*?>)?\s*\("  # optional turbofish, then the call
 RULES = {
     "open_options": r"\bOpenOptions\b|\bFile::options\b",
     "open_flag": r"\.\s*(?:write|create|create_new|append|truncate)\s*\(\s*true\s*\)",
+    "open_flags": r"\bOFlags::(?:WRONLY|RDWR|CREATE|TRUNC|APPEND)\b|\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b|\bcustom_flags\s*\(",
     "file_create": r"\bFile::create(?:_new)?\b",
     "fs_write": r"\bfs::write\b",
     "fs_copy": r"\bfs::copy\b",
-    "rename": r"\brename\s*\(|\brenameat2?\b",
+    "rename": r"\brename" + CALL + r"|\brenameat2?\b",
     "remove": r"\bremove_(?:file|dir|dir_all)\b|\bunlink(?:at)?\b|\brmdir\b",
     "create_dir": r"\bcreate_dir(?:_all)?\b|\bmkdir(?:at)?\b",
-    "link": r"\bhard_link\b|\bfs::symlink\b|\bsymlink_(?:file|dir)\b",
-    "permissions": r"\bset_permissions\b|\bchmod\b|\bfchmod(?:at)?\b|\bchown\b|\bfchown\b",
-    "truncate": r"\bset_len\b|\bftruncate\b",
+    "link": r"\bhard_link\b|\bfs::symlink\b|\bsymlink_(?:file|dir)\b|\bsymlinkat\b|\blinkat\b",
+    "permissions": r"\bset_permissions\b|\bchmod(?:at)?\b|\bfchmod(?:at)?\b|\bchown\b|\bfchown(?:at)?\b|\blchown\b",
+    "truncate": r"\bset_len\b|\bftruncate\b|\bfallocate\b|\bposix_fallocate\b|\bfs::truncate\b|\blibc::truncate\b",
     "times": r"\bset_modified\b|\bset_times\b|\butimensat\b|\bfutimens\b",
-    "tempfile": r"\btempfile::(?:tempdir|tempdir_in|tempfile|tempfile_in|Builder|NamedTempFile)\b|\bNamedTempFile\b|\.persist\s*\(",
-    "db_readwrite": r"\bOpenMode::ReadWrite\b",
-    "db_writer": r"\bWriter::",
+    "xattr_write": r"\b(?:l|f)?(?:set|remove)xattr\b",
+    "handle_write": r"\.\s*(?:write_all|write_at|write_all_at|write_vectored)\s*\(|\bpwrite\w*\b|\bio::write\b|\.\s*save_to\w*\s*\(",
+    "tempfile": r"\btempfile::(?:tempdir|tempdir_in|tempfile|tempfile_in|Builder|NamedTempFile)\b|\bNamedTempFile\b|\.\s*(?:persist|persist_noclobber)\s*\(|\.\s*keep\s*\(\s*\)",
+    "libc": r"\blibc::(?:write|pwrite\w*|open\w*|creat|unlink\w*|rename\w*|truncate|ftruncate|chmod|fchmod\w*|chown|mkdir\w*|rmdir|link\w*|symlink\w*|fallocate|\w*xattr)\b",
+    "db_readwrite": r"\bReadWrite\b|\bOpenMode\b(?!\s*::\s*ReadOnly\b)",
+    "db_writer": r"\bWriter\b",
+    "sqlite": r"\bopen_with_flags\b|\bSQLITE_OPEN_(?:READ_WRITE|CREATE)\b|\.\s*execute(?:_batch)?\s*\(",
+    "include": r"\binclude!\s*\(",
+    # Statement rules (over whole `use` items); see use_findings().
+    "alias": "",
+    "glob_fs": "",
+    "fs_import": "",
 }
-RULE_RES = {k: re.compile(v) for k, v in RULES.items()}
+RULE_RES = {k: re.compile(v) for k, v in RULES.items() if v}
+USE_STMT = re.compile(r"\buse\s[^;]*;")
+ALIAS_WATCH = re.compile(
+    r"\b(?:fs|File|OpenOptions|Writer|OpenMode|ReadWrite|tempfile|rustix|libc|rusqlite|"
+    r"remove_\w+|rename\w*|create_dir\w*|copy|write|set_\w+|hard_link|symlink\w*|"
+    r"unlink\w*|chmod\w*|fchmod\w*|ftruncate|truncate|persist\w*|\w*xattr)\b"
+)
+FS_IMPORT = re.compile(
+    r"\b(?:write|copy|rename|remove_file|remove_dir|remove_dir_all|create_dir|create_dir_all|"
+    r"hard_link|set_permissions|set_len|symlink)\b"
+)
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:test\b|all\s*\(\s*test\b)")
 
 
@@ -147,18 +175,20 @@ def test_spans(code):
     return spans
 
 
-def exempt_path(rel):
+def exempt_path(root, rel):
+    """Only a crate's own top-level `tests/` folder: the first `tests`
+    component, with a Cargo.toml in the folder above it."""
     parts = rel.split("/")
-    return (
-        "tests" in parts[:-1]
-        or "/src/testing/" in "/" + rel
-        or rel.endswith("/src/testing.rs")
-    )
+    if "tests" not in parts[:-1]:
+        return False
+    i = parts.index("tests")
+    return os.path.isfile(os.path.join(root, *parts[:i], "Cargo.toml"))
 
 
 def read_code(path):
     with open(path, encoding="utf-8", errors="replace") as f:
-        return blank(f.read())
+        code = blank(f.read())
+    return re.sub(r"\br#(?=[A-Za-z_])", "", code)  # raw identifiers: r#write
 
 
 def test_only_files(root, rels):
@@ -181,22 +211,39 @@ def test_only_files(root, rels):
     return out
 
 
+def use_findings(code):
+    out = []
+    for m in USE_STMT.finditer(code):
+        st = m.group(0)
+        if re.search(r"\bas\b", st) and ALIAS_WATCH.search(st):
+            out.append((m.start(), "alias", " ".join(st.split())))
+        if re.search(r"\bfs\s*::\s*\*|\bfs\s*::\s*\{[^}]*\*", st):
+            out.append((m.start(), "glob_fs", " ".join(st.split())))
+        if re.search(r"\b(?:fs|rustix)\b", st) and FS_IMPORT.search(st):
+            out.append((m.start(), "fs_import", " ".join(st.split())))
+    return out
+
+
 def scan_file(path):
     code = read_code(path)
     spans = test_spans(code)
-    findings = []
+    hits = []
     for rule, rx in RULE_RES.items():
-        for m in rx.finditer(code):
-            if any(a <= m.start() < b for a, b in spans):
-                continue
-            line = code.count("\n", 0, m.start()) + 1
-            findings.append((line, rule, m.group(0).strip()))
+        hits += [(m.start(), rule, m.group(0)) for m in rx.finditer(code)]
+    hits += use_findings(code)
+    findings = []
+    for pos, rule, text in hits:
+        if any(a <= pos < b for a, b in spans):
+            continue
+        findings.append((code.count("\n", 0, pos) + 1, rule, text.strip()))
     return sorted(findings)
 
 
 def rust_files(root):
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in ("target", ".git") and not d.startswith("."))
+        if os.path.abspath(dirpath) == os.path.abspath(root):  # only the root's
+            dirnames[:] = [d for d in dirnames if d not in ("target", ".git")]
+        dirnames.sort()
         for name in sorted(filenames):
             if name.endswith(".rs"):
                 full = os.path.join(dirpath, name)
@@ -204,23 +251,22 @@ def rust_files(root):
 
 
 def load_allowlist(path):
-    """`path | rule[, rule] | reason` per line; `#` starts a comment."""
+    """`path | rule | count | reason` per line; `#` starts a comment."""
     entries = {}
     with open(path, encoding="utf-8") as f:
         for no, raw in enumerate(f, 1):
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
-            parts = [p.strip() for p in line.split("|", 2)]
-            if len(parts) != 3 or not all(parts):
-                raise ValueError(f"{path}:{no}: expected `path | rule[, rule] | reason`")
-            rules = [r.strip() for r in parts[1].split(",")]
-            for r in rules:
-                if r not in RULES:
-                    raise ValueError(f"{path}:{no}: unknown rule `{r}` (known: {', '.join(RULES)})")
-                if (parts[0], r) in entries:
-                    raise ValueError(f"{path}:{no}: duplicate entry for {parts[0]} {r}")
-                entries[(parts[0], r)] = no
+            parts = [p.strip() for p in line.split("|", 3)]
+            if len(parts) != 4 or not all(parts) or not parts[2].isdigit() or int(parts[2]) < 1:
+                raise ValueError(f"{path}:{no}: expected `path | rule | count | reason` (count >= 1)")
+            path_, rule, count, _reason = parts
+            if rule not in RULES:
+                raise ValueError(f"{path}:{no}: unknown rule `{rule}` (known: {', '.join(RULES)})")
+            if (path_, rule) in entries:
+                raise ValueError(f"{path}:{no}: duplicate entry for {path_} {rule}")
+            entries[(path_, rule)] = int(count)
     return entries
 
 
@@ -243,16 +289,25 @@ def main(argv):
 
     files = dict(rust_files(root))
     test_only = test_only_files(root, sorted(files))
-    used, bad = set(), []
+    seen, where = {}, {}
     for rel, full in files.items():
-        if exempt_path(rel) or rel in test_only:
+        if exempt_path(root, rel) or rel in test_only:
             continue
         for line, rule, text in scan_file(full):
-            if (rel, rule) in allowed:
-                used.add((rel, rule))
-            else:
-                bad.append(f"{rel}:{line}: {rule}: `{text}`")
-    stale = [f"{p} {r}" for (p, r) in sorted(allowed) if (p, r) not in used]
+            seen[(rel, rule)] = seen.get((rel, rule), 0) + 1
+            where.setdefault((rel, rule), []).append(f"{rel}:{line}: {rule}: `{text}`")
+    bad, stale = [], []
+    for key, n in sorted(seen.items()):
+        want = allowed.get(key)
+        if want is None:
+            bad += where[key]
+        elif want != n:
+            bad.append(
+                f"{key[0]}: {key[1]}: {n} match(es), allowlist says {want}; a changed count "
+                f"needs a reviewed allowlist change (" + "; ".join(w.split(": ", 1)[0] for w in where[key]) + ")"
+            )
+    used = {k for k in seen if k in allowed}
+    stale = [f"{p} {r}" for (p, r) in sorted(allowed) if (p, r) not in seen]
 
     for b in bad:
         print(f"check-write-surface: not allowlisted: {b}", file=sys.stderr)
