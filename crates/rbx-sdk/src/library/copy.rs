@@ -148,8 +148,6 @@ impl LibraryCopy {
     /// rows under one key are tracks that share a library path. A row whose
     /// library path is empty, or normalises to nothing (`.`), has no key: it
     /// names no file. Built on first use.
-    // Read by the lookup (`lookup.rs`), which the contract release only stubs.
-    #[allow(dead_code)]
     pub(super) fn rows_by_library_path(&self) -> Result<&HashMap<String, Vec<u32>>, LibraryError> {
         if let Some(built) = self.by_library_path.get() {
             return Ok(built);
