@@ -63,11 +63,38 @@ impl AnalyzeError {
             message: self.to_string(),
         }
     }
+
+    /// True when the request itself was wrong (options, steps), as opposed
+    /// to a file that could not be analysed. A head maps this to its usage
+    /// exit code without matching variants; it follows [`Self::info`], so a
+    /// variant added later answers consistently.
+    #[must_use]
+    pub fn is_usage(&self) -> bool {
+        self.info().kind == ErrorKind::InvalidOptions
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_errors_are_the_request_not_the_file() {
+        assert!(AnalyzeError::InvalidOptions("x".into()).is_usage());
+        assert!(AnalyzeError::UnknownStep("x".into()).is_usage());
+        assert!(AnalyzeError::UnavailableStep {
+            step: "phrase".into(),
+            reason: "stub".into()
+        }
+        .is_usage());
+        assert!(!AnalyzeError::Io(std::io::Error::from(std::io::ErrorKind::NotFound)).is_usage());
+        assert!(!AnalyzeError::Decode {
+            kind: ErrorKind::Unsupported,
+            message: "x".into()
+        }
+        .is_usage());
+        assert!(!AnalyzeError::Internal("x".into()).is_usage());
+    }
 
     #[test]
     fn info_maps_each_variant() {
