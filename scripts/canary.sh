@@ -114,14 +114,38 @@ touch "$VERDICTS"
 cache_get() { awk -F'\t' -v k="$1" '$1 == k { print $2 "\t" $3; exit }' "$VERDICTS"; }
 cache_put() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$VERDICTS"; }
 
+# Last verdict of the advisory dev HEAD. Absent file: seeded from the newest
+# dev line in the verdict cache, so an existing verdict is not mailed twice.
+DEV_LAST=$CANARY_STATE/dev-last
+DEV_NEW=""
+dev_last() {
+  if [ -f "$DEV_LAST" ]; then
+    cat "$DEV_LAST"
+  else
+    awk -F'\t' '$4 == "dev" { v = $2 } END { print v }' "$VERDICTS"
+  fi
+}
+
 # ---- building ------------------------------------------------------------
 
 BASELINE_HASH=""
+# The golden sets compared: those with a baseline file for the pin, among
+# SETS_KNOWN. `default` and `rbxport` are required; `library` (made from a
+# frozen master.db copy) is compared when its baseline exists.
+SETS_KNOWN=(default rbxport library)
+SETS=()
 if [ "${#CAND_REF[@]}" -gt 0 ]; then
   BDIR=$RBX_GOLDEN_DIR/baselines/$PIN_VAL
   if ! find "$BDIR" -maxdepth 1 -name '*.json' 2>/dev/null | grep -q .; then
     die 30 "no baseline for $PIN_VAL in $BDIR (make golden-baseline)"
   fi
+  for set in "${SETS_KNOWN[@]}"; do
+    if [ -f "$BDIR/$set.json" ]; then
+      SETS+=("$set")
+    else
+      case $set in default | rbxport) die 30 "baseline $BDIR/$set.json is missing (make golden-baseline)" ;; esac
+    fi
+  done
   BASELINE_HASH=$(find "$BDIR" -maxdepth 1 -name '*.json' -print0 | sort -z | xargs -0 cat | sha)
 fi
 
@@ -150,12 +174,12 @@ ensure_toolchain() { # <channel> <logfile>
 }
 
 # compare_sets <tree> <channel> <logfile> <label> <tag|file> <arg>
-# Compares both option sets; returns the worst exit code of rbx-golden
+# Compares every set in SETS (the ones with a baseline); returns the worst exit code of rbx-golden
 # (crash > 30 > 10 > 0). Results go to $WORK/res/<label>-<set>.json.
 compare_sets() {
   local tree=$1 chan=$2 logf=$3 label=$4 mode=$5 arg=$6
   local set r rank worst=0 worst_rank=0 args
-  for set in default rbxport; do
+  for set in "${SETS[@]}"; do
     args=(--set "$set" --label "$label" --results-out "$WORK/res/$label-$set.json")
     if [ "$mode" = tag ]; then
       args+=(--baseline "$arg")
@@ -241,6 +265,13 @@ eval_candidate() {
     CAUSE="cargo test failed"
     return 0
   fi
+  # The rekordbox build runs the tag-read, library and pin tests: an upstream
+  # change to what read_tags or the index returns fails them, an API rename
+  # fails the build.
+  if ! run_in_tree "$tree" "$chan" "$LOGF" cargo test --locked -p rbx-sdk --features rekordbox,test-support; then
+    CAUSE="cargo test (rekordbox) failed"
+    return 0
+  fi
   compare_sets "$tree" "$chan" "$LOGF" "cand" tag "$PIN_VAL" || r=$?
   case $r in
     0) V=CLEAN ;;
@@ -320,9 +351,29 @@ for i in "${!CAND_REF[@]}"; do
   line="$ref ${commit:0:12} $V${CAUSE:+ ($CAUSE)}$tag_adv$tag_cached"
   REPORT_LINES+=("$line")
   log "$line"
-  if [ "$cached" -eq 0 ] && { [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; }; then
+  want_mail=0
+  if [ "$cached" -eq 0 ]; then
+    if [ "$ref" = dev ] && [ "$adv" -eq 1 ]; then
+      # dev moves daily: mail only when its verdict differs from the last one.
+      case $V in
+        CLEAN | CHANGED | BROKEN)
+          prev=$(dev_last)
+          if [ "$V" != "$prev" ] && { [ -n "$prev" ] || [ "$V" != CLEAN ]; }; then want_mail=1; fi
+          DEV_NEW=$V
+          ;;
+      esac
+    elif [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; then
+      want_mail=1
+    fi
+  fi
+  if [ "$want_mail" -eq 1 ]; then
     MAIL_LINES+=("$line")
     {
+      failed=$(grep -E '^test .* FAILED$' "$LOGF" | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u || true)
+      if [ -n "$failed" ]; then
+        echo "--- failing tests ($ref)"
+        echo "$failed"
+      fi
       echo "--- last lines of $LOGF"
       tail -n 15 "$LOGF" || true
     } >>"$WORK/mailtail.txt"
@@ -359,6 +410,7 @@ if [ "$mail_failed" -eq 1 ]; then
   log "mail failed: verdicts not cached, they will be retried"
   exit 30
 fi
+if [ -n "$DEV_NEW" ]; then printf '%s\n' "$DEV_NEW" >"$DEV_LAST"; fi
 for entry in ${PENDING[@]+"${PENDING[@]}"}; do printf '%s\n' "$entry" >>"$VERDICTS"; done
 
 if [ "$cfg_fail" -eq 1 ]; then exit 30; fi

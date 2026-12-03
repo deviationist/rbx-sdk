@@ -114,17 +114,27 @@ case $1 in
     ;;
   test)
     [ -f "$ctl/test_sleep" ] && sleep "$(cat "$ctl/test_sleep")"
+    case "$*" in
+      *rekordbox*)
+        if [ -f "$ctl/test_rk.$ident" ]; then
+          echo "test tags::read::reads_title ... FAILED"
+          exit "$(cat "$ctl/test_rk.$ident")"
+        fi
+        ;;
+    esac
     exit "$(rc_for test "$ident")"
     ;;
   build) exit 0 ;;
   run)
     args=("$@")
     sub=""
+    cset=""
     out=""
     file=""
     for ((i = 0; i < ${#args[@]}; i++)); do
       case ${args[$i]} in
         compare | baseline) sub=${args[$i]} ;;
+        --set) cset=${args[$((i + 1))]} ;;
         --results-out) out=${args[$((i + 1))]} ;;
         --baseline-file) file=1 ;;
       esac
@@ -133,6 +143,8 @@ case $1 in
     if [ "$sub" = compare ]; then
       key="$ident@$chan${file:++file}"
       [ -n "$out" ] && echo "{\"stub\":\"$key\"}" >"$out"
+      echo "compare set=$cset $key" >>"$ctl/calls.log"
+      if [ -f "$ctl/compare.$key:$cset" ]; then exit "$(cat "$ctl/compare.$key:$cset")"; fi
       exit "$(rc_for compare "$key")"
     fi
     exit 0
@@ -355,6 +367,50 @@ case_advisory_never_sets_exit() {
   has "$(cat "$T"/ctl/mail/mail-0.txt)" "advisory" "mail says advisory"
 }
 
+dev_commit() { # <name>: a new upstream dev commit, pushed
+  git -C "$T/upwork" checkout -q devb
+  mkc "$T/upwork" 1.99.0 "$1"
+  git -C "$T/upwork" push -q -f "$T/up.git" devb:dev
+  git -C "$T/upwork" checkout -q main
+}
+
+case_dev_mails_on_verdict_change_only() {
+  setrc "compare.$(usha dev)@1.99.0" 10
+  canary
+  has "$(report)" "dev .* CHANGED" "first dev verdict reported"
+  eq "$(mails)" 1 "first-ever dev CHANGED mails"
+  # same verdict on a new sha: reported, no mail
+  dev_commit d2
+  setrc "compare.$(usha dev)@1.99.0" 10
+  canary
+  has "$(report)" "dev .* CHANGED" "new dev sha reported"
+  hasnt "$(report)" "dev .*\[cached\]" "it was really tested"
+  eq "$(mails)" 1 "same dev verdict on a new sha: no mail"
+  # a different verdict mails once
+  dev_commit d3
+  setrc "compare.$(usha dev)@1.99.0" 101
+  canary
+  eq "$(mails)" 2 "CHANGED -> BROKEN mails"
+  dev_commit d4
+  canary
+  has "$(report)" "dev .* CLEAN" "dev CLEAN reported"
+  eq "$(mails)" 3 "BROKEN -> CLEAN mails"
+  dev_commit d5
+  canary
+  eq "$(mails)" 3 "CLEAN -> CLEAN: no mail"
+  eq "$(cat "$T/state/canary/dev-last")" CLEAN "last dev verdict kept"
+}
+
+case_dev_state_seeded_from_cache() {
+  s=$(usha dev)
+  mkdir -p "$T/state/canary"
+  printf 'k\tCHANGED\tcode\tdev\n' >"$T/state/canary/verdicts.tsv"
+  setrc "compare.$s@1.99.0" 10
+  canary
+  eq "$(mails)" 0 "existing dev CHANGED in the cache is not mailed again"
+  eq "$(cat "$T/state/canary/dev-last")" CHANGED "state file written"
+}
+
 case_cause_detection() {
   s=$(usha v1.12.0)
   # candidate on 1.100.0, pin on 1.99.0
@@ -397,6 +453,58 @@ case_cache_and_mail_once() {
   n=$(calls 'cargo test')
   canary --only v1.12.0
   if [ "$(calls 'cargo test')" -gt "$n" ]; then pass; else fail "changed baseline must rebuild"; fi
+}
+
+case_rekordbox_tests_and_sets() {
+  s=$(usha v1.12.0)
+  canary --only v1.12.0
+  eq "$RC" 0 "clean"
+  eq "$(calls 'cargo test --locked -p rbx-sdk |')" 1 "plain test run once"
+  eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support')" 1 "rekordbox test run once"
+  eq "$(calls 'compare set=')" 4 "default+rbxport compared for control and candidate"
+  hasnt "$(cat "$T/ctl/calls.log")" "set=library" "no library compare without a baseline"
+  # only the second test run fails
+  clear_cache
+  setrc "test_rk.$s" 1
+  canary --only v1.12.0
+  eq "$RC" 20 "rekordbox test failure is BROKEN"
+  has "$(report)" "BROKEN (cargo test (rekordbox) failed)" "cause"
+  has "$(cat "$T"/ctl/mail/mail-0.txt)" "tags::read::reads_title" "mail names the failing test"
+  rm -f "$T/ctl/test_rk.$s"
+  # library baseline present: a third compare per build
+  clear_cache
+  echo '{"results":{"l":1}}' >"$T/golden/baselines/v1.11.0/library.json"
+  : >"$T/ctl/calls.log"
+  canary --only v1.12.0
+  eq "$RC" 0 "clean with three sets"
+  eq "$(calls 'compare set=library')" 2 "library compared for control and candidate"
+  eq "$(calls 'compare set=')" 6 "three compares per build"
+  # CHANGED on the library set alone
+  clear_cache
+  setrc "compare.$s@1.100.0:library" 10
+  canary --only v1.12.0
+  eq "$RC" 10 "library-only CHANGED"
+  has "$(report)" "CHANGED (code)" "cause found"
+  rm -f "$T"/ctl/compare.*
+  # cause detection runs over all present sets: drift on the library set
+  # alone, with the pin on the candidate's toolchain, is toolchain
+  clear_cache
+  setrc "compare.$s@1.100.0:library" 10
+  setrc "compare.v1.11.0@1.100.0:library" 10
+  canary --only v1.12.0
+  has "$(report)" "CHANGED (toolchain)" "pin-on-candidate library drift is read"
+  rm -f "$T"/ctl/compare.*
+  # the baseline hash covers library.json: a second run hits the cache
+  clear_cache
+  canary --only v1.12.0
+  n=$(calls 'cargo test')
+  canary --only v1.12.0
+  eq "$(calls 'cargo test')" "$n" "second run hits the cache"
+  # default.json missing -> 30
+  rm "$T/golden/baselines/v1.11.0/default.json"
+  clear_cache
+  canary --only v1.12.0
+  eq "$RC" 30 "default.json missing -> 30"
 }
 
 case_temp_trees_removed() {
