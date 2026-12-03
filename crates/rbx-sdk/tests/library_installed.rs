@@ -1,0 +1,61 @@
+//! The installed library is refused. Its own test binary: it points upstream's
+//! detection at a fixture through `RBXPORT_OPTIONS` before any open, and the
+//! variable must not leak into the other library tests. Needs the feature
+//! `rekordbox`.
+#![cfg(feature = "rekordbox")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+
+use rbx_sdk::testing::{fixture_library, installed_options_json, LibrarySpec, FIXTURE_PASSPHRASE};
+use rbx_sdk::{ErrorKind, LibraryCopy, LibraryError, LibraryOptions};
+
+#[test]
+fn the_installed_library_is_refused_and_a_copy_of_it_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let options_json = installed_options_json(dir.path(), &master).unwrap();
+    // Before any open in this binary. This is the only test here, so nothing
+    // runs beside it.
+    std::env::set_var(rbl_db::OPTIONS_ENV, &options_json);
+    assert_eq!(
+        rbl_db::detect().unwrap().master_db,
+        master,
+        "upstream finds the fixture as the installed library"
+    );
+
+    let options = LibraryOptions {
+        passphrase: Some(FIXTURE_PASSPHRASE.to_string()),
+        ..LibraryOptions::default()
+    };
+    let before = fs::read(&master).unwrap();
+
+    // The live file, by its own path and by another spelling of it.
+    for source in [master.clone(), dir.path().join(".").join("master.db")] {
+        let err = LibraryCopy::open(&source, &options).unwrap_err();
+        assert!(matches!(err, LibraryError::InstalledLibrary(_)), "{err}");
+        assert_eq!(err.info().kind, ErrorKind::Refused);
+        assert!(err.to_string().contains("installed library"), "{err}");
+    }
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.db");
+        std::os::unix::fs::symlink(&master, &link).unwrap();
+        let err = LibraryCopy::open(&link, &options).unwrap_err();
+        assert_eq!(err.info().kind, ErrorKind::Refused, "{err}");
+    }
+    assert_eq!(
+        fs::read(&master).unwrap(),
+        before,
+        "the live file is untouched"
+    );
+
+    // A different copy of the same file is not refused.
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = other_dir.path().join("copy.db");
+    fs::copy(&master, &other).unwrap();
+    let copy = LibraryCopy::open(&other, &options).unwrap();
+    assert_eq!(copy.info().tracks, 12);
+    drop(copy);
+    assert_eq!(fs::read(&other).unwrap(), before);
+}
