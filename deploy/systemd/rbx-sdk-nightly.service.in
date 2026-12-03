@@ -1,0 +1,16 @@
+# Template. Render by replacing @CHECKOUT@ with the absolute path of the
+# rbx-sdk checkout, and install as a user unit (see docs/upstream-tracking.md).
+[Unit]
+Description=rbx-sdk upstream canary (mirror sync, then golden-test newer upstream releases)
+Documentation=file://@CHECKOUT@/docs/upstream-tracking.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=@CHECKOUT@
+# Variables from the README's environment table; see deploy/rbx-sdk.env.example.
+EnvironmentFile=-%h/.config/rbx-sdk/env
+Environment=PATH=%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@CHECKOUT@/scripts/canary.sh
+# 10 = a candidate CHANGED the results: a finding, not a unit failure.
+SuccessExitStatus=10
+Nice=10

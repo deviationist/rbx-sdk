@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# Build this workspace against newer upstream releases and golden-test them.
+#   canary.sh [--no-sync] [--only <ref>]
+# Exit: 0 CLEAN (or nothing to test), 10 CHANGED, 20 BROKEN, 30 configuration
+# or infrastructure. See docs/upstream-tracking.md.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+. "$SCRIPT_DIR/lib/common.sh"
+
+SYNC=1
+ONLY=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --no-sync) SYNC=0 ;;
+    --only)
+      [ $# -ge 2 ] || die 2 "--only needs a ref"
+      ONLY=$2
+      shift
+      ;;
+    *) die 2 "usage: canary.sh [--no-sync] [--only <ref>]" ;;
+  esac
+  shift
+done
+
+acquire_lock
+UP=$(upstream_dir)
+CANARY_STATE=$RBX_STATE_DIR/canary
+CANARY_CACHE=$RBX_CACHE_DIR/canary
+mkdir -p "$CANARY_STATE" "$CANARY_CACHE" "$RBX_CACHE_DIR/tmp"
+WORK=$(mktemp -d "$RBX_CACHE_DIR/tmp/canary.XXXXXX")
+mkdir -p "$WORK/res"
+
+cleanup() {
+  rm -rf "$WORK"
+  # Keep the newest RBX_CANARY_KEEP_TARGETS target dirs (one per toolchain).
+  find "$CANARY_CACHE" -maxdepth 1 -name 'target-*' -printf '%T@ %p\n' 2>/dev/null |
+    sort -rn | tail -n +$((RBX_CANARY_KEEP_TARGETS + 1)) | cut -d' ' -f2- |
+    xargs -r rm -rf
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+
+if [ "$SYNC" -eq 1 ]; then
+  "$SCRIPT_DIR/mirror-sync.sh"
+fi
+[ -d "$UP" ] || die 30 "no upstream clone at $UP (run scripts/mirror-sync.sh)"
+
+# ---- facts about the pin and the checkout -------------------------------
+
+read -r PIN_KIND PIN_VAL < <(pin_of "$RBX_ROOT") || true
+[ -n "${PIN_VAL:-}" ] || die 30 "cannot read the upstream pin from Cargo.toml"
+PIN_COMMIT=$(git -C "$UP" rev-parse -q --verify "$PIN_VAL^{commit}") ||
+  die 30 "the pin $PIN_VAL is not in the upstream clone"
+PIN_CHANNEL=$(git -C "$RBX_ROOT" show HEAD:rust-toolchain.toml |
+  sed -nE 's/^channel *= *"([^"]*)".*/\1/p' | head -n1)
+SDK_SHA=$(git -C "$RBX_ROOT" rev-parse HEAD)
+
+sha() { sha256sum | cut -d' ' -f1; }
+
+# ---- candidates ----------------------------------------------------------
+
+CAND_REF=()
+CAND_COMMIT=()
+CAND_ADV=()
+declare -A SEEN=()
+
+add_cand() { # <label> <git ref> <advisory 0|1>
+  local c
+  c=$(git -C "$UP" rev-parse -q --verify "$2^{commit}") || return 0
+  [ "$c" != "$PIN_COMMIT" ] || return 0
+  [ -z "${SEEN[$c]:-}" ] || return 0
+  SEEN[$c]=1
+  CAND_REF+=("$1")
+  CAND_COMMIT+=("$c")
+  CAND_ADV+=("$3")
+}
+
+descends() { git -C "$UP" merge-base --is-ancestor "$PIN_COMMIT" "$1"; }
+
+if [ -n "$ONLY" ]; then
+  git -C "$UP" rev-parse -q --verify "$ONLY^{commit}" >/dev/null ||
+    die 30 "--only: $ONLY is not in the upstream clone"
+  add_cand "$ONLY" "$ONLY" 0
+else
+  tags=$(git -C "$UP" for-each-ref --format='%(refname:strip=2)' refs/tags |
+    grep -E '^(v|triode-v)' | sort -V || true)
+  adv_tags=()
+  while read -r t; do
+    [ -n "$t" ] || continue
+    c=$(git -C "$UP" rev-parse -q --verify "$t^{commit}") || continue
+    if descends "$c"; then
+      add_cand "$t" "$t" 0
+    else
+      case $t in triode-v*) adv_tags+=("$t") ;; esac # older v* lines are ignored
+    fi
+  done <<<"$tags"
+  for t in "${adv_tags[@]}"; do add_cand "$t" "$t" 1; done
+  if git -C "$UP" rev-parse -q --verify refs/heads/dev >/dev/null; then
+    dc=$(git -C "$UP" rev-parse refs/heads/dev)
+    if descends "$dc"; then add_cand dev refs/heads/dev 1; fi
+  fi
+fi
+
+# ---- verdict cache -------------------------------------------------------
+
+VERDICTS=$CANARY_STATE/verdicts.tsv
+touch "$VERDICTS"
+cache_get() { awk -F'\t' -v k="$1" '$1 == k { print $2 "\t" $3; exit }' "$VERDICTS"; }
+cache_put() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$VERDICTS"; }
+
+# ---- building ------------------------------------------------------------
+
+BASELINE_HASH=""
+if [ "${#CAND_REF[@]}" -gt 0 ]; then
+  BDIR=$RBX_GOLDEN_DIR/baselines/$PIN_VAL
+  if ! find "$BDIR" -maxdepth 1 -name '*.json' 2>/dev/null | grep -q .; then
+    die 30 "no baseline for $PIN_VAL in $BDIR (make golden-baseline)"
+  fi
+  BASELINE_HASH=$(find "$BDIR" -maxdepth 1 -name '*.json' -print0 | sort -z | xargs -0 cat | sha)
+fi
+
+archive_to() { # <dir>
+  mkdir -p "$1"
+  git -C "$RBX_ROOT" archive HEAD | tar -x -C "$1"
+}
+
+# run_in_tree <tree> <channel> <logfile> <cmd...>
+run_in_tree() {
+  local tree=$1 chan=$2 logf=$3
+  shift 3
+  mkdir -p "$CANARY_CACHE/target-$chan"
+  touch "$CANARY_CACHE/target-$chan"
+  (cd "$tree" && CARGO_TARGET_DIR="$CANARY_CACHE/target-$chan" "$@") >>"$logf" 2>&1
+}
+
+ensure_toolchain() { # <channel> <logfile>
+  if rustup toolchain list 2>/dev/null | grep -q "^$1"; then return 0; fi
+  log "installing toolchain $1"
+  rustup toolchain install "$1" --profile minimal >>"$2" 2>&1
+}
+
+# compare_sets <tree> <channel> <logfile> <label> <tag|file> <arg>
+# Compares both option sets; returns the worst exit code of rbx-golden
+# (crash > 30 > 10 > 0). Results go to $WORK/res/<label>-<set>.json.
+compare_sets() {
+  local tree=$1 chan=$2 logf=$3 label=$4 mode=$5 arg=$6
+  local set r rank worst=0 worst_rank=0 args
+  for set in default rbxport; do
+    args=(--set "$set" --label "$label" --results-out "$WORK/res/$label-$set.json")
+    if [ "$mode" = tag ]; then
+      args+=(--baseline "$arg")
+    else
+      args+=(--baseline-file "$arg-$set.json")
+    fi
+    r=0
+    run_in_tree "$tree" "$chan" "$logf" cargo run --locked -q -p rbx-golden -- compare "${args[@]}" || r=$?
+    case $r in 0) rank=0 ;; 10) rank=1 ;; 30) rank=2 ;; *) rank=3 ;; esac
+    if [ "$rank" -gt "$worst_rank" ]; then
+      worst_rank=$rank
+      worst=$r
+    fi
+  done
+  return "$worst"
+}
+
+CONTROL_DONE=0
+ensure_control() {
+  [ "$CONTROL_DONE" -eq 0 ] || return 0
+  local key tree logf r=0
+  key=$(printf 'control %s %s %s' "$PIN_COMMIT" "$SDK_SHA" "$BASELINE_HASH" | sha)
+  if [ -n "$(cache_get "$key")" ]; then
+    CONTROL_DONE=1
+    return 0
+  fi
+  logf=$CANARY_STATE/log-control.txt
+  : >"$logf"
+  tree=$WORK/control
+  archive_to "$tree"
+  ensure_toolchain "$PIN_CHANNEL" "$logf" || die 30 "cannot install toolchain $PIN_CHANNEL"
+  compare_sets "$tree" "$PIN_CHANNEL" "$logf" control tag "$PIN_VAL" || r=$?
+  if [ "$r" -ne 0 ]; then
+    tail -n 20 "$logf" >&2 || true
+    die 30 "baseline stale or golden setup broken: the pinned build is not CLEAN against its own baseline (exit $r); see $logf"
+  fi
+  cache_put "$key" CLEAN "" control
+  CONTROL_DONE=1
+}
+
+# eval_candidate <commit> <label>  ->  sets V (CLEAN CHANGED BROKEN CONFIG), CAUSE
+V=""
+CAUSE=""
+LOGF=""
+eval_candidate() {
+  local commit=$1 label=$2 tree tree2 chan r=0 r2=0 r3=0
+  V=BROKEN
+  CAUSE=""
+  LOGF=$CANARY_STATE/log-${label//\//_}.txt
+  : >"$LOGF"
+  tree=$WORK/cand-${label//\//_}
+  archive_to "$tree"
+  if ! pin_rewrite "$tree" "$UP" rev "$commit" 2>>"$LOGF"; then
+    CAUSE="pin rewrite failed"
+    return 0
+  fi
+  chan=$(channel_of "$tree")
+  if ! ensure_toolchain "$chan" "$LOGF"; then
+    CAUSE="toolchain $chan could not be installed"
+    return 0
+  fi
+  if ! run_in_tree "$tree" "$chan" "$LOGF" cargo update -p rbl-analysis; then
+    CAUSE="dependency resolution failed"
+    return 0
+  fi
+  if ! run_in_tree "$tree" "$chan" "$LOGF" cargo test --locked -p rbx-sdk; then
+    CAUSE="cargo test failed"
+    return 0
+  fi
+  compare_sets "$tree" "$chan" "$LOGF" "cand" tag "$PIN_VAL" || r=$?
+  case $r in
+    0) V=CLEAN ;;
+    10) V=CHANGED ;;
+    30)
+      V=CONFIG
+      CAUSE="golden configuration error"
+      return 0
+      ;;
+    *)
+      CAUSE="golden compare crashed (exit $r)"
+      return 0
+      ;;
+  esac
+  [ "$V" = CHANGED ] || return 0
+
+  # Cause: code, toolchain, or both.
+  if [ "$chan" = "$PIN_CHANNEL" ]; then
+    CAUSE=code
+    return 0
+  fi
+  tree2=$WORK/pin-on-cand
+  archive_to "$tree2"
+  if ! pin_rewrite "$tree2" "$UP" "$PIN_KIND" "$PIN_VAL" 2>>"$LOGF"; then
+    CAUSE="undetermined (pin rewrite failed)"
+    return 0
+  fi
+  cp "$tree/rust-toolchain.toml" "$tree2/rust-toolchain.toml"
+  compare_sets "$tree2" "$chan" "$LOGF" pinon tag "$PIN_VAL" || r2=$?
+  case $r2 in
+    0) CAUSE=code ;;
+    10)
+      compare_sets "$tree" "$chan" "$LOGF" "cand-vs-pinon" file "$WORK/res/pinon" || r3=$?
+      case $r3 in
+        0) CAUSE=toolchain ;;
+        10) CAUSE="code and toolchain" ;;
+        *) CAUSE="undetermined (second compare exit $r3)" ;;
+      esac
+      ;;
+    *) CAUSE="undetermined (pin on candidate toolchain: exit $r2)" ;;
+  esac
+}
+
+# ---- run -----------------------------------------------------------------
+
+REPORT_LINES=()
+MAIL_LINES=()
+worst_rank=0 # 0 CLEAN 1 CHANGED 2 BROKEN
+cfg_fail=0
+
+for i in "${!CAND_REF[@]}"; do
+  ref=${CAND_REF[$i]}
+  commit=${CAND_COMMIT[$i]}
+  adv=${CAND_ADV[$i]}
+  key=$(printf 'cand %s %s %s' "$commit" "$SDK_SHA" "$BASELINE_HASH" | sha)
+  hit=$(cache_get "$key")
+  cached=0
+  if [ -n "$hit" ]; then
+    V=${hit%%$'\t'*}
+    CAUSE=${hit#*$'\t'}
+    cached=1
+  else
+    ensure_control
+    log "testing $ref (${commit:0:12})"
+    eval_candidate "$commit" "$ref"
+    case $V in CLEAN | CHANGED | BROKEN) cache_put "$key" "$V" "$CAUSE" "$ref" ;; esac
+  fi
+  tag_adv=""
+  [ "$adv" -eq 0 ] || tag_adv=" (advisory)"
+  tag_cached=""
+  [ "$cached" -eq 0 ] || tag_cached=" [cached]"
+  line="$ref ${commit:0:12} $V${CAUSE:+ ($CAUSE)}$tag_adv$tag_cached"
+  REPORT_LINES+=("$line")
+  log "$line"
+  if [ "$cached" -eq 0 ] && { [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; }; then
+    MAIL_LINES+=("$line")
+    {
+      echo "--- last lines of $LOGF"
+      tail -n 15 "$LOGF" || true
+    } >>"$WORK/mailtail.txt"
+  fi
+  if [ "$adv" -eq 0 ]; then
+    case $V in
+      CHANGED) [ "$worst_rank" -ge 1 ] || worst_rank=1 ;;
+      BROKEN) worst_rank=2 ;;
+      CONFIG) cfg_fail=1 ;;
+    esac
+  fi
+done
+
+report=$CANARY_STATE/report-$(date -u +%Y%m%dT%H%M%SZ).txt
+{
+  echo "canary run $(date -u +%FT%TZ): pin $PIN_VAL, sdk ${SDK_SHA:0:12}, ${#CAND_REF[@]} candidate(s)"
+  [ "${#REPORT_LINES[@]}" -eq 0 ] || printf '%s\n' "${REPORT_LINES[@]}"
+} >"$report"
+cp "$report" "$CANARY_STATE/latest.txt"
+
+if [ "${#MAIL_LINES[@]}" -gt 0 ]; then
+  {
+    echo "New canary verdicts against pin $PIN_VAL:"
+    echo
+    printf '%s\n' "${MAIL_LINES[@]}"
+    echo
+    echo "Full report: $report"
+    echo
+    cat "$WORK/mailtail.txt"
+  } | notify "rbx-sdk canary: new CHANGED or BROKEN verdict"
+fi
+
+if [ "$cfg_fail" -eq 1 ]; then exit 30; fi
+case $worst_rank in
+  0) exit 0 ;;
+  1) exit 10 ;;
+  *) exit 20 ;;
+esac
