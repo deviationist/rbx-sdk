@@ -14,6 +14,7 @@ check:
 	cargo clippy --locked -p rbx-sdk --no-default-features -- -D warnings
 	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox,rbx-sdk/test-support -- -D warnings
 	scripts/check-default-tree.sh
+	scripts/check-write-surface.py
 	cargo test --locked -p rbx-sdk --no-default-features
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox
 	$(MAKE) test-scripts

@@ -795,6 +795,97 @@ case_units() {
   has "$(cat "$d/rbx-sdk-nightly.timer.in")" "RandomizedDelaySec" "timer delay"
 }
 
+case_write_surface() {
+  local g="$SCRIPTS/check-write-surface.py" r="$T/ws" out rc
+  mkdir -p "$r/crates/x/src/testing" "$r/crates/x/tests" "$r/scripts"
+  printf '# none\n' >"$r/scripts/write-surface-allowlist.txt"
+  printf 'pub fn read() { let _ = std::fs::read("a"); }\n' >"$r/crates/x/src/lib.rs"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 0 "a read-only tree passes"
+
+  # An added write call outside the allowlist fails and names the site.
+  printf 'pub fn w() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/src/lib.rs"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 1 "an added fs::write fails"
+  has "$out" "crates/x/src/lib.rs:1: fs_write" "the site is named"
+  has "$out" "reviewed entry" "the rule is stated"
+
+  # Each kind of write call is caught.
+  for call in 'std::fs::File::create("a")' 'std::fs::remove_file("a")' \
+      'std::fs::rename("a","b")' 'f.set_len(0)' 'std::fs::set_permissions("a",p)' \
+      'std::fs::OpenOptions::new().append(true)' 'x(OpenMode::ReadWrite)' \
+      'Writer::new()' 'std::fs::remove_dir_all("a")'; do
+    printf 'pub fn w() { %s; }\n' "$call" >"$r/crates/x/src/lib.rs"
+    "$g" --root "$r" >/dev/null 2>&1; rc=$?
+    eq "$rc" 1 "caught: $call"
+  done
+
+  # The same calls in comments and strings are not calls.
+  cat >"$r/crates/x/src/lib.rs" <<'EOF'
+// std::fs::write("a", b"x");
+/* std::fs::remove_file("a") */
+pub fn w() -> &'static str { "std::fs::write(a) File::create" }
+#[serde(rename = "x")]
+pub struct S;
+EOF
+  "$g" --root "$r" >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "comments, strings and serde rename pass"
+
+  # An inline #[cfg(test)] module is exempt; code after it is not.
+  cat >"$r/crates/x/src/lib.rs" <<'EOF'
+pub fn a() {}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { std::fs::write("a", b"x").unwrap(); if true { std::fs::remove_file("a").unwrap(); } }
+}
+pub fn b() {}
+EOF
+  "$g" --root "$r" >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "a write inside #[cfg(test)] mod passes"
+  printf 'pub fn c() { std::fs::write("a", b"x").unwrap(); }\n' >>"$r/crates/x/src/lib.rs"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 1 "a write after the test module fails"
+  has "$out" "lib.rs:8: fs_write" "the line after the test module is reported"
+
+  # A #[cfg(test)] mod declared in a file exempts that file; tests/ and
+  # src/testing/ are exempt by path.
+  printf '#[cfg(test)]\nmod helpers;\n' >"$r/crates/x/src/lib.rs"
+  printf 'pub fn h() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/src/helpers.rs"
+  printf 'pub fn h() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/src/testing/mod.rs"
+  printf 'fn t() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/tests/t.rs"
+  "$g" --root "$r" >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "cfg(test) mod files, tests/ and src/testing/ pass"
+  printf 'mod helpers;\n' >"$r/crates/x/src/lib.rs"
+  "$g" --root "$r" >/dev/null 2>&1; rc=$?
+  eq "$rc" 1 "the same file without #[cfg(test)] fails"
+
+  # An allowlist entry makes a site pass; one that matches nothing fails.
+  printf 'crates/x/src/helpers.rs | fs_write | test of the guard\n' >"$r/scripts/write-surface-allowlist.txt"
+  "$g" --root "$r" >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "an allowlisted site passes"
+  printf 'pub fn h() {}\n' >"$r/crates/x/src/helpers.rs"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 1 "a stale allowlist entry fails"
+  has "$out" "matches nothing" "the stale entry is named"
+
+  # The allowlist file is required, and must be well formed.
+  rm "$r/scripts/write-surface-allowlist.txt"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 2 "a missing allowlist is an error"
+  has "$out" "allowlist file missing" "the missing file is named"
+  printf 'crates/x/src/helpers.rs | nope | reason\n' >"$r/scripts/write-surface-allowlist.txt"
+  "$g" --root "$r" >/dev/null 2>&1; rc=$?
+  eq "$rc" 2 "an unknown rule is an error"
+  printf 'crates/x/src/helpers.rs | fs_write\n' >"$r/scripts/write-surface-allowlist.txt"
+  "$g" --root "$r" >/dev/null 2>&1; rc=$?
+  eq "$rc" 2 "an entry without a reason is an error"
+
+  # The repo itself is clean against its own allowlist.
+  "$g" >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "this repo passes its own allowlist"
+}
+
 case_shellcheck() {
   files=("$SCRIPTS"/*.sh "$SCRIPTS"/lib/common.sh "$SCRIPTS"/tests/run.sh)
   for f in "${files[@]}"; do

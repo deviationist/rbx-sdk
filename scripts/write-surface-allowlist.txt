@@ -1,0 +1,18 @@
+# Reviewed write sites for scripts/check-write-surface.py (make check).
+#
+# The rule: no code writes audio files or a master.db. Any other Rust source
+# (not #[cfg(test)], tests/, src/testing/) that can write, create, rename,
+# truncate, remove or change permissions must have an entry here, added in a
+# reviewed PR.
+#
+# Format, one line per file:   path | rule[, rule] | why this site is safe
+# An entry that no longer matches anything fails the check: remove it.
+# Rules: open_options open_flag file_create fs_write fs_copy rename remove
+#        create_dir link permissions truncate times tempfile db_readwrite
+#        db_writer (patterns in the script).
+
+crates/rbx-sdk/src/library/open.rs | open_options, open_flag, permissions, tempfile | The private temp copy: the library API only ever opens its own mode-0600 copy of a master.db in a private mode-0700 temp folder, never the source, which is read-only and refused when it is the installed library or a link to it.
+
+tools/rbx-golden/src/fsutil.rs | create_dir, fs_write, rename | The golden tool's baselines and reports in RBX_GOLDEN_DIR (JSON, written through a temp file and a rename); it never writes audio or a library.
+
+tools/rbx-tagprobe/src/main.rs | open_options, open_flag, remove | The tag probe's --out report file: created exclusively (create_new, mode 0600), refused inside the probed folder or through a link; the only file it removes is a stale plain report at that path.
