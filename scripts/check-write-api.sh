@@ -50,7 +50,14 @@ if ! ctl=$(cargo check --locked -p write-api-probe --features probe,write --mess
 fi
 
 for tool in rbx-golden rbx-tagprobe; do
-    if cargo tree --locked -e features -p "$tool" -i rbx-sdk | grep -q 'rbx-sdk feature "write"'; then
+    tree=$(cargo tree --locked -e features -p "$tool" -i rbx-sdk)
+    # Positive control: the output must show rbx-sdk's features at all, so a
+    # change of cargo's output format fails here instead of passing the grep.
+    if ! grep -q 'rbx-sdk feature "rekordbox"' <<<"$tree"; then
+        echo "check-write-api: cargo tree for ${tool} does not show rbx-sdk's features as expected" >&2
+        status=1
+    fi
+    if grep -q 'rbx-sdk feature "write"' <<<"$tree"; then
         echo "check-write-api: ${tool} turns the write feature on" >&2
         status=1
     fi

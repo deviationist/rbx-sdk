@@ -78,6 +78,14 @@ fn the_answer_comes_before_any_look_at_the_path() {
     fs::create_dir(&locked).unwrap();
     audio_fixture(&locked, Fixture::Mp3, "in.mp3").unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Restores the mode even when an assertion fails, so the temp folder can go.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+    let _restore = Restore(locked.clone());
     let folder = dir.path().join("folder");
     fs::create_dir(&folder).unwrap();
     let dangling = dir.path().join("dangling.mp3");
@@ -96,7 +104,6 @@ fn the_answer_comes_before_any_look_at_the_path() {
         refusal(write_tags(path, &changes, &options), path);
     }
     let all: Vec<_> = write_tags_files(&paths, &changes, &options).collect();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(all.len(), paths.len());
     for (outcome, path) in all.into_iter().zip(&paths) {
         refusal(outcome, path);

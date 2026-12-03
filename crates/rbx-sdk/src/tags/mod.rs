@@ -2,9 +2,10 @@
 //! upstream's own reader), and write fields with a verified rewrite.
 //!
 //! Feature `rekordbox`. Writing needs the feature `write` as well
-//! (`docs/access.md`); the argument and outcome types are here without it. The JSON shape is `docs/json-shape.md` (*Tags*), the
-//! rules are `docs/tags.md`. The module tree and the re-exports below are
-//! frozen by the contract release; each slice owns the files named in
+//! (`docs/access.md`); the argument and outcome types are here without it.
+//! The JSON shape is `docs/json-shape.md` (*Tags*), the rules are
+//! `docs/tags.md`. The module tree and the re-exports below are frozen by the
+//! contract release; each slice owns the files named in
 //! `docs/plans/phase-2-tags-library.md`.
 
 mod artwork;

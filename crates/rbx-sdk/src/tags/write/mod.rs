@@ -47,11 +47,10 @@ fn read_only_refusal(path: &Path) -> WriteOutcome {
 /// The signature is kept so a consumer compiles against the release that
 /// adds the writer.
 #[must_use]
-pub fn write_tags(path: &Path, changes: &TagChanges, options: &WriteOptions) -> WriteOutcome {
+pub fn write_tags(path: &Path, _changes: &TagChanges, options: &WriteOptions) -> WriteOutcome {
     if options.access == AccessMode::ReadOnly {
         return read_only_refusal(path);
     }
-    let _ = changes;
     not_available(path)
 }
 
