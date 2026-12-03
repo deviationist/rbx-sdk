@@ -253,6 +253,12 @@ fn prefix_of(path: &str, depth: usize) -> String {
 /// there, or there and not a folder (no file can exist under it), is
 /// `missing`; a failed stat is `error` with the root's message. Only a root
 /// that is a folder costs the second stat, of its parent, for `mount_point`.
+///
+/// The stop rule holds for the parent's stat too: when it fails in a way
+/// that stops a pair, no file is stat'ed and every track is `error`,
+/// `not checked`. The root stays `present` (its own stat worked) and
+/// `root_error` empty (it is the root's own message). A parent that is not
+/// there, is not a folder or is denied only leaves `mount_point` unknown.
 fn check_pair<S>(root: &str, tracks: &[Mapped<'_>], stats: &mut Stats<S>) -> PairCheck
 where
     S: FnMut(&str) -> io::Result<Seen>,
@@ -291,10 +297,14 @@ where
         }
     };
     // Without a device id there is nothing to compare: no stat of the parent.
-    let mount_point = device.and_then(|own| match stats.look(&mut known, &parent_of(root)) {
-        Look::Folder(Some(above)) => Some(own != above),
+    let above = device.map(|own| (own, stats.look(&mut known, &parent_of(root))));
+    let mount_point = match above {
+        Some((own, Look::Folder(Some(above)))) => Some(own != above),
+        Some((_, Look::Failed(message))) => {
+            return settled(PathState::Present, None, FileState::not_checked(&message))
+        }
         _ => None,
-    });
+    };
     PairCheck {
         root: PathState::Present,
         root_error: None,
@@ -1090,14 +1100,13 @@ mod tests {
         );
         assert_eq!(mount, None);
         assert_eq!(calls, ["/mnt/share", "/mnt/share/1.mp3"]);
-        // A parent that gives no device, is not a folder, or cannot be
-        // stat'ed: unknown, and the pair goes on.
+        // A parent that gives no device, is not a folder, is not there or
+        // is denied: unknown, and the pair goes on.
         for parent in [
             Fake::default().folder_on("/mnt", None),
             Fake::default().file("/mnt"),
             Fake::default(),
             Fake::default().fails("/mnt", E::PermissionDenied),
-            Fake::default().fails("/mnt", E::TimedOut),
         ] {
             let mut fake = parent
                 .folder_on("/mnt/share", Some(2))
@@ -1106,6 +1115,33 @@ mod tests {
             assert_eq!(report.pairs[0].mount_point, None);
             assert_eq!(report.pairs[0].root, Some(Present));
             assert_eq!(files_of(&report, 0), [("1", Present, None)]);
+            assert_eq!(fake.calls, ["/mnt/share", "/mnt", "/mnt/share/1.mp3"]);
+        }
+        // A parent whose stat fails any other way stops the pair, as any
+        // such failure does: no file is stat'ed. The root's own stat
+        // worked, so it stays present and carries no message.
+        for (kind, after) in [
+            (E::TimedOut, "not checked: timed out"),
+            (
+                E::StaleNetworkFileHandle,
+                "not checked: stale network file handle",
+            ),
+        ] {
+            let mut fake = Fake::default()
+                .fails("/mnt", kind)
+                .folder_on("/mnt/share", Some(2))
+                .file("/mnt/share/1.mp3");
+            let report = check("/lib=/mnt/share", &rows, &every_example(), &mut fake);
+            let pair = &report.pairs[0];
+            assert_eq!(pair.root, Some(Present));
+            assert_eq!(pair.root_error, None);
+            assert_eq!(pair.mount_point, None);
+            assert_eq!(files_of(&report, 0), [("1", Error, Some(after))]);
+            assert_eq!(counts_of(&report, 0), [0, 0, 0, 1]);
+            // The root and its parent, and nothing after the failure.
+            assert_eq!(fake.calls, ["/mnt/share", "/mnt"]);
+            assert_eq!(report.stat_calls, 2);
+            assert!(!report.complete);
         }
         // The root is its own parent: one stat, and never "another device".
         let (mount, calls) = run("/lib=/", Fake::default().folder_on("/", Some(3)));
@@ -1215,6 +1251,47 @@ mod tests {
         );
         assert_eq!(counts_of(&report, 1), [2, 0, 0, 0]);
         assert_eq!(fake.calls[..4], ["/x", "/", "/x/f", "/y"]);
+    }
+
+    /// The stat of a root's parent is under the stop rule too: when it
+    /// fails, none of the pair's files is stat'ed, and the next pair, under
+    /// another parent, is checked in full.
+    #[test]
+    fn a_failed_stat_of_a_roots_parent_stops_its_pair_only() {
+        let rows = [
+            ("1", "/lib/a/f/1.mp3"),
+            ("2", "/lib/a/2.mp3"),
+            ("3", "/lib/b/3.mp3"),
+        ];
+        let mut fake = Fake::default()
+            .fails("/mnt", E::TimedOut)
+            .folder("/mnt/share")
+            .folder("/mnt/share/f")
+            .file("/mnt/share/f/1.mp3")
+            .file("/mnt/share/2.mp3")
+            .folder("/")
+            .folder("/y")
+            .file("/y/3.mp3");
+        let report = check(
+            "/lib/a=/mnt/share;/lib/b=/y",
+            &rows,
+            &every_example(),
+            &mut fake,
+        );
+        assert_eq!(
+            files_of(&report, 0),
+            [
+                ("1", Error, Some("not checked: timed out")),
+                ("2", Error, Some("not checked: timed out")),
+            ]
+        );
+        assert_eq!(report.pairs[0].root, Some(Present));
+        assert_eq!(report.pairs[0].root_error, None);
+        assert_eq!(report.pairs[0].mount_point, None);
+        assert_eq!(files_of(&report, 1), [("3", Present, None)]);
+        assert_eq!(report.pairs[1].mount_point, Some(false));
+        assert_eq!(fake.calls, ["/mnt/share", "/mnt", "/y", "/", "/y/3.mp3"]);
+        assert_eq!(report.stat_calls, 5);
     }
 
     #[test]

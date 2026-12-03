@@ -12,12 +12,10 @@ Status of this page: the reads are implemented (phase 2, slice S3). Tests:
 `tests/library.rs`, `tests/library_installed.rs` and the unit tests in
 `src/library/`. The path map in both directions, the mapped flag, the lookup
 by local path and the path check are the path mapping round
-(`plans/path-mapping.md`, SDK `0.3.0`); the path check's tests are
-`tests/library_paths.rs`, `tests/library_paths_no_open.rs` and the unit tests
-in `src/library/paths.rs`. The contract release `0.3.0-alpha.1` held the map
-and its normaliser only: there the mapped flag is never set, and the lookup
-and the path check return an `internal` error ("not implemented in the
-contract release").
+(`plans/path-mapping.md`, SDK `0.3.0`). Tests: the map's in
+`src/path_map.rs`; the flag's and the lookup's in `tests/library_mapped.rs`
+and `tests/library_lookup.rs`; the path check's in `tests/library_paths.rs`,
+`tests/library_paths_no_open.rs` and `src/library/paths.rs`.
 
 ## The copy rule
 
@@ -393,7 +391,8 @@ it can:
 
 1. **The root.** The pair's `to`, in normal form, is stat'ed first. A root
    that is not `present` settles every track of the pair as the table says,
-   with that one stat.
+   with that one stat. A root that is a folder has its parent stat'ed next
+   (*Mount points*).
 2. **The folder.** Under a root that is a folder, the tracks are taken in
    path order, folder by folder, and each folder is stat'ed once. A folder
    that is not there, or is not a folder, settles its files as `missing`. A
@@ -423,17 +422,27 @@ device differs from its parent folder's. The root is what the stat finds
 there (a link is followed); the parent is the folder that holds it by the
 path's text (`/local/music` is held by `/local`). It is `null` when files
 were not checked, when the root is not `present`, where the platform has no
-device id, and when the parent's stat does not give one. An empty folder
-where a mount should be shows `mount_point: false` beside every track
-`missing`: that is what an unmounted share looks like. The file system's root
-(`/`) is its own parent, so it reads `false`.
+device id, and when the parent's stat gives none: the parent is not there, is
+not a folder, or its stat failed. An empty folder where a mount should be
+shows `mount_point: false` beside every track `missing`: that is what an
+unmounted share looks like. The file system's root (`/`) is its own parent,
+so it reads `false`.
+
+The parent's stat is under *The stop rule* like any other. Not there or
+permission denied leaves `mount_point` `null` and the pair goes on. Any other
+failure stops the pair before a file is stat'ed: every track is `error` with
+`not checked: <the parent's message>`. That differs from a root in error in
+two fields: `root` stays `present`, because the root's own stat worked, and
+`root_error` stays `null`, because it holds only the root's own message. The
+message is on the tracks.
 
 ### Cost
 
 The check is serial, in path order, with no threads. Per pair:
 
 - one stat for the root;
-- when the root is a folder, one for its parent (for `mount_point`);
+- when the root is a folder, one for its parent (for `mount_point`); when
+  that one stops the pair, nothing more;
 - then one per distinct folder of the pair's tracks;
 - then one per file in a folder that is there.
 
@@ -444,12 +453,20 @@ Nothing is remembered from one pair to the next or between calls.
 `stat_calls` in the report is the total.
 
 **The stop rule.** A stat error that is not about the one path (a timeout, an
-I/O error, a stale handle) stops the check **for that pair**. The file whose
-stat failed is `error` with that message (when it was a folder's stat, every
-file of that folder is); every track of the pair after it, in path order, is
-`error` with `not checked: <that message>` and is never stat'ed. The next
-pair starts afresh. So a dead mount costs one timeout per pair, not one per
-track. A hard mount that hangs still hangs the call.
+I/O error, a stale handle, a loop of links) stops the check **for that
+pair**, whichever stat it was:
+
+- **the root's**: every track is `error` with the root's message (*States*);
+- **the root's parent's**: every track is `error` with `not checked: <that
+  message>` (*Mount points*);
+- **a folder's or a file's**: that file is `error` with the message (every
+  file of the folder, when it was the folder's stat), and every track of the
+  pair after it, in path order, is `error` with `not checked: <that
+  message>`.
+
+A track that is `not checked` is never stat'ed, and the next pair starts
+afresh. So a dead mount costs one timeout per pair, not one per track. A
+hard mount that hangs still hangs the call.
 
 On a network file system every stat is a round trip to the server unless it
 is cached, so the time on a local disk is a floor, not the cost on a mount.
