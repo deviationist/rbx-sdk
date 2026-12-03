@@ -97,3 +97,45 @@ fn the_options_json_names_the_fixture() {
     assert_eq!(json["options"][0][0], "db-path");
     assert_eq!(json["options"][0][1], master.to_string_lossy().as_ref());
 }
+
+#[test]
+fn the_fixture_fills_every_details_column_with_its_own_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = LibrarySpec::default();
+    let master = fixture_library(dir.path(), &spec).unwrap();
+    let location = rbl_db::LibraryLocation {
+        master_db: master,
+        share_root: dir.path().join("share"),
+        passphrase: FIXTURE_PASSPHRASE.to_string(),
+        is_real_install: false,
+    };
+    let library = rbl_db::Library::open(location, rbl_db::OpenMode::ReadOnly).unwrap();
+    for t in [
+        &spec.tracks[2],
+        &spec.tracks[4],
+        &spec.tracks[7],
+        &spec.tracks[0],
+    ] {
+        let d = library.track_details(&t.id).unwrap().unwrap();
+        let text = |v: &Option<String>| v.clone().unwrap_or_default();
+        assert_eq!(d.album_artist, text(&t.album_artist), "{}", t.id);
+        assert_eq!(d.original_artist, text(&t.original_artist), "{}", t.id);
+        assert_eq!(d.composer, text(&t.composer), "{}", t.id);
+        assert_eq!(d.remixer, text(&t.remixer), "{}", t.id);
+        assert_eq!(d.lyricist, text(&t.lyricist), "{}", t.id);
+        assert_eq!(d.mix_name, text(&t.mix_name), "{}", t.id);
+        assert_eq!(d.message, text(&t.message), "{}", t.id);
+        assert_eq!(d.year, u32::from(t.year.unwrap()), "{}", t.id);
+        assert_eq!(d.release_date, text(&t.release_date), "{}", t.id);
+        assert_eq!(d.disc_number, t.disc_no.unwrap_or(0), "{}", t.id);
+        assert_eq!(d.bitrate, t.bitrate_kbps, "{}", t.id);
+        assert_eq!(d.sample_rate, t.sample_rate, "{}", t.id);
+        assert_eq!(d.bit_depth, t.bit_depth, "{}", t.id);
+        assert_eq!(d.date_created, text(&t.date_created), "{}", t.id);
+    }
+    // The values differ between tracks, so a swap shows.
+    let a = library.track_details(&spec.tracks[2].id).unwrap().unwrap();
+    let b = library.track_details(&spec.tracks[4].id).unwrap().unwrap();
+    assert_ne!(a.composer, b.composer);
+    assert_ne!(a.album_artist, b.album_artist);
+}

@@ -7,8 +7,12 @@
 //! are frozen by the contract release; slice S3 owns the other files here.
 
 mod copy;
+mod details;
 mod model;
+mod open;
+mod playlists;
 mod query;
+mod tracks;
 
 pub use copy::LibraryCopy;
 pub use model::{

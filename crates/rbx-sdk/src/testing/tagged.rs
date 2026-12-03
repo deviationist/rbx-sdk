@@ -120,43 +120,65 @@ mod tests {
             (Fixture::Aiff, "a.aiff"),
             (Fixture::Flac, "a.flac"),
         ] {
+            let flac = name.ends_with("flac");
             let path = audio_fixture(dir.path(), fixture, name).unwrap();
-            tag_with_lofty(
-                &path,
-                &[
-                    (TagField::Title, "Tone"),
-                    (TagField::Artist, "Artist"),
-                    (TagField::Album, "Album"),
-                    (TagField::AlbumArtist, "Album Artist"),
-                    (TagField::Composer, "Composer"),
-                    (TagField::Genre, "House"),
-                    (TagField::Label, "Label"),
-                    (TagField::Comment, "A comment"),
-                    (TagField::Year, "1999"),
-                    (TagField::TrackNumber, "3"),
-                    (TagField::DiscNumber, "2"),
-                    (TagField::Bpm, "127.5"),
-                    (TagField::Key, "Am"),
-                ],
-                Some(&tiny_png()),
-            )
-            .unwrap();
-            let tags = rbl_db::import::read_tags(&path).unwrap();
-            assert_eq!(tags.title, "Tone", "{name}");
-            assert_eq!(tags.artist, "Artist", "{name}");
-            assert_eq!(tags.album, "Album", "{name}");
-            assert_eq!(tags.album_artist, "Album Artist", "{name}");
-            assert_eq!(tags.composer, "Composer", "{name}");
-            assert_eq!(tags.genre, "House", "{name}");
-            assert_eq!(tags.label, "Label", "{name}");
-            assert_eq!(tags.comment, "A comment", "{name}");
-            assert_eq!(tags.year, 1999, "{name}");
-            assert_eq!(tags.track_no, 3, "{name}");
-            assert_eq!(tags.disc_no, 2, "{name}");
-            assert_eq!(tags.bpm_x100, Some(12750), "{name}");
-            assert_eq!(tags.key, "Am", "{name}");
+            // Every writable field; FLAC has no `original_artist`.
+            let values: Vec<(TagField, &str)> = vec![
+                (TagField::Title, "Tone"),
+                (TagField::Artist, "Artist"),
+                (TagField::Album, "Album"),
+                (TagField::AlbumArtist, "Album Artist"),
+                (TagField::OriginalArtist, "Original Artist"),
+                (TagField::Composer, "Composer"),
+                (TagField::Remixer, "Remixer"),
+                (TagField::Lyricist, "Lyricist"),
+                (TagField::Subtitle, "Subtitle"),
+                (TagField::Isrc, "USRC17607839"),
+                (TagField::Genre, "House"),
+                (TagField::Label, "Label"),
+                (TagField::Comment, "A comment"),
+                (TagField::Year, "1999"),
+                (TagField::ReleaseDate, "1999-05-04"),
+                (TagField::TrackNumber, "3"),
+                (TagField::DiscNumber, "2"),
+                (TagField::Bpm, "127.5"),
+                (TagField::Key, "Am"),
+            ]
+            .into_iter()
+            .filter(|(f, _)| !(flac && *f == TagField::OriginalArtist))
+            .collect();
+            tag_with_lofty(&path, &values, Some(&tiny_png())).unwrap();
+            let t = rbl_db::import::read_tags(&path).unwrap();
+            assert_eq!(t.title, "Tone", "{name}");
+            assert_eq!(t.artist, "Artist", "{name}");
+            assert_eq!(t.album, "Album", "{name}");
+            assert_eq!(t.album_artist, "Album Artist", "{name}");
+            if !flac {
+                assert_eq!(t.original_artist, "Original Artist", "{name}");
+            }
+            assert_eq!(t.composer, "Composer", "{name}");
+            assert_eq!(t.remixer, "Remixer", "{name}");
+            assert_eq!(t.lyricist, "Lyricist", "{name}");
+            assert_eq!(t.subtitle, "Subtitle", "{name}");
+            assert_eq!(t.isrc, "USRC17607839", "{name}");
+            assert_eq!(t.genre, "House", "{name}");
+            assert_eq!(t.label, "Label", "{name}");
+            assert_eq!(t.comment, "A comment", "{name}");
+            assert_eq!(t.year, 1999, "{name}");
+            assert_eq!(t.release_date.as_deref(), Some("1999-05-04"), "{name}");
+            assert_eq!(t.track_no, 3, "{name}");
+            assert_eq!(t.disc_no, 2, "{name}");
+            assert_eq!(t.bpm_x100, Some(12750), "{name}");
+            assert_eq!(t.key, "Am", "{name}");
             let art = rbl_db::import::read_artwork(&path).unwrap();
             assert_eq!(art, Some(tiny_png()), "{name}");
         }
+    }
+
+    #[test]
+    fn flac_original_artist_is_refused_by_lofty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = audio_fixture(dir.path(), Fixture::Flac, "a.flac").unwrap();
+        assert!(tag_with_lofty(&path, &[(TagField::OriginalArtist, "x")], None).is_err());
     }
 }

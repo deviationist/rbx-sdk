@@ -54,6 +54,24 @@ pub struct TrackSpec {
     pub analysis_path: Option<String>,
     pub play_count: u32,
     pub comment: Option<String>,
+    /// Each of these is set on a few tracks only, with values no other field
+    /// shares, so a details test can tell a swapped or dropped column.
+    pub album_artist: Option<String>,
+    pub original_artist: Option<String>,
+    pub composer: Option<String>,
+    pub remixer: Option<String>,
+    pub lyricist: Option<String>,
+    /// `djmdContent.Subtitle`.
+    pub mix_name: Option<String>,
+    /// `djmdContent.DeliveryComment`.
+    pub message: Option<String>,
+    pub year: Option<u16>,
+    pub release_date: Option<String>,
+    pub disc_no: Option<u32>,
+    pub bitrate_kbps: u32,
+    pub sample_rate: u32,
+    pub bit_depth: u32,
+    pub date_created: Option<String>,
     pub cues: Vec<CueSpec>,
 }
 
@@ -131,6 +149,29 @@ fn track(
             .then(|| format!("/PIONEER/USBANLZ/fix{index:02}/ANLZ0000.DAT")),
         play_count: index % 4,
         comment: index.is_multiple_of(3).then(|| format!("Comment {index}")),
+        album_artist: None,
+        original_artist: None,
+        composer: None,
+        remixer: None,
+        lyricist: None,
+        mix_name: None,
+        message: None,
+        year: Some(2000 + u16::try_from(index).unwrap_or(0) * 2),
+        release_date: Some(format!(
+            "{}-{:02}-{:02}",
+            2000 + index * 2,
+            1 + index % 12,
+            2 + index
+        )),
+        disc_no: (!index.is_multiple_of(3)).then_some(index % 3),
+        bitrate_kbps: 128 + index * 16,
+        sample_rate: if index.is_multiple_of(2) {
+            44100
+        } else {
+            48000
+        },
+        bit_depth: if index % 4 == 3 { 24 } else { 16 },
+        date_created: Some(format!("2025-{:02}-{:02}", 1 + index % 12, 10 + index)),
         cues: Vec::new(),
     }
 }
@@ -335,6 +376,43 @@ impl Default for LibrarySpec {
             in_msec: 100,
             out_msec: None,
         }];
+        let set = |t: &mut TrackSpec, values: [&str; 7]| {
+            let [aa, oa, co, re, ly, mix, msg] = values.map(|v| Some(v.to_string()));
+            t.album_artist = aa;
+            t.original_artist = oa;
+            t.composer = co;
+            t.remixer = re;
+            t.lyricist = ly;
+            t.mix_name = mix;
+            t.message = msg;
+        };
+        set(
+            &mut tracks[2],
+            [
+                "Aa Kilo",
+                "Oa Lima",
+                "Co Mike",
+                "Re November",
+                "Ly Oscar",
+                "Mix Papa",
+                "Msg Quebec",
+            ],
+        );
+        set(
+            &mut tracks[4],
+            [
+                "Aa Romeo",
+                "Oa Sierra",
+                "Co Tango",
+                "Re Uniform",
+                "Ly Victor",
+                "Mix Whiskey",
+                "Msg Xray",
+            ],
+        );
+        // A track with some of them only.
+        tracks[7].composer = Some("Co Yankee".into());
+        tracks[7].lyricist = Some("Ly Zulu".into());
         Self { tracks }
     }
 }
@@ -385,16 +463,32 @@ fn fixture_sql(spec: &LibrarySpec) -> String {
     let col = |f: fn(&TrackSpec) -> Option<&str>| -> Vec<Option<&str>> {
         spec.tracks.iter().map(f).collect()
     };
-    let artists = lookup(
-        &mut sql,
-        "djmdArtist",
-        "Name",
-        &col(|t| t.artist.as_deref()),
-    );
+    // One artist table for every role (artist, original artist, composer,
+    // remixer, album artist), as rekordbox has it.
+    let n = spec.tracks.len();
+    let mut roles = col(|t| t.artist.as_deref());
+    roles.extend(col(|t| t.original_artist.as_deref()));
+    roles.extend(col(|t| t.composer.as_deref()));
+    roles.extend(col(|t| t.remixer.as_deref()));
+    roles.extend(col(|t| t.album_artist.as_deref()));
+    let all_artists = lookup(&mut sql, "djmdArtist", "Name", &roles);
+    let artists = all_artists[..n].to_vec();
+    let originals = all_artists[n..2 * n].to_vec();
+    let composers = all_artists[2 * n..3 * n].to_vec();
+    let remixers = all_artists[3 * n..4 * n].to_vec();
+    let album_artists = all_artists[4 * n..].to_vec();
     let albums = lookup(&mut sql, "djmdAlbum", "Name", &col(|t| t.album.as_deref()));
     let genres = lookup(&mut sql, "djmdGenre", "Name", &col(|t| t.genre.as_deref()));
     let labels = lookup(&mut sql, "djmdLabel", "Name", &col(|t| t.label.as_deref()));
     let keys = lookup(&mut sql, "djmdKey", "ScaleName", &col(|t| t.key.as_deref()));
+    for (i, aa) in album_artists.iter().enumerate() {
+        if let (Some(aa), Some(album)) = (aa, &albums[i]) {
+            let _ = writeln!(
+                sql,
+                "UPDATE djmdAlbum SET AlbumArtistID = '{aa}' WHERE ID = '{album}';"
+            );
+        }
+    }
     let id = |v: &Option<String>| v.as_deref().map_or_else(|| "NULL".to_string(), lit);
 
     let mut cue_id = 9000_u32;
@@ -404,9 +498,13 @@ fn fixture_sql(spec: &LibrarySpec) -> String {
             "INSERT INTO djmdContent (ID, FolderPath, FileNameL, Title, ArtistID, AlbumID, GenreID, \
              LabelID, KeyID, BPM, Length, TrackNo, Commnt, FileType, Rating, ColorID, StockDate, \
              DJPlayCount, AnalysisDataPath, FileSize, Analysed, UUID, rb_data_status, \
-             rb_local_data_status, rb_local_deleted, rb_local_synced, created_at, updated_at) \
+             rb_local_data_status, rb_local_deleted, rb_local_synced, usn, rb_local_usn, \
+             OrgArtistID, ComposerID, RemixerID, Lyricist, Subtitle, DeliveryComment, \
+             ReleaseYear, ReleaseDate, DiscNo, BitRate, SampleRate, BitDepth, DateCreated, \
+             created_at, updated_at) \
              VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, \
-             {}, {}, 256, 0, 0, 0, {STAMP}, {STAMP});",
+             {}, {}, 256, 0, 0, 0, 1000, 1000, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, \
+             {STAMP}, {STAMP});",
             lit(&t.id),
             lit(&t.path),
             lit(t.file_name()),
@@ -429,6 +527,19 @@ fn fixture_sql(spec: &LibrarySpec) -> String {
             t.file_size,
             t.analysed,
             lit(&format!("fixture-content-{i:08}-0000-4000-8000-000000000000")),
+            id(&originals[i]),
+            id(&composers[i]),
+            id(&remixers[i]),
+            opt(t.lyricist.as_deref()),
+            opt(t.mix_name.as_deref()),
+            opt(t.message.as_deref()),
+            t.year.map_or_else(|| "NULL".to_string(), |v| v.to_string()),
+            opt(t.release_date.as_deref()),
+            t.disc_no.map_or_else(|| "NULL".to_string(), |v| v.to_string()),
+            t.bitrate_kbps,
+            t.sample_rate,
+            t.bit_depth,
+            opt(t.date_created.as_deref()),
         );
         for cue in &t.cues {
             cue_id += 1;
@@ -465,9 +576,9 @@ fn fixture_sql(spec: &LibrarySpec) -> String {
         let _ = writeln!(
             sql,
             "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, SmartList, UUID, \
-             rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, created_at, \
-             updated_at) VALUES ('{pid}', {seq}, {}, {attribute}, '{parent}', {}, {}, 256, 0, 0, 0, \
-             {STAMP}, {STAMP});",
+             rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, \
+             rb_local_usn, created_at, updated_at) VALUES ('{pid}', {seq}, {}, {attribute}, \
+             '{parent}', {}, {}, 256, 0, 0, 0, 1000, 1000, {STAMP}, {STAMP});",
             lit(name),
             opt(rule),
             lit(&format!("fixture-playlist-{pid}")),
@@ -485,8 +596,8 @@ fn fixture_sql(spec: &LibrarySpec) -> String {
                 sql,
                 "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, UUID, \
                  rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, \
-                 created_at, updated_at) VALUES ('fixture-song-{pid}-{n}', '{pid}', {}, {}, \
-                 'fixture-spuuid-{pid}-{n}', 256, 0, 0, 0, {STAMP}, {STAMP});",
+                 usn, rb_local_usn, created_at, updated_at) VALUES ('fixture-song-{pid}-{n}', \
+                 '{pid}', {}, {}, 'fixture-spuuid-{pid}-{n}', 256, 0, 0, 0, 1000, 1000, {STAMP}, {STAMP});",
                 lit(&fixture::track_id(*track_index)),
                 n + 1,
             );
@@ -515,9 +626,9 @@ fn fixture_sql(spec: &LibrarySpec) -> String {
         let _ = writeln!(
             sql,
             "INSERT INTO djmdHistory (ID, Seq, Name, Attribute, ParentID, DateCreated, UUID, \
-             rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, created_at, \
-             updated_at) VALUES ('{hid}', {seq}, {}, {attribute}, '{parent}', '2026-09-0{seq} 20:00:00', \
-             {}, 0, 0, 0, 0, {STAMP}, {STAMP});",
+             rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, usn, \
+             rb_local_usn, created_at, updated_at) VALUES ('{hid}', {seq}, {}, {attribute}, \
+             '{parent}', '2026-09-0{seq} 20:00:00', {}, 0, 0, 0, 0, NULL, 1000, {STAMP}, {STAMP});",
             lit(name),
             lit(&format!("fixture-history-{hid}")),
         );
@@ -530,8 +641,8 @@ fn fixture_sql(spec: &LibrarySpec) -> String {
                 sql,
                 "INSERT INTO djmdSongHistory (ID, HistoryID, ContentID, TrackNo, UUID, \
                  rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, \
-                 created_at, updated_at) VALUES ('fixture-play-{hid}-{n}', '{hid}', {}, {}, \
-                 'fixture-shuuid-{hid}-{n}', 0, 0, 0, 0, {STAMP}, {STAMP});",
+                 usn, rb_local_usn, created_at, updated_at) VALUES ('fixture-play-{hid}-{n}', \
+                 '{hid}', {}, {}, 'fixture-shuuid-{hid}-{n}', 0, 0, 0, 0, NULL, 1000, {STAMP}, {STAMP});",
                 lit(&fixture::track_id(*track_index)),
                 n + 1,
             );
