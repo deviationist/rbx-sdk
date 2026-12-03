@@ -16,16 +16,23 @@ pub struct Runner {
 }
 
 impl Runner {
-    /// The current process's user and supplementary groups.
+    /// The current process's user, its supplementary groups and its
+    /// effective group.
     #[doc(hidden)]
     #[must_use]
     #[cfg(unix)]
     pub fn current() -> Self {
-        let groups = rustix::process::getgroups()
+        // The effective group too: `getgroups` need not list it, and it is
+        // the group a new file gets.
+        let mut groups: Vec<u32> = rustix::process::getgroups()
             .unwrap_or_default()
             .iter()
             .map(|g| g.as_raw())
             .collect();
+        let egid = rustix::process::getegid().as_raw();
+        if !groups.contains(&egid) {
+            groups.push(egid);
+        }
         Self {
             uid: rustix::process::getuid().as_raw(),
             groups,
@@ -94,6 +101,8 @@ mod tests {
         let runner = Runner::current();
         #[cfg(unix)]
         assert_eq!(runner.uid, rustix::process::getuid().as_raw());
+        #[cfg(unix)]
+        assert!(runner.groups.contains(&rustix::process::getegid().as_raw()));
         let _ = runner;
     }
 

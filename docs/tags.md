@@ -70,7 +70,7 @@ A value is checked before anything is touched; a bad one is a usage error
 | Field | Accepted | Written as |
 |---|---|---|
 | text fields | any non-empty string without NUL; an empty value is an error, `clear` removes | as given |
-| `year` | 1 to 9999 | the year; an existing full date keeps its `-MM-DD` |
+| `year` | 1 to 9999 | the year, zero-padded to 4 digits (`0999`); an existing full date keeps its `-MM-DD` |
 | `release_date` | `YYYY-MM-DD`, a valid date | as given |
 | `track_number`, `disc_number` | 1 to 65535 | the number; an existing `/total` in the same frame or field is kept |
 | `bpm` | 20 to 400, at most 2 decimals | trailing zeros trimmed: `128`, `127.5` |
@@ -90,7 +90,7 @@ ID3v2.3 column applies only if the version rule (below) keeps v2.3.
 | Field | ID3v2.4 | ID3v2.3 | FLAC (Vorbis) |
 |---|---|---|---|
 | title, artist, album | TIT2, TPE1, TALB | same | TITLE, ARTIST, ALBUM |
-| album_artist, original_artist, composer, remixer, lyricist, subtitle | TPE2, TOPE, TCOM, TPE4, TEXT, TIT3 | same | lofty's mapping |
+| album_artist, original_artist, composer, remixer, lyricist, subtitle | TPE2, TOPE, TCOM, TPE4, TEXT, TIT3 | same | lofty's mapping; **`original_artist` has none: unsupported in FLAC** |
 | isrc, genre, label | TSRC, TCON, TPUB | same | ISRC, GENRE, LABEL |
 | comment | COMM, language and description of the existing frame lofty maps to `Comment`; a new one `eng`, description empty | same | COMMENT |
 | year | TDRC (date part kept) | TYER | DATE (rest kept) |
@@ -98,6 +98,11 @@ ID3v2.3 column applies only if the version rule (below) keeps v2.3.
 | track_number, disc_number | TRCK, TPOS | same | TRACKNUMBER, DISCNUMBER |
 | bpm | TBPM | same | BPM |
 | key | TKEY | same | INITIALKEY |
+
+**FLAC `original_artist` is unsupported.** lofty has no Vorbis mapping for it
+(it refuses to write one) and upstream's reader could not read such a comment
+back, so a write of that field to a FLAC file is refused (`unsupported_format`).
+The other fields in the table are written and read back in FLAC.
 
 A text frame keeps the encoding of the frame it replaces; a new frame is
 UTF-8 in v2.4 and UTF-16 in v2.3, as lofty writes them. In FLAC, a field
@@ -125,7 +130,9 @@ one of the runner's groups and the group-write bit is set.
 attribute is refused `extended_attributes`: the replacement would lose it.
 `system.*` names (for example `system.nfs4_acl`, present on every file of an
 NFS mount) never cause a refusal; the replacement gets the folder's inherited
-ACL. Names are read with `rustix::fs::listxattr` (no `unsafe`).
+ACL. Names are read with `rustix::fs::listxattr` (no `unsafe`). A filesystem that
+answers `ENOTSUP` has no extended attributes: that means "none", not a
+refusal.
 
 ## Refusals
 

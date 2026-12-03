@@ -182,7 +182,7 @@ the tag: `Am`, `8A`). An empty string and a zero are `null`.
               "bpm_x100": 12750, "key": "8A", "album": null },
   "artwork": { "mime": "image/png", "bytes": 67, "fnv1a64": "0123456789abcdef" },
   "writable": { "status": "yes", "tag": "id3v2.4" },
-  "provenance": { "sdk_version": "0.2.0", "upstream_tag": "v1.11.0" } }
+  "provenance": { "sdk_version": "0.2.0-alpha.1", "upstream_tag": "v1.11.0" } }
 ```
 
 (The example shows a few of the `fields` keys; a real one has all of them.)

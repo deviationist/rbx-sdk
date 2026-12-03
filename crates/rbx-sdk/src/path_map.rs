@@ -3,7 +3,9 @@
 use std::fmt;
 
 /// `;`-separated `from=to` pairs: a library path prefix and the local prefix
-/// it maps to. Moved from the golden tool; behaviour unchanged.
+/// it maps to. Moved from the golden tool; behaviour unchanged, except that
+/// an error reads `path map: ...` where the golden tool's said
+/// `RBX_GOLDEN_PATH_MAP: ...` (S4 adds the variable name when it wraps this).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PathMap(Vec<(String, String)>);
 

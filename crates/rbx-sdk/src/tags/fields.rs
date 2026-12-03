@@ -207,7 +207,7 @@ fn conflict(field: TagField) -> TagError {
 /// form.
 pub(crate) fn validate(field: TagField, value: &str) -> Result<String, TagError> {
     match field {
-        TagField::Year => number(field, value, 1, 9999),
+        TagField::Year => number(field, value, 1, 9999).map(|y| format!("{y:0>4}")),
         TagField::TrackNumber | TagField::DiscNumber => number(field, value, 1, 65535),
         TagField::ReleaseDate => {
             if valid_date(value) {
@@ -354,7 +354,8 @@ mod tests {
 
     #[test]
     fn year_is_1_to_9999() {
-        assert_eq!(set(TagField::Year, "1").unwrap(), "1");
+        assert_eq!(set(TagField::Year, "1").unwrap(), "0001");
+        assert_eq!(set(TagField::Year, "0999").unwrap(), "0999");
         assert_eq!(set(TagField::Year, "1999").unwrap(), "1999");
         assert_eq!(set(TagField::Year, "9999").unwrap(), "9999");
         for bad in ["0", "10000", "-1", "19.9", "abc", "", "+5", " 5"] {
