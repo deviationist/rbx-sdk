@@ -7,6 +7,10 @@
 //! With the cargo feature `rekordbox` (off by default; it builds `SQLCipher`),
 //! the `tags` module reads and writes audio-file tags and the `library`
 //! module reads a copy of a `master.db`.
+//!
+//! [`path_map`] has the library-path to local-path map ([`PathMap`]), in
+//! both directions, and the lexical normaliser ([`normalize`]) every path
+//! comparison uses. It needs no feature.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
@@ -19,7 +23,7 @@ mod fnv;
 pub mod library;
 mod model;
 mod options;
-mod path_map;
+pub mod path_map;
 mod run;
 #[cfg(feature = "rekordbox")]
 pub mod tags;
@@ -41,7 +45,7 @@ pub use model::{
     Provenance, StepOutcome, TempoSegment, WaveformResult,
 };
 pub use options::{AnalyzeOptions, Preset, Step, StepSet};
-pub use path_map::{PathMap, PathMapError};
+pub use path_map::{is_cwd_relative, normalize, MappedPath, PathMap, PathMapError};
 /// Re-exported so a consumer can write `T: Serialize` bounds (every result
 /// type implements it) without a `serde` dependency of its own.
 pub use serde::Serialize;
