@@ -4,9 +4,15 @@ Reading and writing the tags of an audio file. Feature `rekordbox`; the code
 is `crates/rbx-sdk/src/tags/`, the JSON shape is in `json-shape.md`
 (*Tags*). Phase 2 plan: `plans/phase-2-tags-library.md`.
 
-Status of this page: the contract release. *Verification* and *Padding* are
-filled in when tag writing is built; the read side and the rules below are
-already the contract.
+Status of this page: **reading is built; writing is not available in this
+release (0.2.0).** `write_tags` and `write_tags_files` keep their signatures
+but return `Failed` for every file, with kind `unsupported` and the message
+"tag writing is not available in this release"; nothing is read or changed
+(`TagChanges::require_non_empty` still checks a set of changes, for a caller
+that validates before it calls). Writing is parked in
+`plans/phase-2-tags-library.md` (*S2*) and waits for the operator's decisions
+there. *Writing*, the rules after it, *Verification* and *Padding* describe
+the intended contract, not behaviour you can use yet.
 
 ## Reading
 
@@ -42,6 +48,9 @@ security).
 stops at a failed file.
 
 ## Writing
+
+> Not available in 0.2.0: the calls below answer `unsupported`. This section
+> is the contract a later release implements.
 
 `write_tags(path, &changes, &options)` applies a set of field changes with a
 verified rewrite: a new file is built beside the original, its audio is

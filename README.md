@@ -4,9 +4,11 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: phase 1 (analysis, compute only) is built; phase 2 (tags and library
-reads, feature `rekordbox`) is in progress, its contracts released as
-`0.2.0-alpha.1`. See `docs/plans/`.
+Status: `0.2.0`. Phase 1 (analysis, compute only) and the read side of phase 2
+(tag reads and library reads, feature `rekordbox`) are built. **Tag writing is
+not available in this release**: `write_tags` and `write_tags_files` return an
+`unsupported` failure ("tag writing is not available in this release") and
+touch nothing. See `docs/plans/`.
 
 ## Scope, in order
 
@@ -14,9 +16,9 @@ reads, feature `rekordbox`) is in progress, its contracts released as
    a separate step, run on any audio file with one decode per file. No
    library is read or written. (Phrase and vocal detection are stubs
    upstream and wait for it.)
-2. **Tags** (phase 2): read every field and the artwork; write with a verified
-   rewrite (new file built beside the original, audio compared, then renamed).
-   See `docs/tags.md`.
+2. **Tags** (phase 2): read every field and the artwork. Writing, with a
+   verified rewrite (new file built beside the original, audio compared, then
+   renamed), is designed but **not available in 0.2.0**. See `docs/tags.md`.
 3. **Library reads** (phase 2): queries against a copy of a `master.db`,
    read-only. See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
@@ -32,7 +34,7 @@ a git dependency pinned to a tag.
 | Feature | Builds | For |
 |---|---|---|
 | `default` | analysis only: no SQLCipher, no library crates | a consumer that only analyses audio |
-| `rekordbox` | tags and library reads: `rbl-db` (SQLCipher with vendored OpenSSL, slow on a first build), `rbl-index`, `lofty` | a consumer that reads or writes tags or reads a library |
+| `rekordbox` | tags and library reads: `rbl-db` (SQLCipher with vendored OpenSSL, slow on a first build), `rbl-index`, `lofty` | a consumer that reads tags or reads a library |
 | `test-support` | the `testing` module (generated and committed audio, fixtures); its tag and library helpers also need `rekordbox` | tests, here and in a crate that depends on this one |
 
 The default build is kept free of SQLCipher by `scripts/check-default-tree.sh`,
@@ -55,9 +57,23 @@ make check
 
 (`cargo fmt --check`; `cargo clippy -D warnings` on the default build and,
 over all targets, on the library, the golden tool and the tag probe with
-`rekordbox`; `scripts/check-default-tree.sh`; `cargo test` on the default
-build and with `rekordbox` (under `RBXPORT_TEST=1`); and the script tests)
-and puts the result in the PR. The reviewer reruns it before approving.
+`rekordbox`; `scripts/check-default-tree.sh`; `scripts/check-write-surface.py`;
+`cargo test` on the default build and with `rekordbox` (under
+`RBXPORT_TEST=1`); and the script tests) and puts the result in the PR. The
+reviewer reruns it before approving.
+
+**The write-surface rule: no code writes audio files or a master.db; any new
+write site needs a reviewed allowlist entry.** `scripts/check-write-surface.py`
+fails when non-test Rust source calls anything that can write, create, rename,
+truncate, remove or change the permissions of a file (`OpenOptions` with
+write, create, append or truncate, `File::create`, `fs::write`, `fs::rename`,
+`remove_file`, `remove_dir_all`, `set_permissions`, `set_len`, `OpenMode::ReadWrite`,
+`Writer::`, a temp file, and the like) outside `scripts/write-surface-allowlist.txt`,
+which names each permitted file, the rules it may use and why. Code under
+`#[cfg(test)]` (including a `#[cfg(test)] mod name;` file), `tests/`, and
+`src/testing/` is exempt. An allowlist entry that matches nothing fails too,
+so the list stays true. A PR that adds an entry is reviewed for that entry
+alone; the script is a textual tripwire for review, not a proof.
 
 ## Environment
 

@@ -58,6 +58,12 @@ it maps to (`<library prefix>=<local prefix>`). A pair matches on a folder
 boundary (`/a/b` matches `/a/b/c`, not `/a/bc`); the longest match wins;
 backslashes read as `/`; a path no pair matches is unchanged.
 
+`PathMap::parse` returns a typed `PathMapError` (`NotAPair`, `EmptySide`; its
+text reads `path map: ...`). Several maps merge with `PathMap::parse_many`
+(one spec per `--path-map` flag, each itself `;`-separated, in order) or
+`PathMap::extend`; of two pairs with equally long `from` that match a path,
+the later one wins.
+
 Each track reports two paths: `library_path`, the path the library resolves
 on this machine (through upstream's drive mapping, Dropbox and cloud copies),
 and `local_path`, that path through the map.
