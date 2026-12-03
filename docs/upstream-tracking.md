@@ -116,9 +116,24 @@ verdict is cached only after its mail was sent. A cache hit is reported
 Exit codes: 0 CLEAN or nothing to test, 10 CHANGED, 20 BROKEN, 30
 configuration or infrastructure (the worst non-advisory verdict wins).
 
-Mail: sent only for a **new** CHANGED or BROKEN verdict (one computed this
-run), as one message per run, advisory ones labelled. CLEAN, configuration
-errors and cached verdicts send nothing.
+Mail: sent for a **new** CHANGED or BROKEN verdict (one computed this
+run), and for the first CLEAN of a stable release tag (below), as one message
+per run, advisory ones labelled. Other CLEAN verdicts, configuration errors and
+cached verdicts send nothing.
+
+**CLEAN stable release tag** (`v<digit>...`, not `triode-v*`, not `dev`): the
+first CLEAN verdict of a tag mails "upstream `<tag>` tested CLEAN, ready to
+adopt", with the report line and the adoption command
+`scripts/bump-upstream.sh <tag>` (see *Bump*). It mails once per tag. The
+decision is made on every run against `$RBX_STATE_DIR/canary/clean-mailed.tsv`,
+cache hit or not, and the tag is recorded there only after the mail went out,
+so a failed mail is retried on the next run. A re-test of the same tag after an
+SDK or baseline change mails only if the tag was not mailed CLEAN before, that
+is, after a CHANGED or BROKEN. When the file is absent it is seeded from the
+`v*` CLEAN lines in `verdicts.tsv`, so existing verdicts are not mailed again.
+If one run has several new verdicts, one message lists them all; the subject
+names the tags when they are all CLEAN. Beta (`triode-v*`) and `dev` CLEAN stay
+quiet. The CHANGED and BROKEN rules are unchanged.
 
 **Exception, `dev` HEAD** (advisory, as a nightly candidate; `--only dev`
 follows the rules above and leaves the state alone). It moves daily, so a new

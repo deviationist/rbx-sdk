@@ -196,6 +196,8 @@ calls() { grep -c -- "$1" "$T/ctl/calls.log" || true; }
 report() { cat "$T/state/canary/latest.txt" 2>/dev/null; }
 canary() { run "$T/sdk/scripts/canary.sh" "$@"; }
 clear_cache() { rm -f "$T/state/canary/verdicts.tsv"; }
+# v1.12.0 (the stable candidate) counts as already mailed, for cases about other mail.
+seed_clean_mailed() { mkdir -p "$T/state/canary"; printf "v1.12.0\tseeded\n" >"$T/state/canary/clean-mailed.tsv"; }
 
 # ---- cases ----------------------------------------------------------------
 
@@ -252,6 +254,7 @@ case_moved_tag_stops_sync() {
 }
 
 case_candidate_selection() {
+  seed_clean_mailed
   setrc compare.dummy 0
   canary
   eq "$RC" 0 "all clean exits 0"
@@ -423,6 +426,7 @@ case_dev_recovery_mail_is_retried() {
 }
 
 case_dev_first_clean_is_silent() {
+  seed_clean_mailed
   canary
   eq "$RC" 0 "clean"
   eq "$(mails)" 0 "first-ever dev CLEAN sends nothing"
@@ -459,6 +463,83 @@ case_tag_mails_while_dev_stays_quiet() {
   has "$(report)" "dev .* CHANGED" "dev still in the report"
 }
 
+case_clean_stable_tag_mails_once() {
+  canary --only v1.12.0
+  eq "$RC" 0 "CLEAN exits 0"
+  eq "$(mails)" 1 "first CLEAN on a new v* tag mails"
+  m=$(cat "$T"/ctl/mail/mail-0.txt)
+  has "$m" "^Subject: rbx-sdk canary: upstream v1.12.0 tested CLEAN, ready to adopt" "subject names the tag"
+  has "$m" "v1.12.0 [0-9a-f]\{12\} CLEAN" "mail carries the report line"
+  has "$m" "scripts/bump-upstream.sh v1.12.0" "mail carries the adoption hint"
+  canary --only v1.12.0
+  has "$(report)" "v1.12.0 .* CLEAN .*\[cached\]" "second run is a cache hit"
+  eq "$(mails)" 1 "cache hit does not mail again"
+  # an SDK change re-tests the tag; same verdict, same tag: no mail
+  git -C "$T/sdk" commit -q --allow-empty -m "sdk change"
+  canary --only v1.12.0
+  hasnt "$(report)" "v1.12.0 .*\[cached\]" "really re-tested"
+  eq "$(mails)" 1 "re-test with the same verdict does not mail"
+}
+
+case_clean_mail_failure_is_retried() {
+  setrc sendmail_rc 1
+  canary --only v1.12.0
+  eq "$RC" 30 "failed mail exits 30"
+  if grep -q '^v1.12.0' "$T/state/canary/clean-mailed.tsv"; then fail "mailed recorded after a failed send"; else pass; fi
+  rm -f "$T/ctl/sendmail_rc"
+  canary --only v1.12.0
+  eq "$RC" 0 "retry succeeds"
+  has "$(report)" "v1.12.0 .* CLEAN .*\[cached\]" "the retry is a cache hit"
+  eq "$(mails)" 2 "mail attempted twice"
+  canary --only v1.12.0
+  eq "$(mails)" 2 "no mail once recorded"
+}
+
+case_clean_after_changed_mails() {
+  clear_cache
+  setrc "compare.$(usha v1.12.0)@1.100.0" 10
+  canary --only v1.12.0
+  eq "$RC" 10 "CHANGED"
+  eq "$(mails)" 1 "CHANGED mails"
+  hasnt "$(cat "$T"/ctl/mail/mail-0.txt)" "ready to adopt" "CHANGED mail is the usual one"
+  rm -f "$T/ctl/compare.$(usha v1.12.0)@1.100.0"
+  git -C "$T/sdk" commit -q --allow-empty -m "sdk change"
+  canary --only v1.12.0
+  eq "$RC" 0 "now CLEAN"
+  eq "$(mails)" 2 "CHANGED -> CLEAN on the same tag mails"
+  has "$(cat "$T"/ctl/mail/mail-1.txt)" "ready to adopt" "adoption mail"
+}
+
+case_clean_triode_and_dev_stay_quiet() {
+  canary --only triode-v1.12.0
+  eq "$RC" 0 "triode CLEAN"
+  eq "$(mails)" 0 "beta CLEAN does not mail"
+  rm -f "$T/state/canary/clean-mailed.tsv"
+  canary --only dev
+  eq "$(mails)" 0 "dev CLEAN does not mail"
+}
+
+case_clean_and_changed_share_one_mail() {
+  setrc "compare.$(usha triode-v1.12.0)@1.99.0" 10
+  canary
+  eq "$RC" 10 "CHANGED beta, CLEAN stable"
+  eq "$(mails)" 1 "one mail"
+  m=$(cat "$T"/ctl/mail/mail-0.txt)
+  has "$m" "v1.12.0 [0-9a-f]\{12\} CLEAN" "lists the CLEAN tag"
+  has "$m" "triode-v1.12.0 [0-9a-f]\{12\} CHANGED" "lists the CHANGED tag"
+  has "$m" "scripts/bump-upstream.sh v1.12.0" "adoption hint for the CLEAN tag"
+  hasnt "$m" "bump-upstream.sh triode" "no hint for the beta"
+  has "$m" "^Subject: rbx-sdk canary: new verdicts" "mixed mail keeps the generic subject"
+}
+
+case_clean_mail_seeded_from_cache() {
+  mkdir -p "$T/state/canary"
+  printf 'k\tCLEAN\t\tv1.12.0\n' >"$T/state/canary/verdicts.tsv"
+  canary --only v1.12.0
+  eq "$RC" 0 "clean"
+  eq "$(mails)" 0 "a CLEAN already in the cache is not mailed on upgrade"
+}
+
 case_fetch_failure_is_config_not_broken() {
   s=$(usha v1.12.0)
   setrc "fetch.$s" 1
@@ -491,6 +572,7 @@ case_missing_rbxport_baseline_is_30() {
 }
 
 case_dev_state_seeded_from_cache() {
+  seed_clean_mailed
   s=$(usha dev)
   mkdir -p "$T/state/canary"
   printf 'k\tCHANGED\tcode\tdev\n' >"$T/state/canary/verdicts.tsv"
@@ -536,7 +618,7 @@ case_cache_and_mail_once() {
   rm -f "$T/ctl/compare.$s@1.100.0"
   canary --only v1.12.0
   eq "$RC" 0 "clean"
-  eq "$(mails)" 1 "CLEAN sends no mail"
+  eq "$(mails)" 2 "CHANGED -> CLEAN on the tag mails once more"
   # a changed baseline invalidates the cache
   echo '{"results":{"b":2}}' >"$T/golden/baselines/v1.11.0/default.json"
   n=$(calls 'cargo test')
@@ -545,6 +627,7 @@ case_cache_and_mail_once() {
 }
 
 case_rekordbox_tests_and_sets() {
+  seed_clean_mailed
   s=$(usha v1.12.0)
   canary --only v1.12.0
   eq "$RC" 0 "clean"
