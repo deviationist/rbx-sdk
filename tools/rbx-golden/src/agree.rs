@@ -249,7 +249,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
         "  key: {} exact, {} relative, {} adjacent, {} parallel, {} other, {} not scored",
         c.exact, c.relative, c.adjacent, c.parallel, c.key_other, c.key_not_scored
     );
-    let label = args.label.clone().unwrap_or_else(|| "local".into());
+    let label = fsutil::sanitize_label(args.label.as_deref().unwrap_or("local"));
     let target = golden
         .join("reports")
         .join(format!("agree-{label}-{}.json", fsutil::today()));

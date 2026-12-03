@@ -410,6 +410,144 @@ fn unknown_command_and_flags_are_configuration_errors() {
     assert_eq!(env.run(&["baseline", "--set", "other"]).code, 30);
 }
 
+/// Flips one baseline result so `compare` exits 10.
+fn tamper(env: &Env, set: &str) {
+    let path = env.baseline_file(set);
+    let mut b = read(&path);
+    let f = flipped(&b["results"][FILES[1]]["outcome"]);
+    b["results"][FILES[1]]["outcome"] = f;
+    write(&path, &b);
+}
+
+#[test]
+fn results_out_is_written_when_compare_exits_10_and_usable_as_a_baseline() {
+    let env = Env::new();
+    env.ready();
+    tamper(&env, "default");
+    let out = env.golden.join("res/default.json");
+    let r = env.run(&[
+        "compare",
+        "--set",
+        "default",
+        "--results-out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(r.code, 10, "{}{}", r.out, r.err);
+    let doc = read(&out);
+    assert_eq!(doc["set"], json!("default"));
+    assert_eq!(doc["results"].as_object().unwrap().len(), FILES.len());
+    // The results file is a baseline: the candidate is clean against itself.
+    let again = env.run(&[
+        "compare",
+        "--set",
+        "default",
+        "--baseline-file",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(again.code, 0, "{}{}", again.out, again.err);
+    // And the tampered baseline still differs from it.
+    assert_eq!(env.run(&["compare", "--set", "default"]).code, 10);
+}
+
+#[test]
+fn baseline_flag_selects_a_non_pin_tag() {
+    let env = Env::new();
+    env.ready();
+    let pin = env.golden.join("baselines").join(UPSTREAM_TAG);
+    let old = env.golden.join("baselines/v0.0.1-old");
+    fs::create_dir_all(&old).unwrap();
+    for set in ["default", "rbxport"] {
+        fs::copy(
+            pin.join(format!("{set}.json")),
+            old.join(format!("{set}.json")),
+        )
+        .unwrap();
+    }
+    fs::remove_dir_all(&pin).unwrap();
+    assert_eq!(env.run(&["compare"]).code, 30);
+    let r = env.run(&["compare", "--baseline", "v0.0.1-old"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert_eq!(env.run(&["compare", "--baseline", "v9.9.9"]).code, 30);
+    // A tag cannot name a folder outside baselines/.
+    assert_eq!(env.run(&["compare", "--baseline", "../x"]).code, 30);
+}
+
+#[test]
+fn baseline_and_baseline_file_are_alternatives_and_the_set_must_match() {
+    let env = Env::new();
+    env.ready();
+    let default = env.baseline_file("default");
+    let both = env.run(&[
+        "compare",
+        "--baseline",
+        "v1",
+        "--baseline-file",
+        default.to_str().unwrap(),
+        "--set",
+        "default",
+    ]);
+    assert_eq!(both.code, 30);
+    assert!(both.err.contains("alternatives"), "{}", both.err);
+    let wrong = env.run(&[
+        "compare",
+        "--set",
+        "rbxport",
+        "--baseline-file",
+        default.to_str().unwrap(),
+    ]);
+    assert_eq!(wrong.code, 30, "{}{}", wrong.out, wrong.err);
+    assert!(
+        wrong.out.contains("is a baseline of set `default`"),
+        "{}",
+        wrong.out
+    );
+    assert!(!wrong.out.contains("CHANGED"));
+}
+
+#[test]
+fn reports_are_per_set_and_labels_cannot_escape_the_reports_folder() {
+    let env = Env::new();
+    env.ready();
+    for set in ["default", "rbxport"] {
+        let r = env.run(&["compare", "--set", set, "--label", "canary"]);
+        assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    }
+    let names: Vec<_> = fs::read_dir(env.golden.join("reports"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("compare-canary-default-")),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("compare-canary-rbxport-")),
+        "{names:?}"
+    );
+
+    let r = env.run(&["compare", "--set", "default", "--label", "../../evil/x"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let line = r.out.lines().find(|l| l.starts_with("report: ")).unwrap();
+    let written = Path::new(line.trim_start_matches("report: "));
+    assert_eq!(written.parent().unwrap(), env.golden.join("reports"));
+    assert!(written.is_file());
+    assert!(!env.golden.parent().unwrap().join("evil").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn corpus_skips_symlinked_files() {
+    let env = Env::new();
+    std::os::unix::fs::symlink(env.audio.join(FILES[0]), env.audio.join("link.wav")).unwrap();
+    assert_eq!(env.run(&["corpus"]).code, 0);
+    let corpus = read(&env.golden.join("corpus.json"));
+    assert_eq!(corpus["entries"].as_array().unwrap().len(), FILES.len());
+}
+
 // Needs the real engine: skipped with a message until it exists.
 
 #[test]

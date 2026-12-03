@@ -91,7 +91,7 @@ fn compare_set(
     let path = args.baseline_file.clone().unwrap_or_else(|| {
         baseline::baseline_path(
             golden,
-            args.baseline.as_deref().unwrap_or(UPSTREAM_TAG),
+            &fsutil::sanitize_label(args.baseline.as_deref().unwrap_or(UPSTREAM_TAG)),
             set,
         )
     });
@@ -103,6 +103,14 @@ fn compare_set(
             return (report, exit::CONFIG);
         }
     };
+    if base.set != set {
+        report.error = Some(format!(
+            "{} is a baseline of set `{}`, but set `{set}` was asked for",
+            path.display(),
+            base.set
+        ));
+        return (report, exit::CONFIG);
+    }
     let mut comparable: Vec<&str> = Vec::new();
     for entry in &corpus.entries {
         let now = fsutil::fingerprint(&corpus::local_path(root, &entry.path));
@@ -202,6 +210,9 @@ pub fn run(args: &Args) -> Result<u8, String> {
     if chosen.len() > 1 && (args.baseline_file.is_some() || args.results_out.is_some()) {
         return Err("--baseline-file and --results-out name one file: pass --set too".into());
     }
+    if args.baseline.is_some() && args.baseline_file.is_some() {
+        return Err("--baseline and --baseline-file are alternatives: pass one".into());
+    }
     let corpus = corpus::load(&golden)?;
     let mut code = exit::OK;
     let mut reports = Vec::new();
@@ -211,10 +222,17 @@ pub fn run(args: &Args) -> Result<u8, String> {
         code = worst(code, set_code);
         reports.push(report);
     }
-    let label = args.label.clone().unwrap_or_else(|| "local".into());
-    let target = golden
-        .join("reports")
-        .join(format!("compare-{label}-{}.json", fsutil::today()));
+    let label = fsutil::sanitize_label(args.label.as_deref().unwrap_or("local"));
+    // With one set named, the set is in the file name, so a run per set with
+    // the same label on the same day does not overwrite the other's report.
+    let set_part = args
+        .set
+        .as_deref()
+        .map_or_else(String::new, |s| format!("-{s}"));
+    let target = golden.join("reports").join(format!(
+        "compare-{label}{set_part}-{}.json",
+        fsutil::today()
+    ));
     let doc = Report {
         version: 1,
         command: "compare",

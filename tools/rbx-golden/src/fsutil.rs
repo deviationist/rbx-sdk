@@ -87,6 +87,18 @@ pub fn now_iso() -> String {
     iso_utc(now_secs())
 }
 
+/// A label (or tag) that is safe as part of a file or folder name: path
+/// separators and `..` become `_`, so it can never leave its folder. Empty
+/// becomes `local`.
+pub fn sanitize_label(label: &str) -> String {
+    let cleaned = label.replace(['/', '\\', '\0'], "_").replace("..", "_");
+    if cleaned.trim().is_empty() {
+        "local".into()
+    } else {
+        cleaned
+    }
+}
+
 /// Today's date, `YYYY-MM-DD` (UTC), for report names.
 pub fn today() -> String {
     now_iso().chars().take(10).collect()
@@ -103,6 +115,18 @@ mod tests {
         assert_eq!(iso_utc(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(iso_utc(1_782_987_930), "2026-07-02T10:25:30Z");
         assert_eq!(iso_utc(-1), "1969-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn labels_cannot_leave_their_folder() {
+        assert_eq!(sanitize_label("canary-1"), "canary-1");
+        assert_eq!(sanitize_label("a/b\\c"), "a_b_c");
+        assert_eq!(sanitize_label(".."), "_");
+        assert_eq!(sanitize_label(" "), "local");
+        for bad in ["../x", "/abs", "a/../b", "..\\x", "...//"] {
+            let s = sanitize_label(bad);
+            assert!(!s.contains(['/', '\\']) && !s.contains(".."), "{s}");
+        }
     }
 
     #[test]

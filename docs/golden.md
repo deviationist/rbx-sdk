@@ -36,7 +36,7 @@ Run through `make` (the targets pass `ARGS` through) or `cargo run --locked -q
 
 | Command | What it does |
 |---|---|
-| `corpus [--force]` | Scans `RBX_GOLDEN_AUDIO_ROOT` for audio (`mp3 m4a aac flac wav aiff aif ogg opus`), writes `corpus.json` with size and mtime per file. Refuses to overwrite without `--force`; a forced rescan keeps any `content_id` you typed in. |
+| `corpus [--force]` | Scans `RBX_GOLDEN_AUDIO_ROOT` for audio (`mp3 m4a aac flac wav aiff aif ogg opus`), writes `corpus.json` with size and mtime per file. Refuses to overwrite without `--force`; a forced rescan keeps any `content_id` you typed in. Symlinked files (and folders) are skipped, and file names that are not valid UTF-8 are not supported. |
 | `baseline [--set default\|rbxport] [--force]` | Analyses the corpus with the built SDK and writes `baselines/<upstream-tag>/<set>.json`. Without `--set`, both sets. Refuses to overwrite without `--force`. |
 | `compare [--set S] [--baseline <upstream-tag>] [--baseline-file <path>] [--results-out <path>] [--label <name>]` | Compares the current SDK output with a baseline. |
 | `reference` (feature `reference`) | Writes `reference.json` from a library copy. |
@@ -76,9 +76,17 @@ to compare the exit code is 30.
 
 The rest is analysed and compared field by field. The output is a per-field
 summary ("`bpm.bpm` outside tolerance on 3 of 40 files"), the CHANGED files
-with their fields, and a report at `reports/compare-<label>-<date>.json` (label
-default `local`). `--results-out` writes this run's results in the baseline
-format, so a later `--baseline-file` can compare against it.
+with their fields, and a report at `reports/compare-<label>-<date>.json`, or
+`reports/compare-<label>-<set>-<date>.json` when `--set` is given, so one run
+per set with the same label does not overwrite the other (label default
+`local`). Path separators and `..` in a label are replaced with `_`, so a
+report never lands outside `reports/`; the same goes for the `--baseline` tag.
+`--results-out` writes this run's results in the baseline format, also when the
+exit code is 10, so a later `--baseline-file` can compare against it.
+
+`--baseline <tag>` and `--baseline-file` are alternatives. A baseline file
+whose `set` differs from the set asked for is a configuration error (exit 30),
+not a flood of CHANGED.
 
 ## Tolerances
 

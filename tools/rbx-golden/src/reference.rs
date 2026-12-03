@@ -44,11 +44,29 @@ impl Drop for TempCopy {
     }
 }
 
+/// Copies one file and makes the copy owner-read-write (0600) whatever the
+/// source's permission bits: a read-only source would give a read-only copy,
+/// and a recovery open on it would fail.
+fn copy_private(from: &Path, to: &Path) -> Result<(), String> {
+    fs::copy(from, to).map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(to, fs::Permissions::from_mode(0o600)).map_err(|e| {
+            format!(
+                "cannot set permissions on the copy of {}: {e}",
+                from.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Copies `source` and any `-wal`, `-shm` and `-journal` beside it into `dest`
 /// as `master.db` (and its companions); returns the copy's path.
 fn copy_library(source: &Path, dest: &Path) -> Result<PathBuf, String> {
     let target = dest.join("master.db");
-    fs::copy(source, &target).map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
+    copy_private(source, &target)?;
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut from = OsString::from(source.as_os_str());
         from.push(suffix);
@@ -56,8 +74,7 @@ fn copy_library(source: &Path, dest: &Path) -> Result<PathBuf, String> {
         if from.is_file() {
             let mut to = OsString::from(target.as_os_str());
             to.push(suffix);
-            fs::copy(&from, PathBuf::from(to))
-                .map_err(|e| format!("cannot copy {}: {e}", from.display()))?;
+            copy_private(&from, Path::new(&to))?;
         }
     }
     Ok(target)
@@ -354,6 +371,23 @@ mod tests {
             b"jr"
         );
         assert!(!dst.path().join("master.db-shm").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_source_still_gives_a_writable_copy_and_opens() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path());
+        fs::set_permissions(&master, fs::Permissions::from_mode(0o400)).unwrap();
+        let rows = load_rows(&master, FIXTURE_PASSPHRASE).unwrap();
+        assert_eq!(rows.len(), 12);
+        let dst = tempfile::tempdir().unwrap();
+        let copy = copy_library(&master, dst.path()).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&copy), 0o600);
+        // The source is untouched.
+        assert_eq!(mode(&master), 0o400);
     }
 
     #[test]
