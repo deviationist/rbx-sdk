@@ -12,15 +12,23 @@ if [ -n "${FEATURES:-}" ]; then
     args+=(--features "$FEATURES")
 fi
 
-tree=$(cargo "${args[@]}")
+# The helper (rbx-analyze) takes the SDK's default features, so its tree is
+# held to the same rule as the SDK's own.
+trees=("$(cargo "${args[@]}")" "$(cargo tree --locked -p rbx-analyze -e normal --prefix none)")
 status=0
-for crate in rbl-db rbl-index rusqlite lofty; do
-    if grep -qE "^${crate} v" <<<"$tree"; then
-        echo "check-default-tree: the default build of rbx-sdk contains ${crate}" >&2
-        status=1
-    fi
+for tree in "${trees[@]}"; do
+    grep -qE '^rbx-sdk v' <<<"$tree" || { echo "check-default-tree: cargo tree output has no rbx-sdk node" >&2; status=1; }
+done
+labels=(rbx-sdk rbx-analyze)
+for i in 0 1; do
+    for crate in rbl-db rbl-index rusqlite lofty; do
+        if grep -qE "^${crate} v" <<<"${trees[$i]}"; then
+            echo "check-default-tree: the default build of ${labels[$i]} contains ${crate}" >&2
+            status=1
+        fi
+    done
 done
 if [ "$status" -eq 0 ]; then
-    echo "check-default-tree: ok (no rbl-db, rbl-index, rusqlite or lofty in the default tree)"
+    echo "check-default-tree: ok (no rbl-db, rbl-index, rusqlite or lofty in the default tree of rbx-sdk or rbx-analyze)"
 fi
 exit "$status"

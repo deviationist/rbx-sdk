@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rbx-sdk", "tools/rbx-golden", "tools/rbx-tagprobe", "tools/write-api-probe"]
+members = ["crates/rbx-sdk", "tools/rbx-analyze", "tools/rbx-golden", "tools/rbx-tagprobe", "tools/write-api-probe"]
 default-members = ["crates/rbx-sdk"]
 
 [workspace.package]

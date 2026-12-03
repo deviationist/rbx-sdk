@@ -996,6 +996,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rbx-analyze"
+version = "0.4.0"
+dependencies = [
+ "rbx-sdk",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rbx-golden"
 version = "0.4.0"
 dependencies = [

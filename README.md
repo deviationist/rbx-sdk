@@ -144,6 +144,8 @@ read a dependency's `.cargo/config.toml`.
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path check
 - `docs/tag-probe.md`: the read-only probe of real files (placeholder)
+- `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
+  `scripts/build-helper.sh`, the CI job and its secret, verifying an artifact)
 - `docs/plans/`: the plans
 - `docs/golden.md`: the golden tool (corpus, baseline, compare, reference, agree)
 - `docs/upstream-tracking.md`: mirror sync, the canary, bumping the pin, the

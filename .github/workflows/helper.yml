@@ -1,0 +1,68 @@
+# Builds, verifies and packages the rbx-analyze helper on Apple Silicon.
+# CI only calls scripts/build-helper.sh; everything it does can be done by hand
+# with the same command. Setup the operator must do once: docs/helper.md.
+name: helper
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tools/rbx-analyze/**"
+      - "crates/rbx-sdk/**"
+      - "scripts/build-helper.sh"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/helper.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helper-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15 # Apple Silicon
+    timeout-minutes: 45
+    env:
+      # The private mirror holding the pinned upstream crates (read-only deploy key).
+      MIRROR_KEY: ${{ secrets.RBXPORT_MIRROR_SSH_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc -vV
+
+      - name: SSH for the private mirror
+        run: |
+          if [ -z "$MIRROR_KEY" ]; then
+            echo "secret RBXPORT_MIRROR_SSH_KEY is empty (forks and the missing setup get no secrets): see docs/helper.md" >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$MIRROR_KEY" >"$RUNNER_TEMP/mirror_key"
+          # GitHub's host keys, from its API over TLS.
+          curl -fsSL -o "$RUNNER_TEMP/gh-meta.json" https://api.github.com/meta
+          python3 -I -c 'import json,sys; [print("github.com " + k) for k in json.load(open(sys.argv[1]))["ssh_keys"]]' \
+            "$RUNNER_TEMP/gh-meta.json" >>~/.ssh/known_hosts
+          echo "GIT_SSH_COMMAND=ssh -i $RUNNER_TEMP/mirror_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" >>"$GITHUB_ENV"
+
+      - name: Build, verify, package
+        run: scripts/build-helper.sh --target aarch64-apple-darwin --out dist
+
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mirror_key"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rbx-analyze-aarch64-apple-darwin
+          path: dist/
+          if-no-files-found: error
