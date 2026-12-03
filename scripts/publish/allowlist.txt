@@ -1,0 +1,13 @@
+# Reviewed exceptions for scripts/publish/public-check.py (make public-check).
+#
+# Format, one line per exception:   path glob | rule | reason
+# The glob is matched against the repo-relative path (`*` also crosses `/`).
+# A reason is required. An entry that matches no finding fails the check:
+# remove it. Rules are listed in the script's header.
+
+# Generated sine tones, see the README in that folder; not real recordings.
+crates/rbx-sdk/tests/fixtures/audio/* | sensitive-file | generated sine-tone test fixtures, not music
+
+# The plan quotes the rules' patterns as examples.
+docs/plans/publish-ready.md | home-path | the plan quotes the home-path patterns it asks the check to find
+docs/plans/publish-ready.md | private-ip | the plan quotes the private-address ranges it asks the check to find

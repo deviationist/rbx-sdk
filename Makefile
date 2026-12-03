@@ -1,6 +1,6 @@
 export GIT_TERMINAL_PROMPT=0
 
-.PHONY: check test test-scripts fmt tag-probe helper \
+.PHONY: check test test-scripts public-check fmt tag-probe helper \
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
         mirror-sync canary bump
 
@@ -26,6 +26,7 @@ check:
 	cargo test --locked -p rbx-analyze
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --lib --test write_access --test write_access_no_events --test schema_tags
 	$(MAKE) test-scripts
+	$(MAKE) public-check
 
 test:
 	cargo test --locked -p rbx-sdk --no-default-features
@@ -38,6 +39,10 @@ tag-probe:
 # Build, verify and package the rbx-analyze helper: make helper ARGS="--target <triple> --out <dir>"
 helper:
 	scripts/build-helper.sh $(ARGS)
+
+# Keep private-setup details out of the tracked files (offline, rules in the script).
+public-check:
+	python3 scripts/publish/public-check.py
 
 # Filled in by the upstream-tracking slice; empty until scripts/tests/run.sh exists.
 test-scripts:
