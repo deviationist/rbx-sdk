@@ -1,0 +1,30 @@
+[package]
+name = "rbx-analyze"
+description = "Helper executable: the SDK's analysis as JSON Lines on stdout, for a host app to run as a child process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Default SDK features only: no `rekordbox` (no SQLCipher), no `write`.
+rbx-sdk = { path = "../../crates/rbx-sdk" }
+serde_json.workspace = true
+
+[dev-dependencies]
+rbx-sdk = { path = "../../crates/rbx-sdk", features = ["test-support"] }
+serde_json.workspace = true
+tempfile.workspace = true
+
+# Keep this block in sync with `[workspace.lints]` in the root Cargo.toml
+# (only `print_stdout` differs: this is a command-line tool).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+# print_stdout is allowed here: this is a command-line tool.

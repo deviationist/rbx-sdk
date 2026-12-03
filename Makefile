@@ -1,4 +1,4 @@
-.PHONY: check test test-scripts fmt tag-probe \
+.PHONY: check test test-scripts fmt tag-probe helper \
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
         mirror-sync canary bump
 
@@ -7,18 +7,21 @@ ARGS ?=
 GOLDEN = cargo run --locked -q -p rbx-golden
 GOLDEN_REF = cargo run --locked -q -p rbx-golden --features reference
 
-# The merge gate. There is no CI: the builder runs this and puts the result
+# The merge gate. No CI runs it (the helper workflow only builds the helper):
+# the builder runs this and puts the result
 # in the PR; the reviewer reruns it.
 check:
 	cargo fmt --check
 	cargo clippy --locked -p rbx-sdk --no-default-features -- -D warnings
 	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox,rbx-sdk/test-support -- -D warnings
+	cargo clippy --locked --all-targets -p rbx-analyze -- -D warnings
 	cargo clippy --locked --all-targets -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write -- -D warnings
 	scripts/check-write-api.sh
 	scripts/check-default-tree.sh
 	scripts/check-write-surface.py
 	cargo test --locked -p rbx-sdk --no-default-features
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox
+	cargo test --locked -p rbx-analyze
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --lib --test write_access --test write_access_no_events --test schema_tags
 	$(MAKE) test-scripts
 
@@ -29,6 +32,10 @@ test:
 # The read-only tag probe (slice S0): make tag-probe ARGS="<folder> --out <report>"
 tag-probe:
 	cargo run --locked -q -p rbx-tagprobe -- $(ARGS)
+
+# Build, verify and package the rbx-analyze helper: make helper ARGS="--target <triple> --out <dir>"
+helper:
+	scripts/build-helper.sh $(ARGS)
 
 # Filled in by the upstream-tracking slice; empty until scripts/tests/run.sh exists.
 test-scripts:

@@ -1213,6 +1213,26 @@ pub fn i() { std::fs::write("b", b"x").unwrap(); }'
   eq "$rc" 0 "this repo passes its own allowlist"
 }
 
+case_build_helper_args() {
+  # Argument errors exit 2 before any build (no cargo is run).
+  local out rc
+  out=$("$SCRIPTS/build-helper.sh" --bogus 2>&1); rc=$?
+  eq "$rc" 2 "an unknown argument exits 2"
+  has "$out" "unknown argument" "an unknown argument is named"
+  out=$("$SCRIPTS/build-helper.sh" --target 2>&1); rc=$?
+  eq "$rc" 2 "--target without a value exits 2"
+  out=$("$SCRIPTS/build-helper.sh" --out 2>&1); rc=$?
+  eq "$rc" 2 "--out without a value exits 2"
+  has "$out" "usage:" "usage is printed"
+  "$SCRIPTS/build-helper.sh" --help >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "--help exits 0"
+  # A target other than the host cannot be verified: refused before building.
+  out=$("$SCRIPTS/build-helper.sh" --target not-the-host-triple --out "$T/dist" 2>&1); rc=$?
+  eq "$rc" 1 "a foreign target exits 1"
+  has "$out" "is not the host" "a foreign target is explained"
+  if [ -e "$T/dist" ]; then fail "a refused run creates no out dir"; else pass; fi
+}
+
 case_shellcheck() {
   files=("$SCRIPTS"/*.sh "$SCRIPTS"/lib/common.sh "$SCRIPTS"/tests/run.sh)
   for f in "${files[@]}"; do
