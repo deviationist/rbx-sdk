@@ -61,8 +61,10 @@ fields a caller may write is the caller's policy.
 
 A refusal is a normal answer (`refused`, with a `reason`), not an error; so is
 `unchanged`: a write whose every value already equals the file's rewrites
-nothing and leaves the file and its mtime alone. An empty set of changes is a
-`failed` with `invalid_options`.
+nothing and leaves the file and its mtime alone. Once writing exists, an empty set of changes will be a
+`failed` with `invalid_options` (`TagChanges::require_non_empty` builds that
+error). **In 0.2.0 none of this runs: every write call, with or without
+changes, returns `failed` with `unsupported` before anything is checked.**
 
 `WriteOptions.dry_run` builds the candidate in a private temp folder (not
 beside the original), runs every check, reports and deletes it; the original's
@@ -84,8 +86,9 @@ Artwork is not written.
 
 ### Fields
 
-A value is checked before anything is touched; a bad one is a usage error
-(`invalid_options`).
+`TagChanges::set`, `clear` and `parse_set` check a value when it is added; a
+bad one is a usage error (`invalid_options`). That check works in 0.2.0, but
+`write_tags` itself answers `unsupported` first, whatever the changes hold.
 
 | Field | Accepted | Written as |
 |---|---|---|

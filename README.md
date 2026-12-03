@@ -64,16 +64,34 @@ reviewer reruns it before approving.
 
 **The write-surface rule: no code writes audio files or a master.db; any new
 write site needs a reviewed allowlist entry.** `scripts/check-write-surface.py`
-fails when non-test Rust source calls anything that can write, create, rename,
-truncate, remove or change the permissions of a file (`OpenOptions` with
-write, create, append or truncate, `File::create`, `fs::write`, `fs::rename`,
-`remove_file`, `remove_dir_all`, `set_permissions`, `set_len`, `OpenMode::ReadWrite`,
-`Writer::`, a temp file, and the like) outside `scripts/write-surface-allowlist.txt`,
-which names each permitted file, the rules it may use and why. Code under
-`#[cfg(test)]` (including a `#[cfg(test)] mod name;` file), `tests/`, and
-`src/testing/` is exempt. An allowlist entry that matches nothing fails too,
-so the list stays true. A PR that adds an entry is reviewed for that entry
-alone; the script is a textual tripwire for review, not a proof.
+fails when non-test Rust source contains a pattern that can write, create,
+rename, truncate, remove or change the permissions of a file: `OpenOptions` and
+`File::options`, write flags, `File::create`, `fs::write`, `fs::copy`,
+`rename`, `remove_*`, `set_permissions`, `set_len`, extended-attribute
+writes, rustix and libc write calls, handle writes (`write_all`, `save_to`),
+temp files and `persist`, `ReadWrite` and `Writer`, SQLite writes, `include!`,
+and any `use ... as ...` or `fs::*` import of such items. Each permitted site
+is a line in `scripts/write-surface-allowlist.txt`: `path | rule | count |
+reason`. The count must match exactly, so a new write site in a listed file
+fails until the list is changed in a reviewed PR; an entry that matches
+nothing fails too.
+
+**The guard is a tripwire, not a proof.** It is best-effort pattern matching on
+the source text (comments and string contents are ignored); it does not
+resolve names, macros or generated code. A write it does not recognise
+passes, so reviewers still check every write in a diff by reading it.
+
+What it exempts, and why:
+
+- `#[cfg(test)]` items, including inline test modules and files pulled in by
+  `#[cfg(test)] mod name;`: they are not in the shipped library or tools.
+- each crate's own top-level `tests/` folder (a folder with a `Cargo.toml`
+  beside it): integration tests, built only by `cargo test`.
+- the workspace-root `target/` and `.git/`: build output, not source.
+
+Nothing else is exempt by path. `crates/rbx-sdk/src/testing*` ships in the
+library under the `test-support` feature, so its write sites are on the
+allowlist like any other.
 
 ## Environment
 
