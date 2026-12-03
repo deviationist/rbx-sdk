@@ -169,6 +169,8 @@ impl LibraryCopy {
             file_name: index.file_name.get(at).to_string(),
             local_path: self.options.path_map.apply(&library_path),
             library_path,
+            // The contract release sets no flag; slice F does.
+            mapped: None,
             analysis: AnalysisState {
                 analyzed: raw != 0,
                 locked: raw & ANALYSIS_LOCK != 0,

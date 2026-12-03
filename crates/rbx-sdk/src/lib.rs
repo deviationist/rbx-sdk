@@ -37,8 +37,10 @@ pub use error::{AnalyzeError, ErrorInfo, ErrorKind};
 pub use error::{LibraryError, TagError};
 #[cfg(feature = "rekordbox")]
 pub use library::{
-    LibraryCopy, LibraryInfo, LibraryOptions, PlaylistNode, SearchField, SortKey, TrackDetails,
-    TrackOutcome, TrackPage, TrackQuery, TrackSource, TrackSummary,
+    FileCounts, FileExample, LibraryCopy, LibraryInfo, LibraryOptions, LocalLookupFailure,
+    LocalTrackOutcome, PairReport, PathCheckOptions, PathReport, PathState, PlaylistNode,
+    SearchField, SharedLocalPath, SortKey, TrackDetails, TrackOutcome, TrackPage, TrackPath,
+    TrackQuery, TrackSource, TrackSummary, UnmappedPrefix,
 };
 pub use model::{
     AudioInfo, BpmGrid, FileAnalysis, FileFailure, FileOutcome, GridBeat, KeyResult, Mode,
