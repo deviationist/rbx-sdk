@@ -1,6 +1,9 @@
 # To-do
 
-- [ ] **Read-only mode** (operator, 2026-12-03). The SDK must be able to
+- [x] **Read-only mode** (operator, 2026-12-03; done in 0.4.0: plan
+  `docs/plans/read-only.md`, docs `docs/access.md`. Left for the writer round:
+  whether the write-surface allowlist marks entries only a `write` build
+  needs, the `[write]` marker). The SDK must be able to
   *promise* it writes nothing, not only happen to write nothing because no
   write code exists yet. It has to be in place before the first write feature
   ships (tag writing, parked in `docs/plans/phase-2-tags-library.md` S2, or
