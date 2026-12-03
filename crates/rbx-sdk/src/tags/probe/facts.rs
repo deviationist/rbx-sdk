@@ -88,6 +88,34 @@ pub(super) fn xattr_names(_path: &Path) -> Result<Vec<String>, String> {
     Ok(Vec::new())
 }
 
+/// The value of the attribute `name` of `path`.
+#[cfg(unix)]
+pub(super) fn read_xattr(path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let size = rustix::fs::getxattr_query(path, name).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; size + 64];
+    let len = rustix::fs::getxattr(path, name, &mut buf[..]).map_err(|e| e.to_string())?;
+    buf.truncate(len);
+    Ok(buf)
+}
+
+#[cfg(not(unix))]
+pub(super) fn read_xattr(_path: &Path, _name: &str) -> Result<Vec<u8>, String> {
+    Err("not unix".into())
+}
+
+/// Whether the runner can create files in the folder (`access` for write and
+/// search), by the real user and groups.
+#[cfg(unix)]
+pub(super) fn can_write_folder(path: &Path) -> bool {
+    use rustix::fs::Access;
+    rustix::fs::access(path, Access::WRITE_OK | Access::EXEC_OK).is_ok()
+}
+
+#[cfg(not(unix))]
+pub(super) fn can_write_folder(_path: &Path) -> bool {
+    false
+}
+
 /// Whether `path` carries the attribute `name`, by asking for it (a file
 /// system may not list it).
 #[cfg(unix)]

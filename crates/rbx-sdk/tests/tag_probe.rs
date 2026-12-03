@@ -8,7 +8,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rbx_sdk::tags::probe::{probe_file, probe_folder, Cause, ProbeFile, Runner};
+use rbx_sdk::tags::probe::{
+    probe_file, probe_file_with, probe_folder, Cause, ProbeFile, ProbeOptions, Runner,
+};
 use rbx_sdk::testing::id3_raw::{aiff_with_tag, mp3_with_tag, Tag};
 use rbx_sdk::testing::{audio_fixture, audio_fixture_bytes, Fixture};
 
@@ -136,17 +138,13 @@ fn v23_tags_with_v24_frame_ids_are_classified_as_the_writer_cause() {
     assert_eq!(p.id3_version.as_deref(), Some("2.3"));
     let fid = p.fidelity.as_ref().expect("fidelity");
     assert_eq!(fid.version, "2.3");
-    for id in ["TSOP", "TSOA", "TDRL", "TDRC", "TIPL"] {
-        let found = causes(&p, id);
-        assert!(
-            matches!(
-                found.as_slice(),
-                [Cause::V23WriterDropped | Cause::V23WriterRewritten]
-            ),
-            "{id}: {found:?} in {:?}",
-            fid.differences
-        );
+    // Measured with lofty 0.22.4: these four are left out, TIPL is written as
+    // IPLS. (TDRC is dropped, not converted to TYER/TDAT/TIME.)
+    for id in ["TSOP", "TSOA", "TDRL", "TDRC"] {
+        assert_eq!(causes(&p, id), [Cause::V23WriterDropped], "{id}");
     }
+    assert_eq!(causes(&p, "TIPL"), [Cause::V23WriterRewritten]);
+    assert_eq!(fid.differences.len(), 5, "{:?}", fid.differences);
     // The title and the numeric genre form survive a v2.3 rewrite.
     assert_eq!(causes(&p, "TIT2"), vec![]);
     assert_eq!(causes(&p, "TCON"), vec![]);
@@ -173,7 +171,7 @@ fn a_frame_with_flags_lofty_drops_is_frame_flags() {
 }
 
 #[test]
-fn a_frame_lofty_rewrites_with_other_content_in_v24_is_other_with_an_offset() {
+fn a_data_length_indicator_frame_loses_its_content_and_has_its_own_cause() {
     let d = dir();
     // The data length indicator flag: lofty keeps the flag but writes the
     // frame without its content.
@@ -182,7 +180,10 @@ fn a_frame_lofty_rewrites_with_other_content_in_v24_is_other_with_an_offset() {
         .text("TPE1", "Artist");
     let p = probe(&mp3_with_tag(d.path(), "dli.mp3", &tag).unwrap());
     assert_eq!(p.strict_parse_error, None);
-    assert_eq!(only_difference(&p), ("TIT2", Cause::Other));
+    assert_eq!(
+        only_difference(&p),
+        ("TIT2", Cause::DataLengthIndicatorLost)
+    );
     let diff = &p.fidelity.as_ref().unwrap().differences[0];
     assert_eq!(diff.offset, Some(0));
 }
@@ -458,7 +459,8 @@ fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
             }
         }
     }
-    let mut out = Vec::new();
+    let meta = fs::metadata(root).unwrap();
+    let mut out = vec![(root.to_path_buf(), Vec::new(), meta.modified().unwrap())];
     go(root, &mut out);
     out
 }
@@ -516,4 +518,264 @@ fn probing_every_kind_of_file_changes_nothing() {
         before,
         "bytes, listing and mtimes are unchanged"
     );
+}
+
+/// Makes every file and folder under `root` read-only (or writable again).
+#[cfg(unix)]
+fn set_writable(root: &Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    // Folders first when restoring, last when removing, so each can be reached.
+    fn go(path: &Path, writable: bool) {
+        let meta = fs::symlink_metadata(path).unwrap();
+        if meta.is_dir() {
+            if writable {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            for entry in fs::read_dir(path).unwrap() {
+                go(&entry.unwrap().path(), writable);
+            }
+            if !writable {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
+            }
+        } else if meta.is_file() {
+            let mode = if writable { 0o644 } else { 0o444 };
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+    go(root, writable);
+}
+
+#[cfg(unix)]
+#[test]
+fn probing_a_read_only_tree_works_and_changes_nothing() {
+    let d = dir();
+    let root = d.path();
+    mp3_with_tag(root, "a.mp3", &Tag::new(4).text("TIT2", "a")).unwrap();
+    mp3_with_tag(root, "b.mp3", &Tag::new(3).text("TSOP", "a")).unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    audio_fixture(&root.join("sub"), Fixture::Flac, "c.flac").unwrap();
+    let before = tree(root);
+    set_writable(root, false);
+    let runner = Runner::current();
+    let mut probed = 0;
+    for (path, _, _) in &before {
+        if path.is_file() {
+            assert_eq!(probe_file(path, &runner).error, None);
+            probed += 1;
+        } else {
+            let _ = probe_folder(path);
+        }
+    }
+    set_writable(root, true);
+    assert_eq!(probed, 3);
+    assert_eq!(tree(root), before, "including the root folder's mtime");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_is_an_error_entry_not_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir();
+    let path = audio_fixture(d.path(), Fixture::Mp3, "secret.mp3").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = fs::File::open(&path).is_ok(); // true when running as root
+    let p = probe(&path);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    if readable {
+        eprintln!("skipped: this user can read mode 000");
+        return;
+    }
+    assert!(p.error.as_deref().unwrap().contains("cannot open"), "{p:?}");
+    assert!(!p.stat_failed, "the stat worked: its owner is known");
+    assert_eq!(p.mode, "0000");
+}
+
+#[test]
+fn a_missing_file_is_a_stat_failure_not_a_foreign_owner() {
+    let p = probe(Path::new("/nonexistent-rbx-probe/a.mp3"));
+    assert!(p.stat_failed && p.error.is_some());
+    assert!(!p.owner_is_runner);
+}
+
+#[test]
+fn an_empty_and_a_truncated_mp3_are_reported_not_fatal() {
+    let d = dir();
+    let empty = d.path().join("empty.mp3");
+    fs::write(&empty, b"").unwrap();
+    let p = probe(&empty);
+    assert_eq!((p.tag_type.as_str(), p.size), ("none", 0));
+    assert_eq!(p.error, None);
+
+    let full = Tag::new(4).text("TIT2", "Title").padding(64).to_bytes();
+    let cut = d.path().join("cut.mp3");
+    fs::write(&cut, &full[..22]).unwrap(); // inside the first frame
+    let p = probe(&cut);
+    assert_eq!(p.tag_type, "id3v2");
+    assert!(p.raw_walk_error.is_some() || p.strict_parse_error.is_some() || p.error.is_some());
+    assert!(p.fidelity.is_none());
+
+    let header_only = d.path().join("header.mp3");
+    fs::write(&header_only, &full[..7]).unwrap();
+    let p = probe(&header_only);
+    assert!(p.raw_walk_error.is_some() || p.error.is_some() || p.tag_type == "none");
+}
+
+#[test]
+fn v23_date_frames_survive_a_v23_rewrite_and_merge_on_upgrade() {
+    let d = dir();
+    let tag = Tag::new(3)
+        .text("TIT2", "Title")
+        .text("TYER", "2020")
+        .text("TDAT", "0105")
+        .text("TIME", "1230");
+    let p = probe(&mp3_with_tag(d.path(), "dates.mp3", &tag).unwrap());
+    assert!(p.fidelity.as_ref().unwrap().identical, "{:?}", p.fidelity);
+    let up = p.fidelity_upgrade.expect("a v2.3 file has an upgrade diff");
+    assert_eq!(up.version, "2.3->2.4");
+    assert!(!up.identical);
+    for id in ["TYER", "TDAT", "TIME"] {
+        let found: Vec<_> = up
+            .differences
+            .iter()
+            .filter(|d| d.id == id)
+            .map(|d| d.cause)
+            .collect();
+        assert_eq!(
+            found,
+            [Cause::V24UpgradeRenamed],
+            "{id}: {:?}",
+            up.differences
+        );
+    }
+}
+
+#[test]
+fn a_v24_file_has_no_upgrade_diff() {
+    let d = dir();
+    let p = probe(&mp3_with_tag(d.path(), "v24.mp3", &Tag::new(4).text("TIT2", "a")).unwrap());
+    assert!(p.fidelity_upgrade.is_none());
+}
+
+#[test]
+fn a_merged_repeat_in_a_real_rewrite_misaligns_nothing() {
+    let d = dir();
+    let comm = |desc: &str, text: &str| {
+        let mut p = vec![3, b'e', b'n', b'g'];
+        p.extend_from_slice(desc.as_bytes());
+        p.push(0);
+        p.extend_from_slice(text.as_bytes());
+        p
+    };
+    let tag = Tag::new(4)
+        .frame("COMM", 0, &comm("A", "first"))
+        .frame("COMM", 0, &comm("A", "second"))
+        .frame("COMM", 0, &comm("B", "bee"))
+        .text("TIT2", "Title");
+    let p = probe(&mp3_with_tag(d.path(), "comm.mp3", &tag).unwrap());
+    let fid = p.fidelity.as_ref().unwrap();
+    // One COMM is lost to the merge; B and the title are untouched.
+    assert_eq!(fid.differences.len(), 1, "{:?}", fid.differences);
+    assert_eq!(fid.differences[0].id, "COMM");
+    assert_eq!(p.repeated_frames[0].colliding, 1);
+}
+
+#[test]
+fn a_flag_with_nothing_inserted_is_counted_apart() {
+    let d = dir();
+    // Whole-tag unsynchronisation on a v2.3 tag whose bytes need none.
+    let tag = Tag::new(3).header_flags(0x80).text("TIT2", "Title");
+    let p = probe(&mp3_with_tag(d.path(), "flagonly.mp3", &tag).unwrap());
+    assert!(p.id3_unsynchronised && p.unsync_flagged_only);
+    assert!(p.fidelity.as_ref().unwrap().identical);
+    // With a byte actually inserted, the flag is not "only".
+    let mut bytes = unsynchronised_v23();
+    bytes.extend_from_slice(audio_fixture_bytes(Fixture::Mp3));
+    let path = d.path().join("inserted.mp3");
+    fs::write(&path, bytes).unwrap();
+    assert!(!probe(&path).unsync_flagged_only);
+}
+
+#[test]
+fn a_flac_with_a_leading_id3v2_tag_is_read_and_noted() {
+    let d = dir();
+    let mut bytes = Tag::new(4).text("TIT2", "x").padding(16).to_bytes();
+    bytes.extend_from_slice(&flac_with_comment_block(&comment_block(&["TITLE=T"], &[])));
+    let path = d.path().join("lead.flac");
+    fs::write(&path, bytes).unwrap();
+    let p = probe(&path);
+    assert_eq!(p.tag_type, "vorbis_comments");
+    let flac = p.flac.expect("flac facts");
+    assert!(flac.leading_id3v2);
+    assert_eq!(flac.fields, 1);
+}
+
+#[test]
+fn id3v1_and_ape_tags_at_the_end_of_an_mp3_are_noted() {
+    let d = dir();
+    let mut v1 = audio_fixture_bytes(Fixture::Mp3).to_vec();
+    v1.extend_from_slice(b"TAG");
+    v1.extend_from_slice(&[0u8; 125]);
+    let path = d.path().join("v1.mp3");
+    fs::write(&path, &v1).unwrap();
+    let p = probe(&path);
+    assert!(p.has_id3v1 && !p.has_ape);
+
+    let mut ape = audio_fixture_bytes(Fixture::Mp3).to_vec();
+    ape.extend_from_slice(b"APETAGEX");
+    ape.extend_from_slice(&[0u8; 24]);
+    let path = d.path().join("ape.mp3");
+    fs::write(&path, &ape).unwrap();
+    let p = probe(&path);
+    assert!(p.has_ape && !p.has_id3v1);
+    assert!(!probe(&audio_fixture(d.path(), Fixture::Mp3, "none.mp3").unwrap()).has_id3v1);
+}
+
+#[test]
+fn a_tag_over_the_ceiling_is_recorded_and_not_read() {
+    let d = dir();
+    let tag = Tag::new(4).text("TIT2", "Title").padding(5000);
+    let path = mp3_with_tag(d.path(), "big.mp3", &tag).unwrap();
+    let options = ProbeOptions {
+        max_tag_bytes: Some(1000),
+    };
+    let p = probe_file_with(&path, &Runner::current(), &options);
+    assert!(p.too_large);
+    assert_eq!(p.tag_type, "id3v2");
+    assert!(p.frames.is_none() && p.fidelity.is_none() && p.error.is_none());
+    let p = probe_file_with(
+        &path,
+        &Runner::current(),
+        &ProbeOptions {
+            max_tag_bytes: Some(1 << 20),
+        },
+    );
+    assert!(!p.too_large && p.fidelity.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn group_write_and_the_folder_facts_come_from_the_file_system() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir();
+    let path = audio_fixture(d.path(), Fixture::Mp3, "g.mp3").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+    assert!(probe(&path).group_write);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!probe(&path).group_write);
+
+    let runner = Runner::current();
+    let folder = rbx_sdk::tags::probe::probe_folder_as(d.path(), &runner);
+    assert_eq!(folder.owner_uid, runner.uid);
+    assert!(folder.runner_in_group);
+    assert!(folder.runner_can_write);
+    assert!(folder.nfs4_aces.is_none() && !folder.nfs4_inheritable);
+    let locked = d.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let can_write_anyway = fs::File::create(locked.join("x")).is_ok(); // root
+    let folder = rbx_sdk::tags::probe::probe_folder_as(&locked, &runner);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if !can_write_anyway {
+        assert!(!folder.runner_can_write);
+    }
 }

@@ -29,6 +29,10 @@ pub struct FlacFacts {
     /// The block did not parse: it ran short.
     pub parse_error: Option<String>,
     pub repeated_fields: Vec<RepeatedField>,
+    /// The file starts with an `ID3v2` tag before the `fLaC` marker (skipped).
+    pub leading_id3v2: bool,
+    /// The block is larger than the ceiling given and was not read.
+    pub too_large: bool,
 }
 
 /// The largest comment block the probe will read (a block is at most 16 MiB).
@@ -49,6 +53,8 @@ pub fn parse_comment_block(block: &[u8]) -> FlacFacts {
         trailing_bytes: 0,
         parse_error: None,
         repeated_fields: Vec::new(),
+        leading_id3v2: false,
+        too_large: false,
     };
     let short = |facts: &mut FlacFacts| {
         facts.parse_error = Some("the comment block ends before its fields do".into());
@@ -90,16 +96,35 @@ pub fn parse_comment_block(block: &[u8]) -> FlacFacts {
 }
 
 /// Reads the Vorbis comment block of a FLAC file: `Ok(None)` when the file has
-/// none (or is not FLAC).
+/// none (or is not FLAC). A leading `ID3v2` tag is skipped and noted. A block
+/// larger than `max_bytes` is not read (`too_large`).
 ///
 /// # Errors
 ///
 /// An I/O error reading the file.
 #[doc(hidden)]
-pub fn read_comment_block(file: &mut File) -> std::io::Result<Option<FlacFacts>> {
+pub fn read_comment_block(file: &mut File, max_bytes: u64) -> std::io::Result<Option<FlacFacts>> {
     file.seek(SeekFrom::Start(0))?;
     let mut magic = [0u8; 4];
-    if file.read_exact(&mut magic).is_err() || &magic != b"fLaC" {
+    let mut leading = false;
+    if file.read_exact(&mut magic).is_err() {
+        return Ok(None);
+    }
+    if &magic[..3] == b"ID3" {
+        // ID3v2 header: 3 bytes id, version(2), flags(1), syncsafe size(4).
+        let mut rest = [0u8; 6];
+        if file.read_exact(&mut rest).is_err() {
+            return Ok(None);
+        }
+        let size = super::raw::syncsafe(&rest[2..6]) as u64;
+        let footer = if rest[1] & 0x10 != 0 { 10 } else { 0 };
+        file.seek(SeekFrom::Start(10 + size + footer))?;
+        if file.read_exact(&mut magic).is_err() {
+            return Ok(None);
+        }
+        leading = true;
+    }
+    if &magic != b"fLaC" {
         return Ok(None);
     }
     loop {
@@ -111,11 +136,22 @@ pub fn read_comment_block(file: &mut File) -> std::io::Result<Option<FlacFacts>>
         let kind = header[0] & 0x7f;
         let len = u64::from(u32::from_be_bytes([0, header[1], header[2], header[3]]));
         if kind == 4 {
+            if len > max_bytes.min(MAX_BLOCK) {
+                return Ok(Some(FlacFacts {
+                    comment_block: true,
+                    fields: 0,
+                    trailing_bytes: 0,
+                    parse_error: None,
+                    repeated_fields: Vec::new(),
+                    leading_id3v2: leading,
+                    too_large: true,
+                }));
+            }
             let mut block = Vec::new();
-            file.by_ref()
-                .take(len.min(MAX_BLOCK))
-                .read_to_end(&mut block)?;
-            return Ok(Some(parse_comment_block(&block)));
+            file.by_ref().take(len).read_to_end(&mut block)?;
+            let mut facts = parse_comment_block(&block);
+            facts.leading_id3v2 = leading;
+            return Ok(Some(facts));
         }
         if last {
             return Ok(None);
