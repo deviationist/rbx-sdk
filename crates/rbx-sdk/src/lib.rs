@@ -3,24 +3,50 @@
 //!
 //! Call [`analyze_file`], [`analyze_files`] or [`analyze_samples`] with
 //! [`AnalyzeOptions`]. The JSON shape is described in `docs/json-shape.md`.
+//!
+//! With the cargo feature `rekordbox` (off by default; it builds `SQLCipher`),
+//! the `tags` module reads and writes audio-file tags and the `library`
+//! module reads a copy of a `master.db`.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
 
 mod analyze;
 mod error;
+#[cfg(any(test, feature = "rekordbox"))]
+mod fnv;
+#[cfg(feature = "rekordbox")]
+pub mod library;
 mod model;
 mod options;
+mod path_map;
 mod run;
+#[cfg(feature = "rekordbox")]
+pub mod tags;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod version;
 
 pub use analyze::{analyze_file, analyze_files, analyze_samples};
 pub use error::{AnalyzeError, ErrorInfo, ErrorKind};
+#[cfg(feature = "rekordbox")]
+pub use error::{LibraryError, TagError};
+#[cfg(feature = "rekordbox")]
+pub use library::{
+    LibraryCopy, LibraryInfo, LibraryOptions, PlaylistNode, SearchField, SortKey, TrackDetails,
+    TrackOutcome, TrackPage, TrackQuery, TrackSource, TrackSummary,
+};
 pub use model::{
     AudioInfo, BpmGrid, FileAnalysis, FileFailure, FileOutcome, GridBeat, KeyResult, Mode,
     Provenance, StepOutcome, TempoSegment, WaveformResult,
 };
 pub use options::{AnalyzeOptions, Preset, Step, StepSet};
-pub use version::{SCHEMA_VERSION, SDK_VERSION, UPSTREAM_TAG};
+pub use path_map::PathMap;
+#[cfg(feature = "rekordbox")]
+pub use tags::{
+    read_artwork, read_tags, read_tags_files, write_tags, write_tags_files, TagChanges, TagField,
+    TagsOutcome, TagsRead, WriteOptions, WriteOutcome,
+};
+pub use version::{
+    LIBRARY_SCHEMA_VERSION, SCHEMA_VERSION, SDK_VERSION, TAGS_SCHEMA_VERSION, UPSTREAM_TAG,
+};
