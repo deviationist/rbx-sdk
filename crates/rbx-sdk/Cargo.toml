@@ -1,6 +1,6 @@
 [package]
 name = "rbx-sdk"
-description = "Headless analysis (BPM and beat grid, key, waveform) on the Rekordbox library crates"
+description = "Headless analysis (BPM and beat grid, key, waveform), tag reads and writes, and read-only library queries on the Rekordbox library crates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,12 @@ license.workspace = true
 name = "rbx_sdk"
 
 [features]
-# Exposes the `testing` module (generated audio and a WAV writer).
+default = []
+# Tags and library reads. Builds SQLCipher (vendored OpenSSL) through `rbl-db`,
+# which upstream gives no feature for; the default build has none of it.
+rekordbox = ["dep:rbl-db", "dep:rbl-index", "dep:lofty", "dep:tempfile", "dep:rustix"]
+# Exposes the `testing` module (generated audio, fixtures); its tag and
+# library helpers also need `rekordbox`.
 test-support = []
 
 [dependencies]
@@ -18,11 +23,19 @@ rbl-audio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+rbl-db = { workspace = true, optional = true }
+rbl-index = { workspace = true, optional = true }
+lofty = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Turns on `testing` for the integration tests (tests/*.rs).
 rbx-sdk = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
+lofty.workspace = true
 
 [lints]
 workspace = true

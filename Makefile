@@ -1,4 +1,4 @@
-.PHONY: check test test-scripts fmt \
+.PHONY: check test test-scripts fmt tag-probe \
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
         mirror-sync canary bump
 
@@ -11,12 +11,20 @@ GOLDEN_REF = cargo run --locked -q -p rbx-golden --features reference
 # in the PR; the reviewer reruns it.
 check:
 	cargo fmt --check
-	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden --features rbx-sdk/test-support -- -D warnings
-	cargo test --locked -p rbx-sdk -p rbx-golden
+	cargo clippy --locked -p rbx-sdk --no-default-features -- -D warnings
+	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox,rbx-sdk/test-support -- -D warnings
+	scripts/check-default-tree.sh
+	cargo test --locked -p rbx-sdk --no-default-features
+	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox
 	$(MAKE) test-scripts
 
 test:
-	cargo test --locked -p rbx-sdk -p rbx-golden
+	cargo test --locked -p rbx-sdk --no-default-features
+	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox
+
+# The read-only tag probe (slice S0): make tag-probe ARGS="<folder> --out <report>"
+tag-probe:
+	cargo run --locked -q -p rbx-tagprobe -- $(ARGS)
 
 # Filled in by the upstream-tracking slice; empty until scripts/tests/run.sh exists.
 test-scripts:

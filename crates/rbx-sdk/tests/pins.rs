@@ -107,3 +107,36 @@ fn toolchain_matches_upstreams_at_the_pin() {
     let ours = std::fs::read_to_string(root.join("rust-toolchain.toml")).unwrap();
     assert_eq!(channel(&ours), channel(&theirs));
 }
+
+/// One `lofty` in the graph: ours and `rbl-db`'s unify. A candidate upstream
+/// that moves lofty (a new minor, a different feature set that splits the
+/// copy) fails here, in the canary's `cargo test`, as BROKEN: the tag writer
+/// must be re-checked against the new reader before the pin moves.
+#[test]
+fn there_is_exactly_one_lofty_in_the_graph() {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["metadata", "--offline", "--format-version", "1"])
+        .args(["--filter-platform", &host_triple()])
+        .current_dir(workspace_root())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let meta: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let versions: Vec<&str> = meta["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["name"] == "lofty")
+        .map(|p| p["version"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        versions.len(),
+        1,
+        "expected one lofty in the graph, found {versions:?}"
+    );
+}

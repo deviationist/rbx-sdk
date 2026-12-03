@@ -1,0 +1,328 @@
+{
+  "details": {
+    "album": "Album",
+    "album_artist": "Album Artist",
+    "analysis": {
+      "analyzed": true,
+      "has_analysis_file": true,
+      "locked": false
+    },
+    "artist": "Artist",
+    "bit_depth": 16,
+    "bitrate_kbps": 320,
+    "bpm": 128.0,
+    "bpm_x100": 12800,
+    "color": "Pink",
+    "comment": "A comment",
+    "composer": "Composer",
+    "cues": {
+      "active_loop": true,
+      "hot_cues": 3,
+      "hot_letters": "ABD",
+      "loops": 1,
+      "memory_cues": 1
+    },
+    "date_added": "2026-01-05",
+    "date_created": "2026-01-01",
+    "disc_number": 2,
+    "duration_sec": 360,
+    "file_name": "a.mp3",
+    "file_size": 14400000,
+    "file_type": "mp3",
+    "genre": "House",
+    "id": "10000",
+    "key": "Am",
+    "label": null,
+    "library_path": "/library-prefix/music/a.mp3",
+    "local_path": "/music/a.mp3",
+    "lyricist": "Lyricist",
+    "message": "A message",
+    "mix_name": "Extended",
+    "original_artist": "Original Artist",
+    "play_count": 7,
+    "playlists": [
+      {
+        "id": "900002",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      }
+    ],
+    "position": 1,
+    "rating": 4,
+    "release_date": "1999-05-04",
+    "remixer": "Remixer",
+    "sample_rate": 44100,
+    "schema_version": 1,
+    "title": "Full",
+    "track_number": 3,
+    "year": 1999
+  },
+  "info": {
+    "folders": 2,
+    "histories": 2,
+    "playlists": 4,
+    "provenance": {
+      "sdk_version": "0.2.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "schema_version": 1,
+    "smart_playlists": 1,
+    "source": "master-copy.db",
+    "tracks": 12
+  },
+  "node_folder": {
+    "id": "900001",
+    "kind": "folder",
+    "name": "Sets",
+    "parent_id": null,
+    "path": [
+      "Sets"
+    ],
+    "position": 1,
+    "schema_version": 1,
+    "track_count": 3
+  },
+  "node_playlist_with_tracks": {
+    "id": "900002",
+    "kind": "playlist",
+    "name": "Warm-up",
+    "parent_id": "900001",
+    "path": [
+      "Sets",
+      "Warm-up"
+    ],
+    "position": 1,
+    "schema_version": 1,
+    "track_count": 3,
+    "track_ids": [
+      "10000",
+      "10001",
+      "10000"
+    ]
+  },
+  "node_smart": {
+    "id": "900006",
+    "kind": "smart",
+    "name": "Fast",
+    "parent_id": null,
+    "path": [
+      "Fast"
+    ],
+    "position": 1,
+    "schema_version": 1,
+    "track_count": 3
+  },
+  "page": {
+    "total": 12,
+    "tracks": [
+      {
+        "album": "Album",
+        "analysis": {
+          "analyzed": true,
+          "has_analysis_file": true,
+          "locked": false
+        },
+        "artist": "Artist",
+        "bpm": 128.0,
+        "bpm_x100": 12800,
+        "color": "Pink",
+        "date_added": "2026-01-05",
+        "duration_sec": 360,
+        "file_name": "a.mp3",
+        "file_size": 14400000,
+        "file_type": "mp3",
+        "genre": "House",
+        "id": "10000",
+        "key": "Am",
+        "label": null,
+        "library_path": "/library-prefix/music/a.mp3",
+        "local_path": "/music/a.mp3",
+        "position": 1,
+        "rating": 4,
+        "schema_version": 1,
+        "title": "One"
+      },
+      {
+        "album": null,
+        "analysis": {
+          "analyzed": false,
+          "has_analysis_file": false,
+          "locked": true
+        },
+        "artist": null,
+        "bpm": null,
+        "bpm_x100": null,
+        "color": null,
+        "date_added": null,
+        "duration_sec": 0,
+        "file_name": "",
+        "file_size": 0,
+        "file_type": null,
+        "genre": null,
+        "id": "10001",
+        "key": null,
+        "label": null,
+        "library_path": "",
+        "local_path": "",
+        "position": 2,
+        "rating": 0,
+        "schema_version": 1,
+        "title": "Bare"
+      }
+    ]
+  },
+  "summary": {
+    "album": "Album",
+    "analysis": {
+      "analyzed": true,
+      "has_analysis_file": true,
+      "locked": false
+    },
+    "artist": "Artist",
+    "bpm": 128.0,
+    "bpm_x100": 12800,
+    "color": "Pink",
+    "date_added": "2026-01-05",
+    "duration_sec": 360,
+    "file_name": "a.mp3",
+    "file_size": 14400000,
+    "file_type": "mp3",
+    "genre": "House",
+    "id": "10000",
+    "key": "Am",
+    "label": null,
+    "library_path": "/library-prefix/music/a.mp3",
+    "local_path": "/music/a.mp3",
+    "position": 1,
+    "rating": 4,
+    "schema_version": 1,
+    "title": "One"
+  },
+  "track_failed": {
+    "error": {
+      "kind": "not_found",
+      "message": "no track with id `999`"
+    },
+    "id": "999",
+    "schema_version": 1,
+    "status": "failed"
+  },
+  "track_found": {
+    "album": "Album",
+    "album_artist": "Album Artist",
+    "analysis": {
+      "analyzed": true,
+      "has_analysis_file": true,
+      "locked": false
+    },
+    "artist": "Artist",
+    "bit_depth": 16,
+    "bitrate_kbps": 320,
+    "bpm": 128.0,
+    "bpm_x100": 12800,
+    "color": "Pink",
+    "comment": "A comment",
+    "composer": "Composer",
+    "cues": {
+      "active_loop": true,
+      "hot_cues": 3,
+      "hot_letters": "ABD",
+      "loops": 1,
+      "memory_cues": 1
+    },
+    "date_added": "2026-01-05",
+    "date_created": "2026-01-01",
+    "disc_number": 2,
+    "duration_sec": 360,
+    "file_name": "a.mp3",
+    "file_size": 14400000,
+    "file_type": "mp3",
+    "genre": "House",
+    "id": "10000",
+    "key": "Am",
+    "label": null,
+    "library_path": "/library-prefix/music/a.mp3",
+    "local_path": "/music/a.mp3",
+    "lyricist": "Lyricist",
+    "message": "A message",
+    "mix_name": "Extended",
+    "original_artist": "Original Artist",
+    "play_count": 7,
+    "playlists": [
+      {
+        "id": "900002",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      }
+    ],
+    "position": 1,
+    "rating": 4,
+    "release_date": "1999-05-04",
+    "remixer": "Remixer",
+    "sample_rate": 44100,
+    "schema_version": 1,
+    "status": "found",
+    "title": "Full",
+    "track_number": 3,
+    "year": 1999
+  },
+  "track_found_bare": {
+    "album": null,
+    "album_artist": null,
+    "analysis": {
+      "analyzed": false,
+      "has_analysis_file": false,
+      "locked": true
+    },
+    "artist": null,
+    "bit_depth": 0,
+    "bitrate_kbps": 0,
+    "bpm": null,
+    "bpm_x100": null,
+    "color": null,
+    "comment": null,
+    "composer": null,
+    "cues": {
+      "active_loop": false,
+      "hot_cues": 0,
+      "hot_letters": "",
+      "loops": 0,
+      "memory_cues": 0
+    },
+    "date_added": null,
+    "date_created": null,
+    "disc_number": null,
+    "duration_sec": 0,
+    "file_name": "",
+    "file_size": 0,
+    "file_type": null,
+    "genre": null,
+    "id": "10001",
+    "key": null,
+    "label": null,
+    "library_path": "",
+    "local_path": "",
+    "lyricist": null,
+    "message": null,
+    "mix_name": null,
+    "original_artist": null,
+    "play_count": 0,
+    "playlists": [],
+    "position": 2,
+    "rating": 0,
+    "release_date": null,
+    "remixer": null,
+    "sample_rate": 0,
+    "schema_version": 1,
+    "status": "found",
+    "title": "Bare",
+    "track_number": null,
+    "year": null
+  }
+}

@@ -1,11 +1,19 @@
-# JSON shape, schema v1
+# JSON shape
 
-What `rbx-sdk` returns, as serde types and as JSON. The Rust types live in
-`crates/rbx-sdk/src/model.rs`; `crates/rbx-sdk/tests/fixtures/schema-v1.json`
-locks the shape.
+What `rbx-sdk` returns, as serde types and as JSON. There are three surfaces,
+each with its own schema version and its own fixture:
+
+| Surface | Version constant | Types | Fixture |
+|---|---|---|---|
+| Analysis (below) | `SCHEMA_VERSION` (1) | `src/model.rs` | `tests/fixtures/schema-v1.json` |
+| Tags (feature `rekordbox`) | `TAGS_SCHEMA_VERSION` (1) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v1.json` |
+| Library (feature `rekordbox`) | `LIBRARY_SCHEMA_VERSION` (1) | `src/library/model.rs` | `tests/fixtures/schema-library-v1.json` |
 
 Field names are `snake_case`. No upstream type appears in the shape. Times are
-milliseconds. A key written `a | b` means one of the two.
+milliseconds (analysis) or whole seconds (`duration_sec`, tags and library). A
+key written `a | b` means one of the two.
+
+The analysis surface comes first; *Tags* and *Library* follow *Versioning rule*.
 
 ## File outcome
 
@@ -126,7 +134,108 @@ There is no confidence value: upstream has none.
 
 ## Versioning rule
 
-Adding an optional field or a new step key is additive and keeps
-`schema_version`. Renaming, removing or retyping a field, or changing a unit,
-bumps it. Consumers ignore unknown fields. The fixture test fails on any
-change, so every shape change is a deliberate fixture edit in the same PR.
+Each surface has its own version constant and its own fixture, and a breaking
+change bumps only that surface's. Adding an optional field, a new step key or
+a new variant of a `#[non_exhaustive]` enum is additive and keeps the
+version. Renaming, removing or retyping a field, or changing a unit, bumps it.
+Consumers ignore unknown fields and tolerate an unknown `kind` or `reason`.
+The fixture tests fail on any change, so every shape change is a deliberate
+fixture edit in the same PR, and each fixture test asserts that every
+`schema_version` in its fixture equals its surface's constant.
+
+`error.kind` gained `refused` with the tag and library surfaces (an additive
+value, so the analysis version stays 1).
+
+## Tags
+
+Feature `rekordbox`. `schema_version` is `TAGS_SCHEMA_VERSION`. The rules
+behind the fields (where each is read, what a write does) are in `tags.md`.
+
+### Read outcome
+
+One per file; `status` is `read` or `failed` (`failed` is the same
+`schema_version`, `path`, `error` object as for analysis).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `path` | string | as given, lossy UTF-8 |
+| `format` | string | `mp3` `aac` `m4a` `flac` `wav` `aiff` `ogg` `opus`, by content where lofty can tell |
+| `audio` | object | `duration_sec`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `file_size`, `rekordbox_file_type` (integer or `null`: 1 mp3, 4 m4a (aac), 6 alac, 5 flac, 11 wav, 12 aiff) |
+| `fields` | object | below; every key always present, `null` when nothing is there |
+| `artwork` | object or `null` | `{ mime, bytes, fnv1a64 }`: the picture's type, size and a 16-digit FNV-1a 64 fingerprint (change detection only, not security) |
+| `writable` | object | `{ "status": "yes", "tag": "id3v2.3" \| "id3v2.4" \| "vorbis" }` or `{ "status": "no", "reason": <refusal reason> }`: what `write_precheck` says for this user, here. It depends on who runs and where, so it is never part of a golden baseline |
+| `provenance` | object | `sdk_version`, `upstream_tag` |
+
+`fields`: `title` (never empty: upstream falls back to the file name),
+`artist`, `album`, `album_artist`, `original_artist`, `composer`, `remixer`,
+`lyricist`, `subtitle`, `isrc`, `genre`, `label`, `comment` (strings),
+`year`, `track_number`, `disc_number` (integers), `release_date`
+(`YYYY-MM-DD`), `bpm` (number) and `bpm_x100` (integer), `key` (as written in
+the tag: `Am`, `8A`). An empty string and a zero are `null`.
+
+```json
+{ "status": "read", "schema_version": 1, "path": "a.mp3", "format": "mp3",
+  "audio": { "duration_sec": 61, "bitrate_kbps": 320, "sample_rate": 44100,
+             "bit_depth": 16, "file_size": 2457600, "rekordbox_file_type": 1 },
+  "fields": { "title": "Title", "artist": "Artist", "year": 1999, "bpm": 127.5,
+              "bpm_x100": 12750, "key": "8A", "album": null },
+  "artwork": { "mime": "image/png", "bytes": 67, "fnv1a64": "0123456789abcdef" },
+  "writable": { "status": "yes", "tag": "id3v2.4" },
+  "provenance": { "sdk_version": "0.2.0-alpha.1", "upstream_tag": "v1.11.0" } }
+```
+
+(The example shows a few of the `fields` keys; a real one has all of them.)
+
+### Write outcome
+
+`status`: `written`, `unchanged`, `dry_run`, `refused`, `failed`.
+
+| `status` | Fields |
+|---|---|
+| `written`, `unchanged`, `dry_run` | `schema_version`, `path`, `format`, `tag` (`id3v2.3` \| `id3v2.4` \| `vorbis`), `changes`, `tag_grew`, `read_back` (the `fields` object upstream's reader gives for the new file; for the candidate in a dry run), `provenance` |
+| `refused` | `schema_version`, `path`, `reason`, `message`, `planned` (the `changes` that were planned, empty when refused before planning) |
+| `failed` | `schema_version`, `path`, `error` |
+
+`changes` is empty for `unchanged`; each entry is `{ field, native, before,
+after }` (`native` is the frame or comment: `TIT2`, `COMM`, `TXXX:RELEASEDATE`,
+`TITLE`; `before` and `after` are strings or `null`). `tag_grew` means the new
+tag did not fit the old one's space and the audio moved.
+
+`reason` is one of `unsupported_format`, `read_only`, `unreadable_tag`,
+`repeated_frame`, `hard_links`, `foreign_owner`, `extended_attributes`,
+`expect_mismatch`, `changed_during_write`, `verify_failed`, `shadowed`. The set
+may grow (the Rust enum is `#[non_exhaustive]`).
+
+## Library
+
+Feature `rekordbox`. `schema_version` is `LIBRARY_SCHEMA_VERSION`. The rules
+(copy, queries, path map) are in `library.md`.
+
+| Type | Fields |
+|---|---|
+| library info | `schema_version`, `source` (the path given), `tracks`, `playlists`, `folders`, `smart_playlists`, `histories`, `provenance` |
+| track page | `total` (before offset and limit), `tracks` (track summaries) |
+| track summary | `schema_version`, `id`, `position` (the list's `#` column), `title`, `artist`, `album`, `genre`, `label`, `key`, `bpm`, `bpm_x100`, `duration_sec`, `rating`, `color` (name), `date_added`, `file_type` (a tag `format`), `file_size`, `file_name` (as stored), `library_path` (as the library resolves it on this machine), `local_path` (`library_path` through the path map), `analysis` |
+| `analysis` | `analyzed`, `locked`, `has_analysis_file` (booleans) |
+| track details | every summary field, flattened in, then `album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`, `mix_name`, `comment`, `message`, `year`, `release_date`, `track_number`, `disc_number`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `play_count`, `date_created`, `cues`, `playlists` |
+| `cues` | `hot_cues`, `hot_letters` (`ABD`), `memory_cues`, `loops`, `active_loop` |
+| playlist reference | `id`, `name`, `path` (names from the root) |
+| playlist node | `schema_version`, `id`, `parent_id` (`null` at the root), `name`, `kind` (`folder` \| `playlist` \| `smart`), `path` (names from the root, this one last), `position` (among its siblings), `track_count` (a folder: descendants, once each; a smart playlist: what its rule admits now), `track_ids` (**absent** unless asked for; in list order) |
+| track outcome | `status` `found` (the track details) or `failed` (`schema_version`, `id`, `error`) |
+
+Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
+absent, except `track_ids`. Smart-playlist members depend on today's date.
+
+```json
+{ "status": "found", "schema_version": 1, "id": "10000", "position": 1,
+  "title": "Sunrise Groove", "artist": "Alpha", "key": "Am", "bpm": 128.0,
+  "bpm_x100": 12800, "file_type": "mp3",
+  "library_path": "/library-prefix/music/a.mp3", "local_path": "/music/a.mp3",
+  "analysis": { "analyzed": true, "locked": false, "has_analysis_file": true },
+  "cues": { "hot_cues": 3, "hot_letters": "ABD", "memory_cues": 1, "loops": 1,
+            "active_loop": true },
+  "playlists": [{ "id": "900002", "name": "Warm-up", "path": ["Sets", "Warm-up"] }] }
+```
+
+(Abridged: a real outcome carries every field in the table.)

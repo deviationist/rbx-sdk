@@ -140,7 +140,7 @@ the graph.
 | `rbl-db`, `rbl-index` | sdk, optional | tag reading, library open, index; same mirror and tag as phase 1 (the pin is still written once, in `[workspace.dependencies]`) |
 | `lofty` `0.22`, `default-features = false` | sdk, optional; rbx-tagprobe; also a dev-dependency | ID3v2 frames, strict parsing, `dump_to`, `ItemKey::map_key`, `WriteOptions::use_id3v23`. Same version and features as `rbl-db`'s, so one copy (`lofty 0.22.4` in the lock) |
 | `tempfile` `3` | sdk, optional | private temp folders (mode 0700) for library copies and dry runs |
-| `rustix` `1`, features `fs`, `process` | sdk, optional (unix only) | `listxattr` (xattr rule, probe), `getuid`/`getgroups` (owner rule, probe), `access` (precheck) without `unsafe` (the workspace denies it); `rustix 1.1.6` is already in the lock through `tempfile` |
+| `rustix` `1`, features `fs`, `process` | sdk, optional (unix only) | `listxattr` (xattr rule, probe), `getuid`/`getegid`/`getgroups` (owner rule, probe), `access` (precheck) without `unsafe` (the workspace denies it); `rustix 1.1.6` is already in the lock through `tempfile` |
 
 Features in `crates/rbx-sdk/Cargo.toml`:
 
@@ -379,7 +379,7 @@ pub fn write_tags(path: &Path, changes: &TagChanges, options: &WriteOptions) -> 
 pub fn write_tags_files<'a>(paths: &'a [PathBuf], changes: &'a TagChanges, options: &'a WriteOptions)
     -> impl Iterator<Item = WriteOutcome> + 'a;
 // tags/probe/mod.rs (S0), #[doc(hidden)]: a diagnostic, outside the schema promise
-pub struct Runner { pub uid: u32, pub groups: Vec<u32> }   // Runner::current() via rustix
+pub struct Runner { pub uid: u32, pub groups: Vec<u32> }   // Runner::current() via rustix (uid, supplementary groups and the effective gid)
 pub fn probe_file(path: &Path, runner: &Runner) -> ProbeFile;
 pub fn probe_folder(path: &Path) -> ProbeFolder;
 ```
@@ -803,6 +803,11 @@ Branch `feat/phase-2-tags-library-library`. Agent: `builder`.
 Owns: `crates/rbx-sdk/src/library/{copy,open,tracks,playlists,details}.rs`,
 `crates/rbx-sdk/tests/{library,library_installed}.rs`, `docs/library.md`.
 
+S3 reads `tools/rbx-golden/src/reference.rs` and ports the temp-copy and
+refuse-installed code and its tests into `library/open.rs` and
+`tests/library.rs`; it never edits `reference.rs`. S4 deletes the golden copy
+and the golden `PathMap`.
+
 Delivers:
 - `open.rs`: the copy, moved from the golden `reference` command and kept
   equivalent: a `tempfile` folder (0700); `master.db` and any `-wal`, `-shm`,
@@ -879,6 +884,9 @@ Proof: `make check`.
 Branch `feat/phase-2-tags-library-golden`. Agent: `builder`.
 
 Owns: `tools/rbx-golden/**`, `docs/golden.md`.
+
+S3 ports the temp-copy and refuse-installed code out of `reference.rs` and
+never edits it; S4 deletes the golden copy and the golden `PathMap`.
 
 Depends on: S3 for its integration tests (merges after it). Can be built in
 parallel against the stubs.
