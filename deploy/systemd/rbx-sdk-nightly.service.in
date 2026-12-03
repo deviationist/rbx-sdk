@@ -14,3 +14,8 @@ ExecStart=@CHECKOUT@/scripts/canary.sh
 # 10 = a candidate CHANGED the results: a finding, not a unit failure.
 SuccessExitStatus=10
 Nice=10
+# A hung fetch or build must not block the next night forever.
+TimeoutStartSec=6h
+# Never wait for a prompt: fail instead.
+Environment=GIT_TERMINAL_PROMPT=0
+Environment="GIT_SSH_COMMAND=ssh -o BatchMode=yes"

@@ -8,7 +8,16 @@ set -euo pipefail
 
 acquire_lock
 UP=$(upstream_dir)
-[ -d "$UP" ] || git init -q --bare "$UP"
+
+# Any sync failure: log, mail, exit 30 (like the moved-tag anomaly).
+sync_fail() {
+  log "sync failed: $*"
+  printf 'The mirror sync failed and pushed nothing more.\n\n%s\n' "$*" |
+    notify "rbx-sdk: mirror sync failed" || true
+  exit 30
+}
+
+[ -d "$UP" ] || git init -q --bare "$UP" || sync_fail "cannot create $UP"
 
 # "<name> <object>" per tag of <url>, peeled lines dropped.
 ls_tags() {
@@ -17,8 +26,8 @@ ls_tags() {
 }
 ls_head() { git ls-remote --heads "$1" "refs/heads/$2" | awk '{print $1}'; }
 
-up_tags=$(ls_tags "$RBX_UPSTREAM_URL")
-mirror_tags=$(ls_tags "$RBX_MIRROR_URL")
+up_tags=$(ls_tags "$RBX_UPSTREAM_URL") || sync_fail "cannot list upstream tags"
+mirror_tags=$(ls_tags "$RBX_MIRROR_URL") || sync_fail "cannot list mirror tags"
 
 # 1. Anomalies: an upstream tag that differs from our cache or from the mirror.
 problems=""
@@ -36,21 +45,24 @@ done <<<"$up_tags"
 if [ -n "$problems" ]; then
   log "sync stopped: $problems"
   printf 'The mirror sync stopped. Upstream promises immutable tags, so this is an anomaly.\nThe mirror keeps its tag; nothing was pushed.\n\n%s\nCheck upstream before doing anything else.\n' "$problems" |
-    notify "rbx-sdk: mirror sync stopped, tag moved or differs"
+    notify "rbx-sdk: mirror sync stopped, tag moved or differs" || true
   exit 30
 fi
 
 # 2. Fetch (tags are never forced).
-[ -n "$(ls_head "$RBX_UPSTREAM_URL" main)" ] || die 30 "upstream has no main branch"
-git -C "$UP" fetch -q --no-tags "$RBX_UPSTREAM_URL" '+refs/heads/main:refs/heads/main'
+main_obj=$(ls_head "$RBX_UPSTREAM_URL" main) || sync_fail "cannot list upstream branches"
+[ -n "$main_obj" ] || sync_fail "upstream has no main branch"
+dev_obj=$(ls_head "$RBX_UPSTREAM_URL" dev) || sync_fail "cannot list upstream branches"
+fetch() { git -C "$UP" fetch -q --no-tags "$RBX_UPSTREAM_URL" "$1" || sync_fail "fetch of $1 failed"; }
+fetch '+refs/heads/main:refs/heads/main'
 have_dev=0
-if [ -n "$(ls_head "$RBX_UPSTREAM_URL" dev)" ]; then
-  git -C "$UP" fetch -q --no-tags "$RBX_UPSTREAM_URL" '+refs/heads/dev:refs/heads/dev'
+if [ -n "$dev_obj" ]; then
+  fetch '+refs/heads/dev:refs/heads/dev'
   have_dev=1
 else
   log "upstream has no dev branch"
 fi
-git -C "$UP" fetch -q --no-tags "$RBX_UPSTREAM_URL" 'refs/tags/*:refs/tags/*'
+fetch 'refs/tags/*:refs/tags/*'
 
 # 3. Push exactly main, dev and the tags the mirror lacks.
 refspecs=('+refs/heads/main:refs/heads/main')
@@ -63,5 +75,5 @@ while read -r name _; do
     new=$((new + 1))
   fi
 done <<<"$up_tags"
-git -C "$UP" push -q "$RBX_MIRROR_URL" "${refspecs[@]}"
+git -C "$UP" push -q --atomic "$RBX_MIRROR_URL" "${refspecs[@]}" || sync_fail "push to the mirror failed"
 log "mirror in sync (new tags pushed: $new)"

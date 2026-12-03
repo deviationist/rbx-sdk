@@ -28,9 +28,12 @@ UP=$(upstream_dir)
 CANARY_STATE=$RBX_STATE_DIR/canary
 CANARY_CACHE=$RBX_CACHE_DIR/canary
 mkdir -p "$CANARY_STATE" "$CANARY_CACHE" "$RBX_CACHE_DIR/tmp"
+# Sweep temp trees a killed run (SIGKILL, power loss) left behind.
+find "$RBX_CACHE_DIR/tmp" -maxdepth 1 -name 'canary.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
 WORK=$(mktemp -d "$RBX_CACHE_DIR/tmp/canary.XXXXXX")
 mkdir -p "$WORK/res"
 
+# shellcheck disable=SC2329  # called through the EXIT trap
 cleanup() {
   rm -rf "$WORK"
   # Keep the newest RBX_CANARY_KEEP_TARGETS target dirs (one per toolchain).
@@ -81,10 +84,12 @@ descends() { git -C "$UP" merge-base --is-ancestor "$PIN_COMMIT" "$1"; }
 if [ -n "$ONLY" ]; then
   git -C "$UP" rev-parse -q --verify "$ONLY^{commit}" >/dev/null ||
     die 30 "--only: $ONLY is not in the upstream clone"
+  [ "$(git -C "$UP" rev-parse "$ONLY^{commit}")" != "$PIN_COMMIT" ] ||
+    die 30 "--only: $ONLY is the pin itself; nothing to compare"
   add_cand "$ONLY" "$ONLY" 0
 else
   tags=$(git -C "$UP" for-each-ref --format='%(refname:strip=2)' refs/tags |
-    grep -E '^(v|triode-v)' | sort -V || true)
+    grep -E '^(triode-)?v[0-9]' | sort -V || true)
   adv_tags=()
   while read -r t; do
     [ -n "$t" ] || continue
@@ -135,7 +140,11 @@ run_in_tree() {
 }
 
 ensure_toolchain() { # <channel> <logfile>
-  if rustup toolchain list 2>/dev/null | grep -q "^$1"; then return 0; fi
+  # Exact name: "<channel>" or "<channel>-<host triple>", never a longer name.
+  if rustup toolchain list 2>/dev/null |
+    awk -v c="$1" '{ n = $1 } n == c || index(n, c "-") == 1 { f = 1 } END { exit !f }'; then
+    return 0
+  fi
   log "installing toolchain $1"
   rustup toolchain install "$1" --profile minimal >>"$2" 2>&1
 }
@@ -205,11 +214,27 @@ eval_candidate() {
   fi
   chan=$(channel_of "$tree")
   if ! ensure_toolchain "$chan" "$LOGF"; then
+    # Infrastructure (network, disk): not the candidate's fault, retry next run.
+    V=CONFIG
     CAUSE="toolchain $chan could not be installed"
     return 0
   fi
-  if ! run_in_tree "$tree" "$chan" "$LOGF" cargo update -p rbl-analysis; then
-    CAUSE="dependency resolution failed"
+  local tries
+  for tries in 1 2; do
+    : >"$WORK/update.log"
+    if run_in_tree "$tree" "$chan" "$WORK/update.log" cargo update -p rbl-analysis; then
+      tries=ok
+      break
+    fi
+  done
+  cat "$WORK/update.log" >>"$LOGF"
+  if [ "$tries" != ok ]; then
+    if grep -qiE 'failed to fetch|could not resolve host|unable to access|connection (refused|timed out|reset)|ssh:|network' "$WORK/update.log"; then
+      V=CONFIG
+      CAUSE="network error while resolving dependencies"
+    else
+      CAUSE="dependency resolution failed"
+    fi
     return 0
   fi
   if ! run_in_tree "$tree" "$chan" "$LOGF" cargo test --locked -p rbx-sdk; then
@@ -261,6 +286,7 @@ eval_candidate() {
 
 # ---- run -----------------------------------------------------------------
 
+PENDING=()
 REPORT_LINES=()
 MAIL_LINES=()
 worst_rank=0 # 0 CLEAN 1 CHANGED 2 BROKEN
@@ -281,7 +307,11 @@ for i in "${!CAND_REF[@]}"; do
     ensure_control
     log "testing $ref (${commit:0:12})"
     eval_candidate "$commit" "$ref"
-    case $V in CLEAN | CHANGED | BROKEN) cache_put "$key" "$V" "$CAUSE" "$ref" ;; esac
+    case $V in
+      CLEAN) cache_put "$key" "$V" "$CAUSE" "$ref" ;;
+      # Cached only once the mail went out, so a lost mail is retried.
+      CHANGED | BROKEN) PENDING+=("$key"$'\t'"$V"$'\t'"$CAUSE"$'\t'"$ref") ;;
+    esac
   fi
   tag_adv=""
   [ "$adv" -eq 0 ] || tag_adv=" (advisory)"
@@ -313,6 +343,7 @@ report=$CANARY_STATE/report-$(date -u +%Y%m%dT%H%M%SZ).txt
 } >"$report"
 cp "$report" "$CANARY_STATE/latest.txt"
 
+mail_failed=0
 if [ "${#MAIL_LINES[@]}" -gt 0 ]; then
   {
     echo "New canary verdicts against pin $PIN_VAL:"
@@ -322,8 +353,13 @@ if [ "${#MAIL_LINES[@]}" -gt 0 ]; then
     echo "Full report: $report"
     echo
     cat "$WORK/mailtail.txt"
-  } | notify "rbx-sdk canary: new CHANGED or BROKEN verdict"
+  } | notify "rbx-sdk canary: new CHANGED or BROKEN verdict" || mail_failed=1
 fi
+if [ "$mail_failed" -eq 1 ]; then
+  log "mail failed: verdicts not cached, they will be retried"
+  exit 30
+fi
+for entry in ${PENDING[@]+"${PENDING[@]}"}; do printf '%s\n' "$entry" >>"$VERDICTS"; done
 
 if [ "$cfg_fail" -eq 1 ]; then exit 30; fi
 case $worst_rank in

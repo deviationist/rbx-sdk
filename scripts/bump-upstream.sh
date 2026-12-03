@@ -3,7 +3,8 @@
 #   bump-upstream.sh <tag> [--accept-changes]
 # Exit: 0 done (committed on chore/upstream-<tag>, never pushed), 10 golden
 # results CHANGED (branch left for inspection; --accept-changes writes new
-# baselines), 30 configuration, 2 usage.
+# baselines), 30 configuration or failure, 2 usage. On any failure the branch
+# is deleted and the original branch is checked out again.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
@@ -15,7 +16,10 @@ for a in "$@"; do
   case $a in
     --accept-changes) ACCEPT=1 ;;
     -*) die 2 "usage: bump-upstream.sh <tag> [--accept-changes]" ;;
-    *) [ -z "$TAG" ] || die 2 "one tag only"; TAG=$a ;;
+    *)
+      [ -z "$TAG" ] || die 2 "one tag only"
+      TAG=$a
+      ;;
   esac
 done
 [ -n "$TAG" ] || die 2 "usage: bump-upstream.sh <tag> [--accept-changes]"
@@ -35,12 +39,36 @@ mirror_obj=$(obj "$RBX_MIRROR_URL")
 
 read -r _ OLD_PIN < <(pin_of "$RBX_ROOT")
 BRANCH=chore/upstream-$TAG
-git rev-parse -q --verify "refs/heads/$BRANCH" >/dev/null && die 30 "branch $BRANCH already exists"
-git checkout -q -b "$BRANCH"
+if git rev-parse -q --verify "refs/heads/$BRANCH" >/dev/null; then
+  die 30 "branch $BRANCH already exists"
+fi
+ORIG=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
 
+# Undo on any failure: back to the original branch, new branch deleted.
+KEEP=0
+DONE=0
+# shellcheck disable=SC2329  # called through the EXIT trap
+undo() {
+  local rc=$?
+  trap - EXIT
+  if [ "$DONE" -eq 1 ] || [ "$KEEP" -eq 1 ]; then exit "$rc"; fi
+  log "failed (exit $rc): returning to $ORIG and deleting $BRANCH"
+  git reset -q --hard || true
+  git checkout -q "$ORIG" || log "could not check out $ORIG; recover with: git checkout $ORIG && git branch -D $BRANCH"
+  git branch -q -D "$BRANCH" || true
+  exit "$rc"
+}
+trap undo EXIT
+trap 'exit 143' TERM INT HUP
+
+git checkout -q -b "$BRANCH"
 pin_rewrite "$RBX_ROOT" "$UP" tag "$TAG" || die 30 "pin rewrite failed"
 cargo update -p rbl-analysis
-make check
+# make check must not inherit this script's RBX_* state (the lock marker would
+# break the script tests).
+unset_args=()
+for v in $(compgen -v RBX_); do unset_args+=(-u "$v"); done
+env "${unset_args[@]}" make check
 cargo build --locked -p rbx-golden --features reference
 
 golden() { cargo run --locked -q -p rbx-golden -- "$@"; }
@@ -58,16 +86,16 @@ else
   log "no corpus in $RBX_GOLDEN_DIR: golden compare skipped"
 fi
 
-if [ "$changed" -eq 1 ]; then
-  if [ "$ACCEPT" -eq 0 ]; then
-    log "results CHANGED against $OLD_PIN; branch $BRANCH left uncommitted for inspection (rerun with --accept-changes to take them)"
-    exit 10
-  fi
-  golden baseline --force
-elif [ -f "$RBX_GOLDEN_DIR/corpus.json" ]; then
+if [ "$changed" -eq 1 ] && [ "$ACCEPT" -eq 0 ]; then
+  KEEP=1
+  log "results CHANGED against $OLD_PIN; branch $BRANCH left uncommitted for inspection (rerun with --accept-changes to take them; to give up: git reset --hard && git checkout $ORIG && git branch -D $BRANCH)"
+  exit 10
+fi
+if [ -f "$RBX_GOLDEN_DIR/corpus.json" ]; then
   golden baseline --force
 fi
 
 git add Cargo.toml Cargo.lock rust-toolchain.toml crates/rbx-sdk/src/version.rs
 git commit -q -m "chore(deps): bump upstream to $TAG"
+DONE=1
 log "committed on $BRANCH; not pushed"

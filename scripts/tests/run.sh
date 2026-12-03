@@ -4,6 +4,10 @@
 # reach GitHub, the real mirror or a real mailbox.
 set -uo pipefail
 
+# Nothing from the caller's RBX_* environment may leak in (a bump runs
+# `make check` from inside a locked script, so RBX_LOCK_HELD can be set).
+for v in $(compgen -v RBX_); do unset "$v"; done
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$(cd "$HERE/.." && pwd)"
 TMP_BASE="${TMPDIR:-/tmp}"
@@ -103,7 +107,11 @@ rc_for() { # <name> <key>
   if [ -f "$ctl/$1.$2" ]; then cat "$ctl/$1.$2"; elif [ -f "$ctl/$1" ]; then cat "$ctl/$1"; else echo 0; fi
 }
 case $1 in
-  update) exit "$(rc_for update "$ident")" ;;
+  update)
+    rc=$(rc_for update "$ident")
+    [ "$rc" -ne 0 ] && [ -f "$ctl/update_msg" ] && cat "$ctl/update_msg" >&2
+    exit "$rc"
+    ;;
   test)
     [ -f "$ctl/test_sleep" ] && sleep "$(cat "$ctl/test_sleep")"
     exit "$(rc_for test "$ident")"
@@ -140,10 +148,11 @@ if [ "$1 $2" = "toolchain list" ]; then cat "$ctl/toolchains"; fi
 if [ "$1 $2" = "toolchain install" ]; then echo "$3-x86_64-unknown-linux-gnu" >>"$ctl/toolchains"; fi
 exit 0
 EOF
-  cat >"$T/bin/make" <<'EOF'
+  # Unquoted: bakes in the ctl dir, because bump runs make without RBX_* variables.
+  cat >"$T/bin/make" <<EOF
 #!/usr/bin/env bash
-echo "make $*" >>"$RBX_STUB_CTL/calls.log"
-if [ -f "$RBX_STUB_CTL/make_rc" ]; then exit "$(cat "$RBX_STUB_CTL/make_rc")"; fi
+echo "make \$* lockheld=\${RBX_LOCK_HELD:-unset}" >>"$T/ctl/calls.log"
+if [ -f "$T/ctl/make_rc" ]; then exit "\$(cat "$T/ctl/make_rc")"; fi
 exit 0
 EOF
   cat >"$T/bin/sendmail" <<'EOF'
@@ -152,6 +161,8 @@ d=$RBX_STUB_CTL/mail
 n=$(find "$d" -name 'mail-*.txt' | wc -l)
 echo "$*" >"$d/args-$n"
 cat >"$d/mail-$n.txt"
+[ -f "$RBX_STUB_CTL/sendmail_rc" ] && exit "$(cat "$RBX_STUB_CTL/sendmail_rc")"
+exit 0
 EOF
   chmod +x "$T/bin/"*
 }
@@ -257,8 +268,18 @@ case_pin_rewrite() {
     eq "$(cat "$T/tree/rust-toolchain.toml")" "$(git -C "$up" show "$val:rust-toolchain.toml")" "toolchain file from upstream ($kind)"
     has "$(cat "$T/tree/Cargo.toml")" "serde = " "other lines untouched"
   done
-  out=$(envrun bash -c ". '$T/sdk/scripts/lib/common.sh'; pin_rewrite '$T/tree' '$T/cache/upstream.git' tag v0.0.0-nope" 2>&1)
-  if [ "$?" -ne 0 ]; then pass; else fail "pin_rewrite must fail for a ref upstream lacks"; fi
+  before=$(cat "$T/tree/Cargo.toml" "$T/tree/rust-toolchain.toml" "$T/tree/crates/rbx-sdk/src/version.rs")
+  if envrun bash -c ". '$T/sdk/scripts/lib/common.sh'; pin_rewrite '$T/tree' '$T/cache/upstream.git' tag v0.0.0-nope" >/dev/null 2>&1; then
+    fail "pin_rewrite must fail for a ref upstream lacks"
+  else pass; fi
+  eq "$(cat "$T/tree/Cargo.toml" "$T/tree/rust-toolchain.toml" "$T/tree/crates/rbx-sdk/src/version.rs")" "$before" "a failed pin_rewrite changes nothing"
+  # a manifest without a matching line fails before anything is written
+  sed -i 's/^serde.*//; s/^rbl-.*//' "$T/tree/Cargo.toml"
+  before=$(cat "$T/tree/rust-toolchain.toml" "$T/tree/crates/rbx-sdk/src/version.rs")
+  if envrun bash -c ". '$T/sdk/scripts/lib/common.sh'; pin_rewrite '$T/tree' '$T/cache/upstream.git' tag v1.12.0" >/dev/null 2>&1; then
+    fail "pin_rewrite must fail without rbl-* lines"
+  else pass; fi
+  eq "$(cat "$T/tree/rust-toolchain.toml" "$T/tree/crates/rbx-sdk/src/version.rs")" "$before" "nothing written when the manifest is invalid"
 }
 
 case_verdict_mapping() {
@@ -458,6 +479,106 @@ case_bump_changed() {
   has "$(cat "$T/ctl/calls.log")" "baseline --force" "baselines written when accepted"
 }
 
+case_run_scrubs_inherited_environment() {
+  out=$(RBX_LOCK_HELD=1 RBX_CACHE_DIR=/nonexistent "$HERE/run.sh" lock_serialises 2>&1)
+  has "$out" "0 failed" "run.sh ignores an inherited RBX_LOCK_HELD"
+  hasnt "$out" "FAIL" "no failure with RBX_LOCK_HELD set"
+}
+
+case_mail_failure_is_retried() {
+  s=$(usha v1.12.0)
+  setrc "compare.$s@1.100.0" 10
+  setrc sendmail_rc 1
+  canary --only v1.12.0
+  eq "$RC" 30 "a failed mail exits 30"
+  has "$OUT" "sending mail failed" "logged"
+  hasnt "$(cat "$T/state/canary/verdicts.tsv")" "$(usha v1.12.0 | cut -c1-8)" "no verdict line"
+  eq "$(grep -c CHANGED "$T/state/canary/verdicts.tsv")" 0 "CHANGED not cached when the mail failed"
+  rm -f "$T/ctl/sendmail_rc"
+  canary --only v1.12.0
+  eq "$RC" 10 "retried and mailed"
+  eq "$(mails)" 2 "mail sent on the retry (the failed attempt was recorded too)"
+  eq "$(grep -c CHANGED "$T/state/canary/verdicts.tsv")" 1 "cached after the mail went out"
+  canary --only v1.12.0
+  eq "$(mails)" 2 "no further mail"
+}
+
+case_infrastructure_failures_are_not_cached() {
+  s=$(usha v1.12.0)
+  setrc "update.$s" 1
+  echo "error: failed to fetch into: /x/db" >"$T/ctl/update_msg"
+  canary --only v1.12.0
+  eq "$RC" 30 "network error while resolving -> 30"
+  hasnt "$(cat "$T/state/canary/verdicts.tsv")" "v1.12.0" "not cached"
+  eq "$(mails)" 0 "not mailed"
+  eq "$(calls 'cargo update')" 2 "resolve tried twice"
+  rm -f "$T/ctl/update.$s" "$T/ctl/update_msg"
+  canary --only v1.12.0
+  eq "$RC" 0 "retried and clean next run"
+  # toolchain install failure
+  clear_cache
+  echo "1.99.0-x86_64-unknown-linux-gnu" >"$T/ctl/toolchains"
+  cat >"$T/bin/rustup" <<'EOF'
+#!/usr/bin/env bash
+echo "rustup $*" >>"$RBX_STUB_CTL/calls.log"
+if [ "$1 $2" = "toolchain list" ]; then cat "$RBX_STUB_CTL/toolchains"; fi
+if [ "$1 $2" = "toolchain install" ]; then exit 1; fi
+exit 0
+EOF
+  canary --only v1.12.0
+  eq "$RC" 30 "toolchain install failure -> 30"
+  hasnt "$(cat "$T/state/canary/verdicts.tsv")" "BROKEN" "not cached as BROKEN"
+}
+
+case_toolchain_name_is_exact() {
+  # 1.100.0 is not installed; "1.100.01-..." must not count as a match.
+  echo "1.100.01-x86_64-unknown-linux-gnu" >>"$T/ctl/toolchains"
+  canary --only v1.12.0
+  has "$(cat "$T/ctl/calls.log")" "rustup toolchain install 1.100.0" "a longer name is not a match"
+}
+
+case_only_pin_dies() {
+  canary --only v1.11.0
+  eq "$RC" 30 "--only <pin> exits 30"
+  has "$OUT" "pin itself" "message"
+}
+
+case_tag_pattern() {
+  git -C "$T/upwork" tag vnext main
+  git -C "$T/upwork" tag v-old main
+  git -C "$T/upwork" push -q "$T/up.git" vnext v-old
+  canary
+  hasnt "$(report)" "vnext" "vnext is not a version tag"
+  hasnt "$(report)" "v-old" "v-old is not a version tag"
+}
+
+case_stale_temp_dirs_swept() {
+  mkdir -p "$T/cache/tmp/canary.OLD" "$T/cache/tmp/canary.NEW" "$T/cache/tmp/other.OLD"
+  touch -d '3 days ago' "$T/cache/tmp/canary.OLD" "$T/cache/tmp/other.OLD"
+  canary --only v1.12.0
+  if [ -e "$T/cache/tmp/canary.OLD" ]; then fail "stale canary dir not swept"; else pass; fi
+  if [ -e "$T/cache/tmp/canary.NEW" ]; then pass; else fail "fresh dir must stay"; fi
+  if [ -e "$T/cache/tmp/other.OLD" ]; then pass; else fail "only canary.* dirs are swept"; fi
+}
+
+case_sync_failure_mails() {
+  run env RBX_MIRROR_URL="file://$T/nope.git" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "unreachable mirror -> 30"
+  eq "$(mails)" 1 "mailed"
+  has "$(cat "$T/ctl/mail/mail-0.txt")" "mirror sync failed" "subject"
+}
+
+case_bump_failure_undoes() {
+  setrc make_rc 1
+  run "$T/sdk/scripts/bump-upstream.sh" v1.12.0
+  if [ "$RC" -ne 0 ]; then pass; else fail "bump must fail when make check fails"; fi
+  eq "$(git -C "$T/sdk" rev-parse --abbrev-ref HEAD)" main "back on the original branch"
+  eq "$(git -C "$T/sdk" branch --list 'chore/*' | wc -l)" 0 "bump branch deleted"
+  eq "$(git -C "$T/sdk" status --porcelain | wc -l)" 0 "tree clean again"
+  has "$(cat "$T/sdk/rust-toolchain.toml")" "1.99.0" "toolchain file restored"
+  has "$(cat "$T/ctl/calls.log")" "lockheld=unset" "make check runs without RBX_LOCK_HELD"
+}
+
 case_guard() {
   run env RBX_UPSTREAM_URL=https://example.invalid/x.git "$T/sdk/scripts/mirror-sync.sh"
   eq "$RC" 30 "non-file URL refused"
@@ -480,10 +601,10 @@ case_units() {
 case_shellcheck() {
   files=("$SCRIPTS"/*.sh "$SCRIPTS"/lib/common.sh "$SCRIPTS"/tests/run.sh)
   for f in "${files[@]}"; do
-    bash -n "$f" && pass || fail "syntax: $f"
+    if bash -n "$f"; then pass; else fail "syntax: $f"; fi
   done
   if command -v shellcheck >/dev/null; then
-    if shellcheck -x "${files[@]}"; then pass; else fail "shellcheck"; fi
+    if shellcheck -x -P SCRIPTDIR "${files[@]}"; then pass; else fail "shellcheck"; fi
   else
     echo "  (shellcheck not installed: skipped)" >&2
   fi

@@ -69,15 +69,25 @@ notify() {
   if ! printf 'To: %s\nSubject: %s\n\n%s\n' "$RBX_MAILTO" "$subject" "$body" |
     $RBX_SENDMAIL -t -i; then
     log "sending mail failed (subject: $subject)"
+    return 1
   fi
 }
 
 # pin_rewrite <tree> <upstream-git-dir> tag|rev <value>
 # The one place the upstream pin is rewritten. Sets every rbl-* dependency in
 # <tree>/Cargo.toml, UPSTREAM_TAG in version.rs, and rust-toolchain.toml from
-# upstream at <value>.
+# upstream at <value>. Everything is built and checked in a staging directory
+# first; the tree is written only when all of it is valid.
 pin_rewrite() {
-  local tree=$1 gitdir=$2 kind=$3 value=$4
+  local stage rc=0
+  stage=$(mktemp -d) || return 1
+  _pin_rewrite "$stage" "$@" || rc=$?
+  rm -rf "$stage"
+  return "$rc"
+}
+
+_pin_rewrite() {
+  local stage=$1 tree=$2 gitdir=$3 kind=$4 value=$5
   case $kind in
     tag | rev) ;;
     *)
@@ -90,36 +100,32 @@ pin_rewrite() {
     return 1
   fi
   local manifest=$tree/Cargo.toml version=$tree/crates/rbx-sdk/src/version.rs
-  local want got tmp
+  local want got
   want=$(grep -cE '^rbl-[a-z0-9-]+ *=.*git *=' "$manifest" || true)
   if [ "$want" -eq 0 ]; then
     log "pin_rewrite: no rbl-* git dependency in $manifest"
     return 1
   fi
-  # Fetch the toolchain first so a bad ref changes nothing.
-  tmp=$(mktemp)
-  if ! git -C "$gitdir" show "$value:rust-toolchain.toml" >"$tmp" 2>/dev/null; then
-    rm -f "$tmp"
+  if ! git -C "$gitdir" show "$value:rust-toolchain.toml" >"$stage/toolchain" 2>/dev/null; then
     log "pin_rewrite: upstream has no rust-toolchain.toml at $value"
     return 1
   fi
-  cat "$tmp" >"$tree/rust-toolchain.toml"
   sed -E "/^rbl-[a-z0-9-]+ *=.*git *=/ s/([ ,{])(tag|rev) = \"[^\"]*\"/\1$kind = \"$value\"/" \
-    "$manifest" >"$tmp"
-  cat "$tmp" >"$manifest"
-  got=$(grep -cE "^rbl-[a-z0-9-]+ *=.*git *=.*[ ,{]$kind = \"$value\"" "$manifest" || true)
+    "$manifest" >"$stage/manifest"
+  got=$(grep -cE "^rbl-[a-z0-9-]+ *=.*git *=.*[ ,{]$kind = \"$value\"" "$stage/manifest" || true)
   if [ "$got" -ne "$want" ]; then
-    rm -f "$tmp"
     log "pin_rewrite: rewrote $got of $want rbl-* lines"
     return 1
   fi
-  sed -E "s/^(pub const UPSTREAM_TAG: &str = )\"[^\"]*\";/\1\"$value\";/" "$version" >"$tmp"
-  cat "$tmp" >"$version"
-  rm -f "$tmp"
-  if ! grep -q "^pub const UPSTREAM_TAG: &str = \"$value\";" "$version"; then
-    log "pin_rewrite: UPSTREAM_TAG not set in $version"
+  sed -E "s/^(pub const UPSTREAM_TAG: &str = )\"[^\"]*\";/\1\"$value\";/" "$version" >"$stage/version"
+  if ! grep -q "^pub const UPSTREAM_TAG: &str = \"$value\";" "$stage/version"; then
+    log "pin_rewrite: UPSTREAM_TAG not found in $version"
     return 1
   fi
+  # All valid: write.
+  cat "$stage/manifest" >"$manifest"
+  cat "$stage/version" >"$version"
+  cat "$stage/toolchain" >"$tree/rust-toolchain.toml"
 }
 
 # pin_of <tree>: prints "<tag|rev> <value>" of the first rbl-* pin.
