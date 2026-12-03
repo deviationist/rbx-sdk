@@ -7,11 +7,9 @@
 //! `docs/plans/phase-2-tags-library.md`.
 
 mod artwork;
-#[allow(dead_code)] // S1's `read_tags` calls it
 mod convert;
 pub(crate) mod fields;
 mod model;
-#[allow(dead_code)] // S1 implements it, S2 calls it
 pub(crate) mod precheck;
 #[doc(hidden)]
 pub mod probe;

@@ -1,5 +1,4 @@
 //! Exit codes. The canary reads these.
-#![allow(dead_code)]
 
 /// Done; for `compare`, every comparable file within tolerance (CLEAN).
 pub const OK: u8 = 0;

@@ -41,11 +41,14 @@ pub use model::{
     Provenance, StepOutcome, TempoSegment, WaveformResult,
 };
 pub use options::{AnalyzeOptions, Preset, Step, StepSet};
-pub use path_map::PathMap;
+pub use path_map::{PathMap, PathMapError};
+/// Re-exported so a consumer can write `T: Serialize` bounds (every result
+/// type implements it) without a `serde` dependency of its own.
+pub use serde::Serialize;
 #[cfg(feature = "rekordbox")]
 pub use tags::{
     read_artwork, read_tags, read_tags_files, write_tags, write_tags_files, TagChanges, TagField,
-    TagsOutcome, TagsRead, WriteOptions, WriteOutcome,
+    TagValue, TagsOutcome, TagsRead, WriteOptions, WriteOutcome,
 };
 pub use version::{
     LIBRARY_SCHEMA_VERSION, SCHEMA_VERSION, SDK_VERSION, TAGS_SCHEMA_VERSION, UPSTREAM_TAG,

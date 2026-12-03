@@ -795,6 +795,212 @@ case_units() {
   has "$(cat "$d/rbx-sdk-nightly.timer.in")" "RandomizedDelaySec" "timer delay"
 }
 
+case_write_surface() {
+  local g="$SCRIPTS/check-write-surface.py" r="$T/ws" out rc call
+  mkdir -p "$r/crates/x/src/testing" "$r/crates/x/tests" "$r/scripts"
+  printf '[package]\nname = "x"\n' >"$r/crates/x/Cargo.toml"
+  printf '# none\n' >"$r/scripts/write-surface-allowlist.txt"
+  ws() { "$g" --root "$r" 2>&1; }
+  lib() { printf '%s\n' "$1" >"$r/crates/x/src/lib.rs"; }
+
+  lib 'pub fn read() { let _ = std::fs::read("a"); }'
+  out="$(ws)"; rc=$?
+  eq "$rc" 0 "a read-only tree passes"
+
+  # An added write call outside the allowlist fails and names the site.
+  lib 'pub fn w() { std::fs::write("a", b"x").unwrap(); }'
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "an added fs::write fails"
+  has "$out" "crates/x/src/lib.rs:1: fs_write" "the site is named"
+  has "$out" "reviewed entry" "the rule is stated"
+
+  # Every kind of write call is caught (one rule each).
+  while IFS= read -r call; do
+    [ -n "$call" ] || continue
+    lib "pub fn w() { $call; }"
+    ws >/dev/null; rc=$?
+    eq "$rc" 1 "caught: $call"
+  done <<'EOF'
+std::fs::File::create("a")
+std::fs::File::options()
+std::fs::OpenOptions::new().append(true)
+std::fs::remove_file("a")
+std::fs::remove_dir_all("a")
+std::fs::create_dir_all("a")
+std::fs::rename("a","b")
+std::fs::rename::<&str,&str>("a","b")
+std::fs::copy("a","b")
+std::fs::hard_link("a","b")
+std::os::unix::fs::symlink("a","b")
+f.set_len(0)
+std::fs::set_permissions("a",p)
+std::fs::r#write("a", b"x")
+std::fs::File::r#create("a")
+rustix::fs::open("a", OFlags::WRONLY, m)
+rustix::fs::openat(d, "a", OFlags::RDWR, m)
+rustix::fs::open("a", OFlags::CREATE, m)
+rustix::fs::open("a", OFlags::TRUNC, m)
+rustix::fs::open("a", OFlags::APPEND, m)
+libc::open(p, libc::O_WRONLY)
+libc::write(fd, b, n)
+rustix::io::pwrite(fd, b, 0)
+rustix::fs::setxattr("a", "n", v, f)
+rustix::fs::fsetxattr(fd, "n", v, f)
+rustix::fs::removexattr("a", "n")
+rustix::fs::chmodat(d, "a", m, f)
+rustix::fs::fchmod(fd, m)
+rustix::fs::linkat(d, "a", d, "b", f)
+rustix::fs::symlinkat("a", d, "b")
+rustix::fs::unlinkat(d, "a", f)
+rustix::fs::renameat(d, "a", d, "b")
+rustix::fs::fallocate(fd, m, 0, 1)
+rustix::fs::ftruncate(fd, 0)
+libc::unlink(p)
+libc::ftruncate(fd, 0)
+o.custom_flags(libc::O_SYNC)
+f.write_all(b"x")
+t.persist("a")
+t.persist_noclobber("a")
+t.keep()
+c.open_with_flags(p, f)
+c.execute("insert", [])
+c.execute_batch("x")
+x(OpenMode::ReadWrite)
+x(ReadWrite)
+x(OpenMode::from(1))
+Writer::new()
+include!("w.rs")
+EOF
+
+  # Aliases and re-exports of flagged items.
+  while IFS= read -r call; do
+    [ -n "$call" ] || continue
+    lib "$call"
+    ws >/dev/null; rc=$?
+    eq "$rc" 1 "caught: $call"
+  done <<'EOF'
+use std::fs as f;
+use std::fs::{self as f, File};
+use std::fs::write as w;
+use std::fs::rename as mv;
+use std::fs::remove_file as rm;
+use std::fs::copy as cp;
+use std::fs::File as F;
+use std::fs::OpenOptions as O;
+use rbl_db::Writer as W;
+use rbl_db::OpenMode as M;
+use tempfile as t;
+use rustix::fs as rf;
+use std::fs::*;
+use std::fs::{self, *};
+use std::fs::{write, rename};
+use std::fs::copy;
+EOF
+
+  # OpenMode::ReadOnly and an ordinary alias are fine.
+  lib 'use rbl_index::SortColumn as C; use std::fmt::Write as _; pub fn r() { let _ = OpenMode::ReadOnly; let mut v = vec![1]; v.truncate(0); }'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "ReadOnly, harmless aliases and Vec::truncate pass"
+
+  # The same calls in comments and strings are not calls.
+  lib '// std::fs::write("a", b"x");
+/* std::fs::remove_file("a") */
+pub fn w() -> &'"'"'static str { "std::fs::write(a) File::create" }
+#[serde(rename = "x")]
+pub struct S;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "comments, strings and serde rename pass"
+
+  # An inline #[cfg(test)] module is exempt; code after it is not.
+  lib 'pub fn a() {}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { std::fs::write("a", b"x").unwrap(); if true { std::fs::remove_file("a").unwrap(); } }
+}
+pub fn b() {}'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "a write inside #[cfg(test)] mod passes"
+  printf 'pub fn c() { std::fs::write("a", b"x").unwrap(); }\n' >>"$r/crates/x/src/lib.rs"
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "a write after the test module fails"
+  has "$out" "lib.rs:8: fs_write" "the line after the test module is reported"
+
+  # A #[cfg(test)] mod declared in a file exempts that file.
+  lib '#[cfg(test)]
+mod helpers;'
+  printf 'pub fn h() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/src/helpers.rs"
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "a #[cfg(test)] mod file passes"
+  lib 'mod helpers;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "the same file without #[cfg(test)] fails"
+
+  # Path exemptions: only the crate's top-level tests/ folder.
+  lib 'pub fn a() {}'
+  rm -f "$r/crates/x/src/helpers.rs"
+  printf 'fn t() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/tests/t.rs"
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "a crate's tests/ folder passes"
+  for d in "src/tests" "src/target" "src/.hidden" "src/testing" "src/nested/tests"; do
+    mkdir -p "$r/crates/x/$d"
+    printf 'pub fn h() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/$d/mod.rs"
+    out="$(ws)"; rc=$?
+    eq "$rc" 1 "a write in $d/ fails"
+    rm -rf "$r/crates/x/$d"
+  done
+  mkdir -p "$r/crates/x/src" "$r/target/debug"
+  printf 'pub fn h() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/target/debug/gen.rs"
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "the workspace-root target/ is skipped"
+  rm -rf "$r/target"
+  printf 'pub fn h() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/crates/x/src/testing.rs"
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "src/testing.rs is not exempt by path"
+  rm -f "$r/crates/x/src/testing.rs"
+  mkdir -p "$r/other/tests"
+  printf 'pub fn h() { std::fs::write("a", b"x").unwrap(); }\n' >"$r/other/tests/t.rs"
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "a tests/ folder with no Cargo.toml beside it is not exempt"
+  rm -rf "$r/other"
+
+  # An allowlist entry makes a site pass only at its exact count.
+  lib 'pub fn h() { std::fs::write("a", b"x").unwrap(); }'
+  printf 'crates/x/src/lib.rs | fs_write | 1 | test of the guard\n' >"$r/scripts/write-surface-allowlist.txt"
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "an allowlisted site passes at its count"
+  lib 'pub fn h() { std::fs::write("a", b"x").unwrap(); }
+pub fn i() { std::fs::write("b", b"x").unwrap(); }'
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "a second site of an allowlisted rule fails"
+  has "$out" "2 match" "the new count is reported"
+  has "$out" "allowlist says 1" "the listed count is reported"
+  lib 'pub fn h() { std::fs::remove_file("a").unwrap(); std::fs::write("a", b"x").unwrap(); }'
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "a different rule in an allowlisted file fails"
+  has "$out" "remove" "the new rule is named"
+  lib 'pub fn h() {}'
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "a stale allowlist entry fails"
+  has "$out" "matches nothing" "the stale entry is named"
+
+  # The allowlist file is required, and must be well formed.
+  rm "$r/scripts/write-surface-allowlist.txt"
+  out="$(ws)"; rc=$?
+  eq "$rc" 2 "a missing allowlist is an error"
+  has "$out" "allowlist file missing" "the missing file is named"
+  for bad in 'crates/x/src/lib.rs | nope | 1 | reason' 'crates/x/src/lib.rs | fs_write | 1' \
+      'crates/x/src/lib.rs | fs_write | many | reason' 'crates/x/src/lib.rs | fs_write | 0 | reason'; do
+    printf '%s\n' "$bad" >"$r/scripts/write-surface-allowlist.txt"
+    ws >/dev/null; rc=$?
+    eq "$rc" 2 "malformed entry is an error: $bad"
+  done
+
+  # The repo itself is clean against its own allowlist.
+  "$g" >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "this repo passes its own allowlist"
+}
+
 case_shellcheck() {
   files=("$SCRIPTS"/*.sh "$SCRIPTS"/lib/common.sh "$SCRIPTS"/tests/run.sh)
   for f in "${files[@]}"; do

@@ -1,6 +1,8 @@
 //! Serde types of the library surface. `LIBRARY_SCHEMA_VERSION` locks the
 //! shape (`tests/schema_library.rs`). No upstream type appears here.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::ErrorInfo;
@@ -8,12 +10,25 @@ use crate::path_map::PathMap;
 use crate::tags::AudioFormat;
 
 /// How a library is opened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct LibraryOptions {
     /// Turns a library path into a local one (`TrackSummary.local_path`).
     pub path_map: PathMap,
     /// The database passphrase. `None` is rekordbox's own.
     pub passphrase: Option<String>,
+}
+
+/// `Debug` never prints the passphrase: it shows `Some("<redacted>")` or `None`.
+impl fmt::Debug for LibraryOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LibraryOptions")
+            .field("path_map", &self.path_map)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// What produced a result.
@@ -192,4 +207,23 @@ pub struct LookupFailure {
     pub schema_version: u32,
     pub id: String,
     pub error: ErrorInfo,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_never_prints_the_passphrase() {
+        let options = LibraryOptions {
+            path_map: PathMap::parse("/a=/b").unwrap(),
+            passphrase: Some("hunter2-secret".into()),
+        };
+        let shown = format!("{options:?} {options:#?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("<redacted>"));
+        assert!(shown.contains("path_map"));
+        let none = format!("{:?}", LibraryOptions::default());
+        assert!(none.contains("passphrase: None"), "{none}");
+    }
 }
