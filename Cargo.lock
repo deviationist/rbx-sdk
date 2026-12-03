@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "rbx-golden"
-version = "0.1.1"
+version = "0.2.0-alpha.1"
 dependencies = [
  "rbl-db",
  "rbl-index",
@@ -1009,15 +1009,28 @@ dependencies = [
 
 [[package]]
 name = "rbx-sdk"
-version = "0.1.1"
+version = "0.2.0-alpha.1"
 dependencies = [
+ "lofty",
  "rbl-analysis",
  "rbl-audio",
+ "rbl-db",
+ "rbl-index",
  "rbx-sdk",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rbx-tagprobe"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "rbx-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
