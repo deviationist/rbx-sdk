@@ -4,7 +4,9 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: phase 1 (analysis, compute only) is built. See `docs/plans/`.
+Status: phase 1 (analysis, compute only) is built; phase 2 (tags and library
+reads, feature `rekordbox`) is in progress, its contracts released as
+`0.2.0-alpha.1`. See `docs/plans/`.
 
 ## Scope, in order
 
@@ -12,9 +14,11 @@ Status: phase 1 (analysis, compute only) is built. See `docs/plans/`.
    a separate step, run on any audio file with one decode per file. No
    library is read or written. (Phrase and vocal detection are stubs
    upstream and wait for it.)
-2. **Tags**: read every field and the artwork; later, write with a verified
+2. **Tags** (phase 2): read every field and the artwork; write with a verified
    rewrite (new file built beside the original, audio compared, then renamed).
-3. **Library reads**: queries against a copy of a `master.db`, read-only.
+   See `docs/tags.md`.
+3. **Library reads** (phase 2): queries against a copy of a `master.db`,
+   read-only. See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.
@@ -22,6 +26,17 @@ Status: phase 1 (analysis, compute only) is built. See `docs/plans/`.
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as
 a git dependency pinned to a tag.
+
+## Features
+
+| Feature | Builds | For |
+|---|---|---|
+| `default` | analysis only: no SQLCipher, no library crates | a consumer that only analyses audio |
+| `rekordbox` | tags and library reads: `rbl-db` (SQLCipher with vendored OpenSSL, slow on a first build), `rbl-index`, `lofty` | a consumer that reads or writes tags or reads a library |
+| `test-support` | the `testing` module (generated and committed audio, fixtures); its tag and library helpers also need `rekordbox` | tests, here and in a crate that depends on this one |
+
+The default build is kept free of SQLCipher by `scripts/check-default-tree.sh`,
+part of the merge gate.
 
 ## Tracking upstream
 
@@ -38,8 +53,11 @@ There is no CI. Before a PR merges, its author runs
 make check
 ```
 
-(`cargo fmt --check`, `cargo clippy --all-targets -D warnings` over the
-library and the golden tool, `cargo test`, and the script tests) and puts the result in the PR. The reviewer reruns it before approving.
+(`cargo fmt --check`; `cargo clippy -D warnings` on the default build and,
+over all targets, on the library, the golden tool and the tag probe with
+`rekordbox`; `scripts/check-default-tree.sh`; `cargo test` on the default
+build and with `rekordbox` (under `RBXPORT_TEST=1`); and the script tests)
+and puts the result in the PR. The reviewer reruns it before approving.
 
 ## Environment
 
@@ -72,7 +90,11 @@ read a dependency's `.cargo/config.toml`.
 
 ## Docs
 
-- `docs/json-shape.md`: the JSON schema, field by field, and its versioning rule
+- `docs/json-shape.md`: the JSON schema (analysis, tags, library), field by
+  field, and its versioning rule
+- `docs/tags.md`: tag reads and writes, the owner and xattr rules, refusals
+- `docs/library.md`: library reads, the copy rule, queries, the path map
+- `docs/tag-probe.md`: the read-only probe of real files (placeholder)
 - `docs/plans/`: the plans
 - `docs/golden.md`: the golden tool (corpus, baseline, compare, reference, agree)
 - `docs/upstream-tracking.md`: mirror sync, the canary, bumping the pin, the
