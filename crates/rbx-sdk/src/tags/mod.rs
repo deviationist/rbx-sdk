@@ -1,7 +1,8 @@
 //! Tags: read what rekordbox import reads from an audio file (through
 //! upstream's own reader), and write fields with a verified rewrite.
 //!
-//! Feature `rekordbox`. The JSON shape is `docs/json-shape.md` (*Tags*), the
+//! Feature `rekordbox`. Writing needs the feature `write` as well
+//! (`docs/access.md`); the argument and outcome types are here without it. The JSON shape is `docs/json-shape.md` (*Tags*), the
 //! rules are `docs/tags.md`. The module tree and the re-exports below are
 //! frozen by the contract release; each slice owns the files named in
 //! `docs/plans/phase-2-tags-library.md`.
@@ -14,6 +15,7 @@ pub(crate) mod precheck;
 #[doc(hidden)]
 pub mod probe;
 mod read;
+#[cfg(feature = "write")]
 mod write;
 
 pub use fields::{TagChanges, TagField, TagValue, WriteOptions};
@@ -22,4 +24,5 @@ pub use model::{
     TagProvenance, TagsOutcome, TagsRead, Writable, WriteOutcome, WriteRefusal, WriteReport,
 };
 pub use read::{read_artwork, read_tags, read_tags_files};
+#[cfg(feature = "write")]
 pub use write::{write_tags, write_tags_files};

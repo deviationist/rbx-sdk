@@ -213,7 +213,12 @@ pub struct WriteRefusal {
 #[non_exhaustive]
 pub enum RefusalReason {
     UnsupportedFormat,
+    /// The file is read-only for this user (permissions). Not the caller's
+    /// access mode: that is [`Self::ReadOnlyMode`].
     ReadOnly,
+    /// The caller's options say read-only (`AccessMode::ReadOnly`): nothing
+    /// was looked at. Not [`Self::ReadOnly`], which is about the file.
+    ReadOnlyMode,
     UnreadableTag,
     RepeatedFrame,
     HardLinks,
@@ -232,6 +237,7 @@ impl RefusalReason {
         match self {
             Self::UnsupportedFormat => "unsupported_format",
             Self::ReadOnly => "read_only",
+            Self::ReadOnlyMode => "read_only_mode",
             Self::UnreadableTag => "unreadable_tag",
             Self::RepeatedFrame => "repeated_frame",
             Self::HardLinks => "hard_links",
@@ -260,6 +266,7 @@ mod tests {
         for reason in [
             RefusalReason::UnsupportedFormat,
             RefusalReason::ReadOnly,
+            RefusalReason::ReadOnlyMode,
             RefusalReason::UnreadableTag,
             RefusalReason::RepeatedFrame,
             RefusalReason::HardLinks,

@@ -1,6 +1,6 @@
 [package]
 name = "rbx-sdk"
-description = "Headless analysis (BPM and beat grid, key, waveform), tag reads and writes, and read-only library queries on the Rekordbox library crates"
+description = "Headless analysis (BPM and beat grid, key, waveform), tag reads (writes behind the `write` feature), and read-only library queries on the Rekordbox library crates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,6 +16,9 @@ rekordbox = ["dep:rbl-db", "dep:rbl-index", "dep:lofty", "dep:tempfile", "dep:ru
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
 test-support = []
+# The write API (`write_tags`, `write_tags_files`, later library edits). Off by
+# default and not implied by `rekordbox`; see `docs/access.md`.
+write = ["rekordbox"]
 
 [dependencies]
 rbl-analysis.workspace = true

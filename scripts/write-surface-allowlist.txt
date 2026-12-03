@@ -36,3 +36,6 @@ tools/rbx-tagprobe/src/main.rs | open_options | 2 | the --out report file
 tools/rbx-tagprobe/src/main.rs | open_flag | 2 | the --out report file (write, create_new)
 tools/rbx-tagprobe/src/main.rs | remove | 1 | removes a stale plain report at the --out path
 tools/rbx-tagprobe/src/main.rs | handle_write | 1 | streams the report to that file
+
+# The access mode: the one non-test place that names ReadWrite. Library code compares against ReadOnly and never names it.
+crates/rbx-sdk/src/access.rs | db_readwrite | 1 | AccessMode::ReadWrite, the caller's explicit per-call write permission; the variant itself writes nothing
