@@ -69,31 +69,15 @@ covers the script's argument errors (not a full build).
 `.github/workflows/helper.yml`: runs on `macos-15` (Apple Silicon), on
 `workflow_dispatch` and on pull requests that touch the helper, the SDK, the
 lockfile, the toolchain pin or the workflow. It installs the toolchain from
-`rust-toolchain.toml`, sets up SSH for the private mirror, runs
+`rust-toolchain.toml`, runs
 `scripts/build-helper.sh --target aarch64-apple-darwin --out dist` and uploads
 `dist/` as the artifact `rbx-analyze-aarch64-apple-darwin`. The two actions
 used are `actions/checkout` (v4.4.0) and `actions/upload-artifact` (v4.6.2), vetted
 with `dep-vet.py` and pinned by full commit SHA, with the version in a
 comment.
 
-### What the operator sets up (once)
-
-The upstream crates come from the private mirror
-`deviationist/rbxport-mirror` over SSH, so the job needs a key that can read
-it. Nothing of this exists yet:
-
-1. Make a key pair used for nothing else:
-   `ssh-keygen -t ed25519 -N '' -C rbx-sdk-ci -f rbx-sdk-ci` (ed25519, never RSA).
-2. On the **mirror** repo: Settings, Deploy keys, add `rbx-sdk-ci.pub`, **read-only**
-   (leave "Allow write access" off).
-3. On **this** repo: Settings, Secrets and variables, Actions, new repository
-   secret named **`RBXPORT_MIRROR_SSH_KEY`**, value: the whole private key file
-   (`rbx-sdk-ci`, including the BEGIN and END lines).
-4. Delete the local private key file.
-
-Pull requests from forks get no secrets, so the job fails there with a
-message naming the secret; that is intended. If the key is rotated, repeat
-steps 1 to 4 and remove the old deploy key.
+The job needs no secret and runs with no credentials: the upstream crates
+come from a public repository over HTTPS.
 
 ## How a consumer pins and verifies an artifact
 
