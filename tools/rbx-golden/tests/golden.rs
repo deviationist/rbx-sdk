@@ -595,3 +595,320 @@ fn engine_agree_scores_real_output() {
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert!(r.out.contains("1 agree"), "{}", r.out);
 }
+
+// ---------------------------------------------------------------- library set
+
+use rbx_sdk::testing::{fixture_library, LibrarySpec, FIXTURE_PASSPHRASE};
+use rbx_sdk::{LibraryCopy, LibraryError, LibraryOptions};
+
+/// False while `LibraryCopy::open` is still the contract release's stub.
+fn library_ready() -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let options = LibraryOptions {
+        passphrase: Some(FIXTURE_PASSPHRASE.into()),
+        ..LibraryOptions::default()
+    };
+    !matches!(
+        LibraryCopy::open(&master, &options),
+        Err(LibraryError::Internal(m)) if m.contains("not implemented")
+    )
+}
+
+macro_rules! need_library {
+    () => {
+        if !library_ready() {
+            eprintln!("SKIPPED: the SDK's library reads are not implemented yet (the contract release); this test enables itself once they are");
+            return;
+        }
+    };
+}
+
+impl Env {
+    /// `run` with a fixture library (and its passphrase) in the environment.
+    fn run_lib(&self, master: &Path, map: Option<&str>, args: &[&str]) -> Run {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rbx-golden"));
+        cmd.args(args)
+            .env("RBX_GOLDEN_DIR", &self.golden)
+            .env("RBX_GOLDEN_AUDIO_ROOT", &self.audio)
+            .env("RBX_GOLDEN_MASTER_DB", master)
+            .env("RBX_GOLDEN_PASSPHRASE", FIXTURE_PASSPHRASE)
+            .env_remove("RBX_GOLDEN_PATH_MAP");
+        if let Some(m) = map {
+            cmd.env("RBX_GOLDEN_PATH_MAP", m);
+        }
+        let out = cmd.output().unwrap();
+        Run {
+            code: out.status.code().unwrap_or(-1),
+            out: String::from_utf8_lossy(&out.stdout).into_owned(),
+            err: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+}
+
+fn fixture_master(env: &Env) -> PathBuf {
+    let dir = env.golden.parent().unwrap().join("lib");
+    fs::create_dir_all(&dir).unwrap();
+    fixture_library(&dir, &LibrarySpec::default()).unwrap()
+}
+
+#[test]
+fn baseline_without_the_library_variable_skips_the_library_set() {
+    let env = Env::new();
+    env.run(&["corpus"]);
+    let r = env.run(&["baseline"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(
+        r.out
+            .contains("library: skipped, RBX_GOLDEN_MASTER_DB not set"),
+        "{}",
+        r.out
+    );
+    assert!(!env.baseline_file("library").exists());
+    // Asking for it by name without the variable is a configuration error.
+    let named = env.run(&["baseline", "--set", "library"]);
+    assert_eq!(named.code, 30);
+    assert!(named.err.contains("RBX_GOLDEN_MASTER_DB"), "{}", named.err);
+}
+
+#[test]
+fn compare_lists_an_unbaselined_library_and_keeps_the_exit_code() {
+    let env = Env::new();
+    env.ready();
+    let r = env.run(&["compare", "--label", "nolib"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(
+        r.out.contains("compare [library]: not baselined"),
+        "{}",
+        r.out
+    );
+    let reports = env.golden.join("reports");
+    let name = fs::read_dir(&reports)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .find(|n| n.starts_with("compare-nolib-"))
+        .unwrap();
+    assert_eq!(
+        read(&reports.join(name))["not_baselined"],
+        json!(["library"])
+    );
+    // Asking for it by name is different: no baseline is a configuration error.
+    let named = env.run(&["compare", "--set", "library"]);
+    assert_eq!(named.code, 30);
+    assert!(named.out.contains("no baseline"), "{}", named.out);
+}
+
+#[test]
+fn a_bad_path_map_names_its_variable() {
+    let env = Env::new();
+    let dummy = env.golden.parent().unwrap().join("dummy.db");
+    fs::write(&dummy, b"not a library").unwrap();
+    let r = env.run_lib(&dummy, Some("nonsense"), &["baseline", "--set", "library"]);
+    assert_eq!(r.code, 30);
+    assert!(
+        r.err.contains("RBX_GOLDEN_PATH_MAP: path map: "),
+        "{}",
+        r.err
+    );
+    assert!(!env.baseline_file("library").exists());
+}
+
+#[test]
+fn library_set_needs_no_corpus_and_a_missing_copy_is_a_configuration_error() {
+    let env = Env::new();
+    // No corpus is needed for the library set alone.
+    let missing = env.golden.parent().unwrap().join("does-not-exist.db");
+    let r = env.run_lib(&missing, None, &["baseline", "--set", "library"]);
+    assert_eq!(r.code, 30);
+    assert!(r.err.contains("is not a file"), "{}", r.err);
+    assert!(!r.err.contains("corpus"), "{}", r.err);
+}
+
+#[test]
+fn library_baseline_compare_and_change_detection() {
+    need_library!();
+    let env = Env::new();
+    let master = fixture_master(&env);
+    let map = "/library-prefix=/local";
+
+    let made = env.run_lib(&master, Some(map), &["baseline", "--set", "library"]);
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    let file = env.baseline_file("library");
+    let doc = read(&file);
+    assert_eq!(doc["version"], json!(1));
+    assert_eq!(doc["set"], json!("library"));
+    assert_eq!(doc["upstream_tag"], json!(UPSTREAM_TAG));
+    assert_eq!(doc["path_map"], json!(map));
+    assert!(doc["source"]["size"].as_u64().unwrap() > 0);
+    assert!(doc["source"]["wal"].is_null());
+    assert_eq!(doc["tracks"].as_object().unwrap().len(), 12);
+    assert!(doc["playlists"].as_array().unwrap().len() >= 6);
+    assert!(doc["histories"].as_array().unwrap().len() > 1);
+    // Smart playlists keep their node, with no member ids.
+    let smart = doc["playlists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "smart")
+        .unwrap();
+    assert!(smart.get("track_ids").is_none());
+
+    // Existing file: --force needed.
+    let again = env.run_lib(&master, Some(map), &["baseline", "--set", "library"]);
+    assert_eq!(again.code, 30);
+    assert!(again.err.contains("--force"), "{}", again.err);
+
+    let clean = env.run_lib(&master, Some(map), &["compare", "--set", "library"]);
+    assert_eq!(clean.code, 0, "{}{}", clean.out, clean.err);
+    assert!(clean.out.contains("compared 12 tracks"), "{}", clean.out);
+
+    // Tampered track title: CHANGED, naming the id and the field.
+    let pristine = fs::read_to_string(&file).unwrap();
+    let mut b = read(&file);
+    let id = b["tracks"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    b["tracks"][&id]["title"] = json!("Tampered");
+    write(&file, &b);
+    let changed = env.run_lib(&master, Some(map), &["compare", "--set", "library"]);
+    assert_eq!(changed.code, 10, "{}{}", changed.out, changed.err);
+    assert!(
+        changed.out.contains(&format!("track {id} ")),
+        "{}",
+        changed.out
+    );
+    assert!(changed.out.contains("track.title"), "{}", changed.out);
+    fs::write(&file, &pristine).unwrap();
+
+    // A playlist's member ids moved, and a track dropped from the baseline.
+    let mut b = read(&file);
+    let playlist = b["playlists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|n| {
+            n["kind"] == "playlist" && n["track_ids"].as_array().is_some_and(|t| !t.is_empty())
+        })
+        .unwrap();
+    b["playlists"][playlist]["track_ids"] = json!(["x"]);
+    b["tracks"].as_object_mut().unwrap().remove(&id);
+    write(&file, &b);
+    let moved = env.run_lib(&master, Some(map), &["compare", "--set", "library"]);
+    assert_eq!(moved.code, 10, "{}{}", moved.out, moved.err);
+    assert!(moved.out.contains("playlist.track_ids"), "{}", moved.out);
+    assert!(moved.out.contains("track.extra"), "{}", moved.out);
+    fs::write(&file, &pristine).unwrap();
+
+    // Another path map: configuration error, not CHANGED.
+    let other = env.run_lib(
+        &master,
+        Some("/library-prefix=/elsewhere"),
+        &["compare", "--set", "library"],
+    );
+    assert_eq!(other.code, 30, "{}{}", other.out, other.err);
+    assert!(other.out.contains("RBX_GOLDEN_PATH_MAP"), "{}", other.out);
+    assert!(!other.out.contains("CHANGED"));
+
+    // The copy changed (same bytes, new mtime): re-baseline, exit 30.
+    fs::File::options()
+        .write(true)
+        .open(&master)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    let stale = env.run_lib(&master, Some(map), &["compare", "--set", "library"]);
+    assert_eq!(stale.code, 30, "{}{}", stale.out, stale.err);
+    assert!(
+        stale
+            .out
+            .contains("the master.db copy changed since the baseline: re-baseline the library set"),
+        "{}",
+        stale.out
+    );
+}
+
+#[test]
+fn library_joins_the_unqualified_baseline_and_compare() {
+    need_library!();
+    let env = Env::new();
+    let master = fixture_master(&env);
+    assert_eq!(env.run(&["corpus"]).code, 0);
+    let made = env.run_lib(&master, None, &["baseline"]);
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    for set in ["default", "rbxport", "library"] {
+        assert!(env.baseline_file(set).is_file(), "{set}");
+    }
+    let r = env.run_lib(&master, None, &["compare"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(r.out.contains("compare [library]"), "{}", r.out);
+    // Without the variable, the unqualified compare cannot read the library.
+    assert_eq!(env.run(&["compare"]).code, 30);
+}
+
+#[test]
+fn library_results_out_and_baseline_file_round_trip() {
+    need_library!();
+    let env = Env::new();
+    let master = fixture_master(&env);
+    let out = env.golden.join("candidate-library.json");
+    let made = env.run_lib(&master, None, &["baseline", "--set", "library"]);
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    let file = env.baseline_file("library");
+    let mut b = read(&file);
+    let id = b["tracks"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    b["tracks"][&id]["title"] = json!("Tampered");
+    write(&file, &b);
+    let r = env.run_lib(
+        &master,
+        None,
+        &[
+            "compare",
+            "--set",
+            "library",
+            "--results-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(r.code, 10, "{}{}", r.out, r.err);
+    let doc = read(&out);
+    assert_eq!(doc["set"], json!("library"));
+    assert_ne!(doc["tracks"][&id]["title"], json!("Tampered"));
+    let again = env.run_lib(
+        &master,
+        None,
+        &[
+            "compare",
+            "--set",
+            "library",
+            "--baseline-file",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(again.code, 0, "{}{}", again.out, again.err);
+}
+
+#[test]
+fn library_baseline_leaves_the_given_copy_alone() {
+    need_library!();
+    let env = Env::new();
+    let master = fixture_master(&env);
+    let before = fs::read(&master).unwrap();
+    let mtime = fs::metadata(&master).unwrap().modified().unwrap();
+    assert_eq!(
+        env.run_lib(&master, None, &["baseline", "--set", "library"])
+            .code,
+        0
+    );
+    assert_eq!(fs::read(&master).unwrap(), before);
+    assert_eq!(fs::metadata(&master).unwrap().modified().unwrap(), mtime);
+}

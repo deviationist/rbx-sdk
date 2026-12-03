@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::args::{self, Args};
 use crate::files::{Baseline, Corpus};
 use crate::tolerance::{self, Diff};
-use crate::{baseline, corpus, exit, fsutil, runner, sets};
+use crate::{baseline, corpus, exit, fsutil, library, runner, sets};
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -20,6 +20,10 @@ pub struct Report {
     pub sdk_version: &'static str,
     pub upstream_tag: &'static str,
     pub sets: Vec<SetReport>,
+    /// Sets left out because they have no baseline file (only the library
+    /// set can be: it is optional). Not part of the verdict.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_baselined: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -140,7 +144,7 @@ fn compare_set(
         let diffs = tolerance::compare(&b.outcome, &cand.outcome);
         if !diffs.is_empty() {
             for d in &diffs {
-                *report.field_summary.entry(d.field.to_string()).or_default() += 1;
+                *report.field_summary.entry(d.field.clone()).or_default() += 1;
             }
             report.changed.push(FileChange {
                 path: rel.clone(),
@@ -176,18 +180,32 @@ fn print_set(r: &SetReport) {
     if let Some(e) = &r.error {
         println!("  cannot compare: {e}");
     } else {
+        let unit = if r.set == library::SET {
+            "tracks"
+        } else {
+            "files"
+        };
         println!(
-            "  compared {} files: {} outside tolerance",
+            "  compared {} {unit}: {} outside tolerance",
             r.compared,
             r.changed.len()
         );
     }
     for (field, n) in &r.field_summary {
-        println!("  {field} outside tolerance on {n} of {} files", r.compared);
+        if r.set == library::SET {
+            println!("  {field} changed on {n} entries");
+        } else {
+            println!("  {field} outside tolerance on {n} of {} files", r.compared);
+        }
     }
     for c in &r.changed {
-        let fields: Vec<_> = c.diffs.iter().map(|d| d.field).collect();
+        let fields: Vec<_> = c.diffs.iter().map(|d| d.field.as_str()).collect();
         println!("  CHANGED {}: {}", c.path, fields.join(", "));
+        if r.set == library::SET {
+            for d in &c.diffs {
+                println!("    {}: {}", d.field, d.detail);
+            }
+        }
     }
     if !r.changed_on_disk.is_empty() {
         println!("  changed on disk since the baseline (not in the verdict):");
@@ -204,20 +222,44 @@ fn print_set(r: &SetReport) {
 }
 
 pub fn run(args: &Args) -> Result<u8, String> {
-    let root = args::audio_root()?;
     let golden = args::golden_dir();
-    let chosen = sets::select(args.set.as_deref())?;
+    let mut chosen = sets::select(args.set.as_deref())?;
     if chosen.len() > 1 && (args.baseline_file.is_some() || args.results_out.is_some()) {
         return Err("--baseline-file and --results-out name one file: pass --set too".into());
     }
     if args.baseline.is_some() && args.baseline_file.is_some() {
         return Err("--baseline and --baseline-file are alternatives: pass one".into());
     }
-    let corpus = corpus::load(&golden)?;
+    // Without --set the library set joins only when it has a baseline file.
+    let mut not_baselined = Vec::new();
+    if args.set.is_none() {
+        let tag = fsutil::sanitize_label(args.baseline.as_deref().unwrap_or(UPSTREAM_TAG));
+        let file = baseline::baseline_path(&golden, &tag, library::SET);
+        if file.is_file() {
+            chosen.push(library::SET);
+        } else {
+            println!(
+                "compare [{}]: not baselined (no {})",
+                library::SET,
+                file.display()
+            );
+            not_baselined.push(library::SET.to_string());
+        }
+    }
+    // The audio and the corpus are for the analysis sets only.
+    let analysis = if chosen.iter().any(|s| *s != library::SET) {
+        Some((args::audio_root()?, corpus::load(&golden)?))
+    } else {
+        None
+    };
     let mut code = exit::OK;
     let mut reports = Vec::new();
     for set in chosen {
-        let (report, set_code) = compare_set(set, args, &golden, &root, &corpus);
+        let (report, set_code) = match (set, &analysis) {
+            (library::SET, _) => library::compare(args, &golden),
+            (_, Some((root, corpus))) => compare_set(set, args, &golden, root, corpus),
+            _ => continue,
+        };
         print_set(&report);
         code = worst(code, set_code);
         reports.push(report);
@@ -241,6 +283,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
         sdk_version: SDK_VERSION,
         upstream_tag: UPSTREAM_TAG,
         sets: reports,
+        not_baselined,
     };
     fsutil::write_json(&target, &doc)?;
     println!("report: {}", target.display());

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Diff {
-    pub field: &'static str,
+    pub field: String,
     pub detail: String,
 }
 
@@ -24,7 +24,10 @@ const WAVE_MANY_TOL: u8 = 1;
 const GAIN_TOL: u16 = 1;
 
 fn push(out: &mut Vec<Diff>, field: &'static str, detail: String) {
-    out.push(Diff { field, detail });
+    out.push(Diff {
+        field: field.to_string(),
+        detail,
+    });
 }
 
 fn far(a: f64, b: f64, tol: f64) -> bool {
@@ -345,7 +348,7 @@ mod tests {
     }
 
     /// Fields reported for `base()` against `base()` after `f` changed the candidate.
-    fn fields(f: impl FnOnce(&mut FileAnalysis)) -> Vec<&'static str> {
+    fn fields(f: impl FnOnce(&mut FileAnalysis)) -> Vec<String> {
         let mut cand = base();
         f(&mut cand);
         compare(&FileOutcome::Analyzed(base()), &FileOutcome::Analyzed(cand))

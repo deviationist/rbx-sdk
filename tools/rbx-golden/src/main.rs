@@ -9,11 +9,15 @@ mod corpus;
 mod exit;
 mod files;
 mod fsutil;
+mod library;
 mod matching;
+mod pathmap;
 #[cfg(feature = "reference")]
 mod reference;
 mod runner;
 mod sets;
+#[cfg(test)]
+mod testlib;
 mod tolerance;
 
 use std::process::ExitCode;
@@ -22,8 +26,8 @@ const COMMANDS: [&str; 5] = ["corpus", "baseline", "compare", "reference", "agre
 
 const USAGE: &str = "usage: rbx-golden <corpus|baseline|compare|reference|agree> [flags]
   corpus   [--force]
-  baseline [--set default|rbxport] [--force]
-  compare  [--set default|rbxport] [--baseline <upstream-tag>] [--baseline-file <path>]
+  baseline [--set default|rbxport|library] [--force]
+  compare  [--set default|rbxport|library] [--baseline <upstream-tag>] [--baseline-file <path>]
            [--results-out <path>] [--label <name>]
   reference            (needs the `reference` feature)
   agree    [--label <name>]";
