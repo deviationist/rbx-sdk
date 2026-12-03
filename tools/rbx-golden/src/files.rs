@@ -1,6 +1,5 @@
 //! The golden files under `$RBX_GOLDEN_DIR`. They name private files and
 //! derive from copyrighted audio, so they are never committed.
-#![allow(dead_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::collections::BTreeMap;
