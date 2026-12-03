@@ -126,6 +126,16 @@ dev_last() {
   fi
 }
 
+# Stable release tags whose CLEAN verdict was mailed (`<tag>\t<commit>`),
+# written after the send. Absent file: seeded from the CLEAN v* verdicts
+# already in the cache, so an upgrade does not mail old verdicts.
+CLEAN_MAILED=$CANARY_STATE/clean-mailed.tsv
+if [ ! -f "$CLEAN_MAILED" ]; then
+  awk -F'\t' '$2 == "CLEAN" && $4 ~ /^v[0-9]/ { print $4 "\tseeded" }' "$VERDICTS" >"$CLEAN_MAILED"
+fi
+CLEAN_NEW=()
+CLEAN_TAGS=()
+
 # ---- building ------------------------------------------------------------
 
 BASELINE_HASH=""
@@ -383,6 +393,14 @@ for i in "${!CAND_REF[@]}"; do
         DEV_NEW=$V
         ;;
     esac
+  elif [ "$V" = CLEAN ] && [ "$adv" -eq 0 ] && [[ $ref =~ ^v[0-9] ]]; then
+    # A stable release tag, tested CLEAN: mail once per tag, on every run
+    # (cache hit or not), so a failed mail is retried. Recorded after the send.
+    if ! awk -F'\t' -v k="$ref" '$1 == k { f = 1 } END { exit !f }' "$CLEAN_MAILED"; then
+      want_mail=1
+      CLEAN_NEW+=("$ref"$'\t'"$commit")
+      CLEAN_TAGS+=("$ref")
+    fi
   elif [ "$cached" -eq 0 ] && { [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; }; then
     want_mail=1
   fi
@@ -416,20 +434,31 @@ cp "$report" "$CANARY_STATE/latest.txt"
 
 mail_failed=0
 if [ "${#MAIL_LINES[@]}" -gt 0 ]; then
+  subject="rbx-sdk canary: new verdicts"
+  if [ "${#CLEAN_TAGS[@]}" -gt 0 ] && [ "${#CLEAN_TAGS[@]}" -eq "${#MAIL_LINES[@]}" ]; then
+    clean_list=$(printf '%s, ' "${CLEAN_TAGS[@]}")
+    subject="rbx-sdk canary: upstream ${clean_list%, } tested CLEAN, ready to adopt"
+  fi
   {
     echo "New canary verdicts against pin $PIN_VAL:"
     echo
     printf '%s\n' "${MAIL_LINES[@]}"
     echo
+    if [ "${#CLEAN_TAGS[@]}" -gt 0 ]; then
+      echo "Tested CLEAN, ready to adopt:"
+      for t in "${CLEAN_TAGS[@]}"; do echo "  scripts/bump-upstream.sh $t"; done
+      echo
+    fi
     echo "Full report: $report"
     echo
     cat "$WORK/mailtail.txt" 2>/dev/null || true
-  } | notify "rbx-sdk canary: new verdicts" || mail_failed=1
+  } | notify "$subject" || mail_failed=1
 fi
 if [ "$mail_failed" -eq 1 ]; then
   log "mail failed: verdicts not cached, they will be retried"
   exit 30
 fi
+for entry in ${CLEAN_NEW[@]+"${CLEAN_NEW[@]}"}; do printf '%s\n' "$entry" >>"$CLEAN_MAILED"; done
 if [ -n "$DEV_NEW" ]; then printf '%s\n' "$DEV_NEW" >"$DEV_LAST"; fi
 for entry in ${PENDING[@]+"${PENDING[@]}"}; do printf '%s\n' "$entry" >>"$VERDICTS"; done
 
