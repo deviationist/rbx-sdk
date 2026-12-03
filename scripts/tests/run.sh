@@ -124,6 +124,7 @@ case $1 in
     esac
     exit "$(rc_for test "$ident")"
     ;;
+  fetch) exit "$(rc_for fetch "$ident")" ;;
   build) exit 0 ;;
   run)
     args=("$@")
@@ -399,6 +400,94 @@ case_dev_mails_on_verdict_change_only() {
   canary
   eq "$(mails)" 3 "CLEAN -> CLEAN: no mail"
   eq "$(cat "$T/state/canary/dev-last")" CLEAN "last dev verdict kept"
+}
+
+case_dev_recovery_mail_is_retried() {
+  setrc "compare.$(usha dev)@1.99.0" 10
+  canary
+  eq "$(mails)" 1 "dev CHANGED mailed"
+  dev_commit d2
+  setrc sendmail_rc 1
+  canary
+  eq "$RC" 30 "failed mail exits 30"
+  eq "$(cat "$T/state/canary/dev-last")" CHANGED "dev-last not advanced by a failed mail"
+  rm -f "$T/ctl/sendmail_rc"
+  canary
+  eq "$RC" 0 "retried"
+  has "$(report)" "dev .* CLEAN .*\[cached\]" "the retry is a cache hit"
+  eq "$(mails)" 3 "recovery mail attempted twice, sent once"
+  has "$(cat "$T"/ctl/mail/mail-2.txt)" "dev [0-9a-f]\{12\} CLEAN" "recovery mail names dev"
+  eq "$(cat "$T/state/canary/dev-last")" CLEAN "dev-last advanced after the send"
+  canary
+  eq "$(mails)" 3 "no further mail"
+}
+
+case_dev_first_clean_is_silent() {
+  canary
+  eq "$RC" 0 "clean"
+  eq "$(mails)" 0 "first-ever dev CLEAN sends nothing"
+  eq "$(cat "$T/state/canary/dev-last")" CLEAN "recorded"
+}
+
+case_dev_last_wins_over_the_cache() {
+  mkdir -p "$T/state/canary"
+  printf 'k\tCHANGED\tcode\tdev\n' >"$T/state/canary/verdicts.tsv"
+  echo CLEAN >"$T/state/canary/dev-last"
+  setrc "compare.$(usha dev)@1.99.0" 10
+  canary
+  eq "$(mails)" 1 "dev-last CLEAN, now CHANGED: mailed although the cache says CHANGED"
+}
+
+case_only_dev_follows_the_tag_rule() {
+  setrc "compare.$(usha dev)@1.99.0" 10
+  canary --only dev
+  eq "$RC" 10 "--only dev is not advisory"
+  eq "$(mails)" 1 "mailed as a tag would be"
+  if [ -e "$T/state/canary/dev-last" ]; then fail "--only dev must not touch dev-last"; else pass; fi
+}
+
+case_tag_mails_while_dev_stays_quiet() {
+  mkdir -p "$T/state/canary"
+  echo CHANGED >"$T/state/canary/dev-last"
+  setrc "compare.$(usha dev)@1.99.0" 10
+  setrc "compare.$(usha v1.12.0)@1.100.0" 10
+  canary
+  eq "$RC" 10 "tag CHANGED"
+  eq "$(mails)" 1 "one mail"
+  has "$(cat "$T"/ctl/mail/mail-0.txt)" "v1.12.0 [0-9a-f]\{12\} CHANGED" "mail names the tag"
+  hasnt "$(cat "$T"/ctl/mail/mail-0.txt)" "dev [0-9a-f]\{12\} " "dev stays out of the mail"
+  has "$(report)" "dev .* CHANGED" "dev still in the report"
+}
+
+case_fetch_failure_is_config_not_broken() {
+  s=$(usha v1.12.0)
+  setrc "fetch.$s" 1
+  canary --only v1.12.0
+  eq "$RC" 30 "a failed fetch is infrastructure"
+  has "$(report)" "CONFIG (network error while fetching dependencies)" "reported as CONFIG"
+  hasnt "$(report)" "BROKEN" "not BROKEN"
+  eq "$(calls 'cargo test')" 0 "tests not run without their dependencies"
+  eq "$(mails)" 0 "no mail"
+  eq "$(grep -c "v1.12.0" "$T/state/canary/verdicts.tsv")" 0 "nothing cached for the candidate"
+  eq "$(calls 'cargo fetch --locked')" 3 "control fetched once, the candidate's fetch tried twice"
+  # next night, the network is back: tested for real
+  rm -f "$T/ctl/fetch.$s"
+  canary --only v1.12.0
+  eq "$RC" 0 "retried and clean"
+  has "$(report)" "v1.12.0 .* CLEAN" "verdict now computed"
+}
+
+case_control_fetch_failure_is_30() {
+  setrc "fetch.v1.11.0" 1
+  canary --only v1.12.0
+  eq "$RC" 30 "control fetch failure -> 30"
+  eq "$(calls 'cargo update')" 0 "no candidate built"
+}
+
+case_missing_rbxport_baseline_is_30() {
+  rm "$T/golden/baselines/v1.11.0/rbxport.json"
+  canary --only v1.12.0
+  eq "$RC" 30 "rbxport.json missing -> 30"
 }
 
 case_dev_state_seeded_from_cache() {

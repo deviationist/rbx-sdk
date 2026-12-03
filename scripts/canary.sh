@@ -163,6 +163,14 @@ run_in_tree() {
   (cd "$tree" && CARGO_TARGET_DIR="$CANARY_CACHE/target-$chan" "$@") >>"$logf" 2>&1
 }
 
+fetch_deps() { # <tree> <channel> <logfile>: download every crate the lockfile needs
+  local tries
+  for tries in 1 2; do
+    if run_in_tree "$1" "$2" "$3" cargo fetch --locked; then return 0; fi
+  done
+  return 1
+}
+
 ensure_toolchain() { # <channel> <logfile>
   # Exact name: "<channel>" or "<channel>-<host triple>", never a longer name.
   if rustup toolchain list 2>/dev/null |
@@ -211,6 +219,7 @@ ensure_control() {
   tree=$WORK/control
   archive_to "$tree"
   ensure_toolchain "$PIN_CHANNEL" "$logf" || die 30 "cannot install toolchain $PIN_CHANNEL"
+  fetch_deps "$tree" "$PIN_CHANNEL" "$logf" || die 30 "cannot fetch dependencies for the control build; see $logf"
   compare_sets "$tree" "$PIN_CHANNEL" "$logf" control tag "$PIN_VAL" || r=$?
   if [ "$r" -ne 0 ]; then
     tail -n 20 "$logf" >&2 || true
@@ -261,6 +270,13 @@ eval_candidate() {
     fi
     return 0
   fi
+  # The SDK's pins test runs `cargo metadata --offline`, so every crate must be
+  # in the cache first. A failed download is infrastructure, not the candidate.
+  if ! fetch_deps "$tree" "$chan" "$LOGF"; then
+    V=CONFIG
+    CAUSE="network error while fetching dependencies"
+    return 0
+  fi
   if ! run_in_tree "$tree" "$chan" "$LOGF" cargo test --locked -p rbx-sdk; then
     CAUSE="cargo test failed"
     return 0
@@ -300,6 +316,10 @@ eval_candidate() {
     return 0
   fi
   cp "$tree/rust-toolchain.toml" "$tree2/rust-toolchain.toml"
+  if ! fetch_deps "$tree2" "$chan" "$LOGF"; then
+    CAUSE="undetermined (fetching dependencies failed)"
+    return 0
+  fi
   compare_sets "$tree2" "$chan" "$LOGF" pinon tag "$PIN_VAL" || r2=$?
   case $r2 in
     0) CAUSE=code ;;
@@ -352,23 +372,23 @@ for i in "${!CAND_REF[@]}"; do
   REPORT_LINES+=("$line")
   log "$line"
   want_mail=0
-  if [ "$cached" -eq 0 ]; then
-    if [ "$ref" = dev ] && [ "$adv" -eq 1 ]; then
-      # dev moves daily: mail only when its verdict differs from the last one.
-      case $V in
-        CLEAN | CHANGED | BROKEN)
-          prev=$(dev_last)
-          if [ "$V" != "$prev" ] && { [ -n "$prev" ] || [ "$V" != CLEAN ]; }; then want_mail=1; fi
-          DEV_NEW=$V
-          ;;
-      esac
-    elif [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; then
-      want_mail=1
-    fi
+  if [ "$ref" = dev ] && [ "$adv" -eq 1 ]; then
+    # dev moves daily: mail when its verdict differs from the last one sent,
+    # on every run (cache hit or not), so a failed mail is retried and a
+    # revert to an earlier sha is seen. dev-last is written after the send.
+    case $V in
+      CLEAN | CHANGED | BROKEN)
+        prev=$(dev_last)
+        if [ "$V" != "$prev" ] && { [ -n "$prev" ] || [ "$V" != CLEAN ]; }; then want_mail=1; fi
+        DEV_NEW=$V
+        ;;
+    esac
+  elif [ "$cached" -eq 0 ] && { [ "$V" = CHANGED ] || [ "$V" = BROKEN ]; }; then
+    want_mail=1
   fi
   if [ "$want_mail" -eq 1 ]; then
     MAIL_LINES+=("$line")
-    {
+    [ "$cached" -ne 0 ] || {
       failed=$(grep -E '^test .* FAILED$' "$LOGF" | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u || true)
       if [ -n "$failed" ]; then
         echo "--- failing tests ($ref)"
@@ -403,8 +423,8 @@ if [ "${#MAIL_LINES[@]}" -gt 0 ]; then
     echo
     echo "Full report: $report"
     echo
-    cat "$WORK/mailtail.txt"
-  } | notify "rbx-sdk canary: new CHANGED or BROKEN verdict" || mail_failed=1
+    cat "$WORK/mailtail.txt" 2>/dev/null || true
+  } | notify "rbx-sdk canary: new verdicts" || mail_failed=1
 fi
 if [ "$mail_failed" -eq 1 ]; then
   log "mail failed: verdicts not cached, they will be retried"

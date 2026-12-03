@@ -51,7 +51,10 @@ Only tags that look like `v<digit>...` or `triode-v<digit>...` are considered.
 
 Each candidate is built in a temp tree from `git archive HEAD` (the checkout
 is never touched): `pin_rewrite` with a `rev`, `cargo update -p rbl-analysis`,
-then two test runs, `cargo test --locked -p rbx-sdk` and
+`cargo fetch --locked` (the SDK's `pins` test runs `cargo metadata --offline`,
+so every crate must be in the cache first; a failed fetch is infrastructure:
+CONFIG, not cached, retried next run; the control and the cause-detection
+tree fetch the same way), then two test runs, `cargo test --locked -p rbx-sdk` and
 `cargo test --locked -p rbx-sdk --features rekordbox,test-support`, then
 `rbx-golden compare` for every golden set that has a baseline. Verdicts:
 
@@ -82,6 +85,14 @@ set. The nightly's `RBX_GOLDEN_MASTER_DB` must be the same frozen copy the
 baseline was made from; a fresh copy of a live library changes the results
 without any upstream change, and the control then fails (exit 30).
 
+**The nightly env needs it once `library.json` exists.** `rbx-golden compare
+--set library` exits 30 (a configuration error) when `RBX_GOLDEN_MASTER_DB` is
+unset, when the file's identity differs from the baseline's, or when
+`RBX_GOLDEN_PATH_MAP` differs. The canary's control would then fail with exit
+30 and no candidate gets a verdict. So `~/.config/rbx-sdk/env` must set
+`RBX_GOLDEN_MASTER_DB` (and `RBX_GOLDEN_PATH_MAP` if the baseline used one)
+before the library baseline lands.
+
 On CHANGED with a different toolchain than the pin's, the cause is found by
 building the pin with the candidate's toolchain: clean means `code`; changed
 means the candidate is compared with that result: clean is `toolchain`,
@@ -107,14 +118,22 @@ configuration or infrastructure (the worst non-advisory verdict wins).
 
 Mail: sent only for a **new** CHANGED or BROKEN verdict (one computed this
 run), as one message per run, advisory ones labelled. CLEAN, configuration
-errors and cached verdicts send nothing. **Exception, `dev` HEAD:** it moves
-daily, so a new sha with the same verdict as the last dev verdict sends
-nothing; mail goes out only when the verdict changes (CLEAN to CHANGED,
-CHANGED to BROKEN, BROKEN to CLEAN, ...), or for a first-ever CHANGED or
-BROKEN. Every dev result still goes in the report. The last dev verdict is
-`$RBX_STATE_DIR/canary/dev-last` (written after the mail went out); when the
-file is absent it is seeded from the newest `dev` line in `verdicts.tsv`. Mail uses `RBX_SENDMAIL -t -i` and
-`RBX_MAILTO`; with no recipient the text is printed instead.
+errors and cached verdicts send nothing.
+
+**Exception, `dev` HEAD** (advisory, as a nightly candidate; `--only dev`
+follows the rules above and leaves the state alone). It moves daily, so a new
+sha with the same verdict as the last dev verdict sends nothing. Mail goes out
+when the verdict changes (CLEAN to CHANGED, CHANGED to BROKEN, BROKEN to CLEAN,
+...), or for a first-ever CHANGED or BROKEN; a first-ever CLEAN sends nothing.
+The decision is made on every run from the current dev verdict against
+`$RBX_STATE_DIR/canary/dev-last`, cache hit or not, and `dev-last` is written
+only after the mail went out: a failed mail is retried on the next run, and a
+revert to an earlier sha is seen. Every dev result still goes in the report.
+When `dev-last` is absent it is seeded from the newest `dev` line in
+`verdicts.tsv`; once present it wins over that file.
+
+Mail uses `RBX_SENDMAIL -t -i` and `RBX_MAILTO`; with no recipient the text is
+printed instead.
 
 Target dirs: `$RBX_CACHE_DIR/canary/target-<toolchain>`, the newest
 `RBX_CANARY_KEEP_TARGETS` kept. Temp trees are removed on every exit path,
