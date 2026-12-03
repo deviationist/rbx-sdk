@@ -20,7 +20,7 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    /// The snake_case name the JSON uses.
+    /// The `snake_case` name the JSON uses.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
