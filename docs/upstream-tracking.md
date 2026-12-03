@@ -5,8 +5,8 @@ How the pinned upstream release is kept honest. Plan:
 `README.md`; placeholder values in `deploy/rbx-sdk.env.example`.
 
 The pin is every `rbl-*` line in the workspace `Cargo.toml` (the upstream
-URL `https://github.com/chrisle/rbxport.git`, same tag), `UPSTREAM_TAG` in `crates/rbx-sdk/src/version.rs` and
-`rust-toolchain.toml`. The `pins` test checks that they agree. One function,
+URL `https://github.com/chrisle/rbxport.git`, same tag), `UPSTREAM_TAG` in
+`crates/rbx-sdk/src/version.rs` and `rust-toolchain.toml`. The `pins` test checks that they agree. One function,
 `pin_rewrite` in `scripts/lib/common.sh`, rewrites all of them; the canary
 and the bump script both use it.
 

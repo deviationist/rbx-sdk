@@ -1245,6 +1245,129 @@ case_shellcheck() {
   fi
 }
 
+# ---- public-check ---------------------------------------------------------
+
+case_public_check() {
+  local g="$SCRIPTS/publish/public-check.py" r="$T/pc" out rc
+  local H="/ho""me" U="/Us""ers" R="/ro""ot"
+  mkdir -p "$r/.cargo" "$r/crates/a"
+  git init -q "$r"
+  good_tree() {
+    find "$r" -mindepth 1 -not -path "$r/.git" -not -path "$r/.git/*" -not -path "$r/.cargo" -not -path "$r/crates" -not -path "$r/crates/a" -delete
+    rm -f "$r/.cargo/config.toml" "$r/crates/a/Cargo.toml"
+    cp "$SCRIPTS/../COPYRIGHT" "$r/COPYRIGHT"
+    printf '[workspace]\nmembers = ["crates/a"]\n[workspace.package]\nlicense = "GPL-2.0-or-later"\n' >"$r/Cargo.toml"
+    printf '[package]\nname = "a"\nlicense.workspace = true\n[dependencies]\nx = { git = "https://example.test/x.git", tag = "v1" }\n' >"$r/crates/a/Cargo.toml"
+  }
+  pc() { git -C "$r" add -A; python3 "$g" --repo "$r" "$@" 2>&1; }
+  # one(<rule> <file> <content>): the file with that content yields exactly that rule
+  hit() { good_tree; mkdir -p "$(dirname "$r/$2")"; printf '%s\n' "$3" >"$r/$2"; out="$(pc)"; rc=$?
+    eq "$rc" 1 "$4: fails"; has "$out" "^$1 $2:" "$4: names the rule and file"; }
+  miss() { good_tree; mkdir -p "$(dirname "$r/$1")"; printf '%s\n' "$2" >"$r/$1"; out="$(pc)"; rc=$?
+    eq "$rc" 0 "$3: passes ($out)"; }
+
+  good_tree
+  out="$(pc)"; rc=$?
+  eq "$rc" 0 "a clean tree passes"
+  eq "$(python3 "$g" --bogus >/dev/null 2>&1; echo $?)" 2 "usage error exits 2"
+  eq "$(python3 "$g" --repo "$r" --allowlist "$T/none" >/dev/null 2>&1; echo $?)" 2 "a missing explicit allowlist exits 2"
+
+  # manifest-source
+  hit manifest-source crates/a/Cargo.toml 'x = { git = "ssh://git@host.test/x.git" }' "ssh git source"
+  hit manifest-source crates/a/Cargo.toml 'x = { git = "git@host.test:o/x.git" }' "scp-style git source"
+  hit manifest-source crates/a/Cargo.toml 'x = { git = "file:///tmp/x" }' "file git source"
+  hit manifest-source crates/a/Cargo.toml 'x = { git = "http://host.test/x.git" }' "plain http git source"
+  hit manifest-source crates/a/Cargo.toml 'x = { path = "../../../outside" }' "path leaving the repo"
+  hit manifest-source .cargo/config.toml '[patch."https://host.test/x.git"]' "patch table"
+  hit manifest-source .cargo/config.toml '[source.crates-io]' "source table"
+  hit manifest-source .cargo/config.toml 'x = { path = "../outside" }' "config path leaving the repo"
+  miss crates/a/Cargo.toml 'x = { git = "https://host.test/x.git", tag = "v1" }' "https git source"
+  miss crates/a/Cargo.toml 'x = { path = "../b" }' "path inside the repo"
+  miss crates/a/Cargo.toml '# git = "ssh://host.test/x.git"' "a commented source"
+  miss README.md 'clone git@host.test:o/x.git' "git@ in a doc (not a manifest)"
+  miss .cargo/config.toml '[net]
+git-fetch-with-cli = true' "net setting in the cargo config"
+
+  # lock-source
+  hit lock-source Cargo.lock 'source = "git+ssh://host.test/x.git#abc"' "ssh lock source"
+  hit lock-source Cargo.lock 'source = "registry+https://example.test/index"' "foreign registry"
+  miss Cargo.lock 'source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10.0.1abcdef"' "crates.io source and a checksum"
+  miss Cargo.lock 'source = "git+https://github.com/o/x.git?tag=v1#0123456789abcdef"' "https git lock source"
+
+  # home-path
+  hit home-path docs/a.md "see $H/bob/code" "home path"
+  hit home-path docs/a.md "in $U/bob/Music" "macOS home path"
+  hit home-path docs/a.md "at $R/.ssh" "root home path"
+  hit home-path docs/a.md 'at C:\Us''ers\bob\x' "Windows home path"
+  miss docs/a.md "see $H/<name>/code, \$HOME/.cache, ~/.config, \${HOME}/x" "placeholders and variables"
+
+  # private-ip
+  for pre in 10.1.2 172.16.0 172.31.255 192.168.1 100.64.0 169.254.1; do
+    hit private-ip docs/a.md "host $pre.7 here" "private $pre.7"
+  done
+  hit private-ip docs/a.md "addr f""d12:3456::1" "unique-local IPv6"
+  miss docs/a.md "version 10.0.1, 8.8.8.8, 172.32.0.1, 192.169.0.1, 1.10.1.2.3, 100.128.0.1" "versions and public addresses"
+
+  # sensitive-file
+  for f in .env .env.local .env.production prod.env a/id_rsa id_ed25519.pub k.pem k.key c.p12 c.pfx master.db master.db-wal x.sqlite3 x.db \
+           t.mp3 t.m4a t.flac t.wav t.aiff t.ogg t.opus CLAUDE.local.md .claude/agents/x.md .crew/crew; do
+    hit sensitive-file "$f" "x" "sensitive path $f"
+  done
+  miss rbx-sdk.env.example 'A=1' "an .env.example file"
+  miss .env.example 'A=1' "a .env.example file"
+  miss .env.sample 'A=1' "a .env.sample file"
+  hit manifest-source .cargo/config '[patch."https://host.test/x.git"]' "legacy cargo config"
+  hit home-path docs/a.md "cd $H/bob" "home path without a trailing slash"
+  hit home-path docs/a.md "cd $U/bob" "macOS home path without a trailing slash"
+  miss docs/a.md "see $H/<name> and $H/\$USER and ${H}x" "home placeholders without a slash"
+  good_tree; : >"$r/untracked.env"; out="$(python3 "$g" --repo "$r" 2>&1)"; rc=$?
+  eq "$rc" 0 "an untracked file is not checked"
+  miss docs/keyboard.md 'text about a key' "a doc with key in the text"
+
+  # licence
+  good_tree; rm "$r/COPYRIGHT"; out="$(pc)"; rc=$?
+  eq "$rc" 1 "missing COPYRIGHT fails"; has "$out" "^licence COPYRIGHT:" "missing COPYRIGHT named"
+  good_tree; printf 'GPL version 2 only\n' >"$r/COPYRIGHT"; out="$(pc)"; rc=$?
+  eq "$rc" 1 "COPYRIGHT without the sentence fails"; has "$out" "or later" "the sentence is named"
+  good_tree; sed -i 's/GPL-2.0-or-later/GPL-2.0-only/' "$r/Cargo.toml"; out="$(pc)"; rc=$?
+  eq "$rc" 1 "another licence fails"; has "$out" "^licence Cargo.toml:" "the manifest is named"
+  good_tree; printf '[workspace]\nmembers = ["crates/a"]\n' >"$r/Cargo.toml"; out="$(pc)"; rc=$?
+  eq "$rc" 1 "an unresolved workspace licence fails"; has "$out" "^licence crates/a/Cargo.toml:" "the member is named"
+
+  # allowlist: exempts only its glob and rule
+  good_tree; mkdir -p "$r/fx" "$r/other"; : >"$r/fx/t.mp3"; : >"$r/other/t.mp3"
+  printf 'fx/* | sensitive-file | generated tones\n' >"$T/al.txt"
+  out="$(pc --allowlist "$T/al.txt")"; rc=$?
+  eq "$rc" 1 "an allowlist does not cover other paths"; has "$out" "other/t.mp3" "the other path is still found"; hasnt "$out" "fx/t.mp3" "the listed path is exempt"
+  rm -r "$r/other"; out="$(pc --allowlist "$T/al.txt")"; rc=$?
+  eq "$rc" 0 "the glob exempts its path"
+  printf 'fx/* | home-path | wrong rule\n' >"$T/al.txt"
+  out="$(pc --allowlist "$T/al.txt")"; rc=$?
+  eq "$rc" 1 "an entry exempts only its rule"
+  printf 'fx/* | sensitive-file | ok\ngone/* | sensitive-file | nothing here\n' >"$T/al.txt"
+  out="$(pc --allowlist "$T/al.txt")"; rc=$?
+  eq "$rc" 1 "a stale entry fails"; has "$out" "stale" "the stale entry is named"
+  printf 'fx/* | sensitive-file |\n' >"$T/al.txt"
+  out="$(pc --allowlist "$T/al.txt")"; rc=$?
+  eq "$rc" 1 "an entry without a reason fails"; has "$out" "needs" "the format is stated"
+
+  # the real repo is clean
+  out="$(python3 "$g" --repo "$SCRIPTS/.." 2>&1)"; rc=$?
+  eq "$rc" 0 "this repo passes its own check ($out)"
+}
+
+# ---- no prompts, no config override ---------------------------------------
+
+case_git_env() {
+  has "$(grep -n 'GIT_TERMINAL_PROMPT=0' "$SCRIPTS/lib/common.sh")" "export GIT_TERMINAL_PROMPT=0" "common.sh exports GIT_TERMINAL_PROMPT=0"
+  has "$(grep -n 'GIT_TERMINAL_PROMPT=0' "$SCRIPTS/../Makefile")" "export GIT_TERMINAL_PROMPT=0" "the Makefile exports GIT_TERMINAL_PROMPT=0"
+  # No script may drop the machine's git settings (the runner's own line excepted).
+  local hits
+  hits="$(grep -rnE 'GIT_CONFIG_(GLOBAL|NOSYSTEM)' "$SCRIPTS" | grep -v "^$HERE/run.sh:" | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' || true)"
+  eq "$hits" "" "no script sets GIT_CONFIG_GLOBAL or GIT_CONFIG_NOSYSTEM"
+}
+
 # ---- runner ---------------------------------------------------------------
 
 only="${1:-}"
