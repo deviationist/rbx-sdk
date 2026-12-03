@@ -22,6 +22,17 @@ sources) is upstream's `field_sources`, `tag_key` and `tag_label` in
 `crates/rbl-db/src/import.rs`. This page does not restate it: it is
 upstream's to change, and the SDK follows the pin.
 
+Reading opens no file for writing and changes nothing, so a folder watcher
+(inotify and the like) sees no `close_write`, `modify` or `attrib` event. The
+`writable` answer uses `access(2)` for that reason.
+
+`format` comes from the file's content where lofty can tell, else its
+extension. `audio.rekordbox_file_type` comes from the extension (upstream's
+behaviour, except that a confirmed M4A codec overrides it), so a file named
+`.mp3` holding FLAC reads `format: flac` with file type 1. Both kinds of M4A
+are `format: m4a`; AAC versus ALAC is told by `rekordbox_file_type` 4 versus
+6. `aac` is a standalone ADTS file.
+
 `read_artwork(path)` returns the picture itself (front cover first, else the
 first picture) as bytes with a MIME type, for Rust callers. The JSON carries
 only its type, size and a 64-bit FNV-1a fingerprint (change detection, not
@@ -118,7 +129,12 @@ replacement is made.
 original owner) only when the file's folder hands its group on (the setgid
 bit, or a default POSIX ACL, `system.posix_acl_default`) **and** the
 replacement keeps the original's group, group-write bit and whole mode.
-Otherwise a file owned by another user is refused `foreign_owner`. On a shared
+Otherwise a file owned by another user is refused `foreign_owner`. `foreign_owner` therefore means
+"the folder does not hand its group on": no setgid bit and no POSIX default
+ACL. A folder on an NFSv4 mount carries `system.nfs4_acl` instead, which this
+rule does not count as handing the group on; whether NFSv4 inheritance should
+count is decided by the numbers the read-only probe finds on the real music
+mount. On a shared
 music folder files belong to different writers; group membership, not
 ownership, is what keeps them writable for all of them. As a pure function:
 `owner_ok(file_uid, file_gid, file_mode, runner_uid, runner_groups,
@@ -131,15 +147,18 @@ attribute is refused `extended_attributes`: the replacement would lose it.
 `system.*` names (for example `system.nfs4_acl`, present on every file of an
 NFS mount) never cause a refusal; the replacement gets the folder's inherited
 ACL. Names are read with `rustix::fs::listxattr` (no `unsafe`). A filesystem that
-answers `ENOTSUP` has no extended attributes: that means "none", not a
-refusal.
+answers `ENOTSUP` or `ENODATA` has no extended attributes: that means "none",
+not a refusal. Any other failure to list them (`EACCES`, `EIO`, a stale handle;
+for the folder's default ACL as well) refuses as `read_only`, since the
+replacement could not be shown to keep them.
 
 ## Refusals
 
 `write_precheck` runs the cheap checks in this order, and the first failing
-one decides: not an MP3, AIFF or FLAC by content, or ID3v2.2
-(`unsupported_format`); the file cannot be opened for writing, or the folder
-is not writable for this user (`read_only`); more than one link
+one decides: not an MP3, AIFF or FLAC by content, or an ID3v2 version
+other than 3 or 4 (`unsupported_format`); the file cannot be opened for
+reading, or it or its folder is not writable for this user (`read_only`,
+checked with `access(W_OK)`; nothing is opened for writing); more than one link
 (`hard_links`); the owner rule (`foreign_owner`); a `user.*` or `com.apple.*`
 attribute (`extended_attributes`). Otherwise it answers `Yes` with the tag
 kind (no tag counts as `id3v2.4` for MP3 and AIFF). It depends on who runs
