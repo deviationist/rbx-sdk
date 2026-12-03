@@ -20,7 +20,8 @@ use crate::version::TAGS_SCHEMA_VERSION;
 /// A missing path is `NotFound`; a directory or a file upstream does not
 /// import (by extension) is `Unsupported`; tags that do not parse are
 /// `Unreadable`. A panic inside the tag reader is `Internal`, not a crash.
-/// Reading changes nothing on disk.
+/// Reading changes nothing on disk and opens no file for writing, so a folder
+/// watcher sees no `close_write`, `modify` or `attrib` event.
 pub fn read_tags(path: &Path) -> Result<TagsRead, TagError> {
     check_readable(path)?;
     let tags = guarded(|| import::read_tags(path))?.map_err(map_import)?;
@@ -175,6 +176,62 @@ mod tests {
             assert_eq!(f.error.kind, ErrorKind::NotFound);
             assert!(f.path.ends_with(name));
         }
+    }
+
+    /// Reading must raise no write event: a watcher on the music folder takes
+    /// `IN_CLOSE_WRITE` for a change, and `read_tags` runs `write_precheck`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reading_raises_no_write_events() {
+        use crate::testing::{audio_fixture, Fixture};
+        use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+        use std::mem::MaybeUninit;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        let mut paths = Vec::new();
+        for (fixture, name) in [
+            (Fixture::Mp3, "a.mp3"),
+            (Fixture::Aiff, "a.aiff"),
+            (Fixture::Flac, "a.flac"),
+            (Fixture::Wav, "a.wav"),
+            (Fixture::M4aAac, "a.m4a"),
+        ] {
+            paths.push(audio_fixture(dir.path(), fixture, name).unwrap());
+        }
+        let watch = WatchFlags::CLOSE_WRITE | WatchFlags::MODIFY | WatchFlags::ATTRIB;
+        inotify::add_watch(&fd, dir.path(), watch).unwrap();
+
+        let drain = |fd: &rustix::fd::OwnedFd| -> Vec<ReadFlags> {
+            let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
+            let mut reader = inotify::Reader::new(fd, &mut buf);
+            let mut seen = Vec::new();
+            while let Ok(event) = reader.next() {
+                seen.push(event.events());
+            }
+            seen
+        };
+        // Writing the fixtures raised events of their own: clear them.
+        drain(&fd);
+
+        for path in &paths {
+            read_tags(path).unwrap();
+            read_artwork(path).unwrap();
+        }
+        assert_eq!(drain(&fd), Vec::<ReadFlags>::new());
+
+        // The control: the watch does see a write-mode open and close.
+        drop(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&paths[0])
+                .unwrap(),
+        );
+        let seen = drain(&fd);
+        assert!(
+            seen.iter().any(|f| f.contains(ReadFlags::CLOSE_WRITE)),
+            "the watch is blind: {seen:?}"
+        );
     }
 
     #[test]
