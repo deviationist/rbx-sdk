@@ -4,11 +4,15 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.2.0`. Phase 1 (analysis, compute only) and the read side of phase 2
-(tag reads and library reads, feature `rekordbox`) are built. **Tag writing is
-not available in this release**: `write_tags` and `write_tags_files` return an
-`unsupported` failure ("tag writing is not available in this release") and
-touch nothing. See `docs/plans/`.
+Status: `0.3.0`. Phase 1 (analysis, compute only), the read side of phase 2
+(tag reads and library reads, feature `rekordbox`) and path mapping are built.
+Path mapping works both ways: a library path to a local one (`local_path`, with
+a per-track `mapped` flag), a local path back to its library track (lookup by
+local path), and a stat-only path check that reports which library prefixes a
+map covers and which mapped files exist. **Tag writing is not available in this
+release**: `write_tags` and `write_tags_files` return an `unsupported` failure
+("tag writing is not available in this release") and touch nothing. See
+`docs/plans/`.
 
 ## Scope, in order
 
@@ -18,9 +22,10 @@ touch nothing. See `docs/plans/`.
    upstream and wait for it.)
 2. **Tags** (phase 2): read every field and the artwork. Writing, with a
    verified rewrite (new file built beside the original, audio compared, then
-   renamed), is designed but **not available in 0.2.0**. See `docs/tags.md`.
+   renamed), is designed but **not available in 0.3.0**. See `docs/tags.md`.
 3. **Library reads** (phase 2): queries against a copy of a `master.db`,
-   read-only. See `docs/library.md`.
+   read-only, with path mapping between library and local paths, lookup by
+   local path and the path check. See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.
@@ -128,6 +133,7 @@ read a dependency's `.cargo/config.toml`.
   field, and its versioning rule
 - `docs/tags.md`: tag reads and writes, the owner and xattr rules, refusals
 - `docs/library.md`: library reads, the copy rule, queries, the path map
+  (both directions, the `mapped` flag), lookup by local path, the path check
 - `docs/tag-probe.md`: the read-only probe of real files (placeholder)
 - `docs/plans/`: the plans
 - `docs/golden.md`: the golden tool (corpus, baseline, compare, reference, agree)
