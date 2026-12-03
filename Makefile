@@ -1,3 +1,5 @@
+export GIT_TERMINAL_PROMPT=0
+
 .PHONY: check test test-scripts fmt tag-probe helper \
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
         mirror-sync canary bump

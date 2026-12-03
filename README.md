@@ -117,7 +117,7 @@ Every variable, once. The same list with placeholder values is in
 | `RBX_GOLDEN_MASTER_DB` | rbx-golden `reference` | a **copy** of a `master.db`; never the live library |
 | `RBX_GOLDEN_PATH_MAP` | rbx-golden `reference` | `;`-separated `from=to` pairs: a library path prefix and the local prefix it maps to (`<library prefix>=<local prefix>`) |
 | `RBX_UPSTREAM_URL` | scripts | upstream repo; default its public GitHub URL |
-| `RBX_MIRROR_URL` | scripts | the mirror; default `ssh://git@github.com/deviationist/rbxport-mirror.git` |
+| `RBX_MIRROR_URL` | scripts | the maintainers' mirror, used by `mirror-sync`; default `ssh://git@github.com/deviationist/rbxport-mirror.git` |
 | `RBX_CACHE_DIR` | scripts | default `${XDG_CACHE_HOME:-$HOME/.cache}/rbx-sdk` (bare upstream clone, canary target dirs, temp trees) |
 | `RBX_STATE_DIR` | canary | default `${XDG_STATE_HOME:-$HOME/.local/state}/rbx-sdk` (verdict cache, reports) |
 | `RBX_SENDMAIL` | canary | a sendmail-compatible command, called as `<cmd> -t -i` with `To:` and `Subject:` headers; default `/usr/sbin/sendmail` |
@@ -126,11 +126,12 @@ Every variable, once. The same list with placeholder values is in
 
 ## Building
 
-Upstream crates come from the mirror over SSH, so cargo needs
-`git-fetch-with-cli = true` (set in `.cargo/config.toml`) and an SSH key that
-can read the mirror. Every build uses `--locked`.
+Upstream crates come from the public upstream repository over HTTPS; no key
+is needed. `git-fetch-with-cli = true` (set in `.cargo/config.toml`) stays:
+it is harmless here and consumers of a private fork need it. Every build uses
+`--locked`. Releases before `v0.4.1` need access to a private mirror.
 
-A project that depends on `rbx-sdk` by git over SSH needs the same
+A project that depends on `rbx-sdk` by git needs the same
 `[net] git-fetch-with-cli = true` in **its own** cargo config: cargo does not
 read a dependency's `.cargo/config.toml`.
 

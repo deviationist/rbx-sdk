@@ -4,11 +4,21 @@ How the pinned upstream release is kept honest. Plan:
 `docs/plans/phase-1-analysis.md`, slice S4. Variables: the table in
 `README.md`; placeholder values in `deploy/rbx-sdk.env.example`.
 
-The pin is every `rbl-*` line in the workspace `Cargo.toml` (same URL, same
-tag), `UPSTREAM_TAG` in `crates/rbx-sdk/src/version.rs` and
+The pin is every `rbl-*` line in the workspace `Cargo.toml` (the upstream
+URL `https://github.com/chrisle/rbxport.git`, same tag), `UPSTREAM_TAG` in `crates/rbx-sdk/src/version.rs` and
 `rust-toolchain.toml`. The `pins` test checks that they agree. One function,
 `pin_rewrite` in `scripts/lib/common.sh`, rewrites all of them; the canary
 and the bump script both use it.
+
+The mirror is not a build source. Its role is `mirror-sync`'s detection of a
+tag that moved or differs between upstream and the mirror.
+
+**Emergency line.** If upstream disappears or a tag is tampered with, builds
+can be pointed at the mirror for one command, with no change to any file or to
+global git config:
+`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.<mirror URL>.insteadOf GIT_CONFIG_VALUE_0=https://github.com/chrisle/rbxport.git cargo fetch --locked`.
+A warm cargo cache (checkouts already present) never contacts the remote, so
+the line has no effect there; a fresh cache fetches from the mirror.
 
 ## Scripts
 
@@ -263,9 +273,9 @@ both are merged and a baseline exists:
       half a beat).
    3. In a detached worktree of this repo, build the golden tool with every
       `rbl-*` crate from that copy:
-      `cargo build --release -p rbx-golden --config 'patch."<mirror URL>".rbl-analysis.path="<copy>/crates/rbl-analysis"'`,
+      `cargo build --release -p rbx-golden --config 'patch."https://github.com/chrisle/rbxport.git".rbl-analysis.path="<copy>/crates/rbl-analysis"'`,
       repeated for each `rbl-*` crate in `Cargo.lock` (check that no
-      `rbxport-mirror` source is left in the lockfile).
+      upstream source is left in the lockfile).
    4. `rbx-golden compare --set default --baseline <pin> --label positive-control`
       must exit 10. Remove the worktree and the copy afterwards.
 4. Record here which was used and the date.
