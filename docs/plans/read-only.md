@@ -122,9 +122,8 @@ nothing upstream can break.
 
 ## W: the whole round, one slice
 
-Branch `feat/read-only`. Agent: `builder`. Worktree `~/code/rbx-sdk-slot-1`.
-Runs beside rb-cli's C0 (two builds, the host's limit); rb-cli's slices A and
-L start building only after W has finished.
+Branch `feat/read-only`. Agent: `builder`. Independent of rb-cli's C0, so
+the two can be built in parallel; rb-cli's slices A and L follow.
 
 **One slice instead of C0 plus slices** (operator, 2026-12-03).
 Every file here is either the contract (the feature, `AccessMode`, the field,
@@ -226,15 +225,14 @@ touches analysis or the library read).
 ## Order and parallelism
 
 ```
-1. W (sdk slot-1)  ║  rb-cli C0                 two builds
-2. (W done)           rb-cli A ║ rb-cli L       two builds, rb-cli only
-3. version PR 0.4.0, tag v0.4.0                 alone
-4. rb-cli pin step (after rb-cli L merged)      alone
-5. rb-cli release 0.4.0                         alone
+1. W  ║  rb-cli C0
+2. rb-cli A ║ rb-cli L (after rb-cli C0)
+3. version PR 0.4.0, tag v0.4.0
+4. rb-cli pin step (after rb-cli L merged)
+5. rb-cli release 0.4.0
 ```
 
-- At most two builds at a time: W runs only beside rb-cli's C0, and rb-cli's
-  A and L wait for W to finish.
+- W and rb-cli's C0 touch different repos and can run in parallel.
 - Nothing in rb-cli waits for W except its pin step, which also waits for
   rb-cli's L to merge (rb-cli plan, *Order*).
 
