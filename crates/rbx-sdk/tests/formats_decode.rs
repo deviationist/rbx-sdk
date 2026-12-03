@@ -64,20 +64,20 @@ fn formats_holding_the_same_audio_decode_to_the_same_samples() {
         decode(Fixture::M4aAlac, "alac.m4a"),
         decode(Fixture::Flac, "a.flac"),
     );
-    assert!(!flac.samples.is_empty());
+    assert!(flac.samples.len() > 1_000);
     assert_eq!(alac, flac, "ALAC and FLAC hold the same 16-bit PCM");
 
     let (aiff, wav) = (
         decode(Fixture::Aiff, "a.aiff"),
         decode(Fixture::Wav, "a.wav"),
     );
-    assert!(!wav.samples.is_empty());
+    assert!(wav.samples.len() > 1_000);
     assert_eq!(aiff, wav, "AIFF and WAV hold the same 8-bit values");
 
     let (mp4, m4a) = (
         decode(Fixture::Mp4Aac, "aac.mp4"),
         decode(Fixture::M4aAac, "aac.m4a"),
     );
-    assert!(!m4a.samples.is_empty());
+    assert!(m4a.samples.len() > 1_000);
     assert_eq!(mp4, m4a, ".mp4 is a stream copy of the .m4a");
 }
