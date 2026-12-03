@@ -20,10 +20,6 @@ pub struct LibRow {
     pub key: Option<String>,
 }
 
-fn norm(s: &str) -> String {
-    s.replace('\\', "/")
-}
-
 fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -71,10 +67,13 @@ pub fn match_entry<'a>(
         return pick(hits, Rule::ContentId)
             .unwrap_or_else(|| Err(format!("missing: content_id {id} is not in the library")));
     }
-    let local = norm(local_path);
+    // Both sides through the SDK's normaliser: `apply` returns a normalised
+    // path when a pair matches, and `local_path` (`root.join(rel)`) may hold
+    // `//`, `./` or `..`.
+    let local = rbx_sdk::normalize(local_path);
     let hits = rows
         .iter()
-        .filter(|r| map.apply(&r.folder_path) == local)
+        .filter(|r| rbx_sdk::normalize(&map.apply(&r.folder_path)) == local)
         .collect();
     if let Some(done) = pick(hits, Rule::PathMap) {
         return done;
@@ -176,6 +175,25 @@ mod tests {
             matched(&e, "/audio/whatever/a.mp3", &rows, &PathMap::default()).unwrap(),
             ("2".into(), "name_size")
         );
+    }
+
+    #[test]
+    fn an_untidy_corpus_root_still_matches_by_path_map() {
+        let rows = [row("1", "/lib/x/a.mp3", 5), row("2", "/lib/y/a.mp3", 5)];
+        let map = PathMap::parse("/lib=/audio").unwrap();
+        for local in [
+            "/audio//x/a.mp3",
+            "/audio/./x/a.mp3",
+            "/mnt//..//audio/x/a.mp3",
+            "/audio/x//a.mp3",
+        ] {
+            let e = entry("x/a.mp3", 5, None);
+            assert_eq!(
+                matched(&e, local, &rows, &map).unwrap(),
+                ("1".into(), "path_map"),
+                "{local}"
+            );
+        }
     }
 
     #[test]
