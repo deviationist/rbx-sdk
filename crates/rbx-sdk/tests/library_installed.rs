@@ -58,4 +58,21 @@ fn the_installed_library_is_refused_and_a_copy_of_it_is_not() {
     assert_eq!(copy.info().tracks, 12);
     drop(copy);
     assert_eq!(fs::read(&other).unwrap(), before);
+
+    // A malformed options.json beside a real library: `detect()` fails, but
+    // the library rekordbox would use (the default folder under the home)
+    // is still the live one and is refused.
+    fs::write(&options_json, b"{ this is not json").unwrap();
+    assert!(rbl_db::detect().is_err());
+    let home = tempfile::tempdir().unwrap();
+    let live_dir = home.path().join("Library/Pioneer/rekordbox");
+    fs::create_dir_all(&live_dir).unwrap();
+    let live = live_dir.join("master.db");
+    fs::copy(&master, &live).unwrap();
+    std::env::set_var("HOME", home.path());
+    let err = LibraryCopy::open(&live, &options).unwrap_err();
+    assert_eq!(err.info().kind, ErrorKind::Refused, "{err}");
+    assert_eq!(fs::read(&live).unwrap(), before);
+    // Another copy is still fine.
+    assert!(LibraryCopy::open(&other, &options).is_ok());
 }

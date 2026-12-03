@@ -11,16 +11,18 @@ use crate::error::LibraryError;
 
 /// A cue summary of one track's cues.
 ///
-/// `hot_cues` counts the hot cues (a hot cue with an end is also a loop);
+/// `hot_cues` counts the distinct hot-cue slots, as many as `hot_letters` has
+/// letters (a hot cue with an end is also a loop);
 /// `memory_cues` counts memory entries (kind 0 and 4) with no end; `loops`
 /// counts every cue with an end, hot or memory; `active_loop` is a cue of
 /// kind 4.
 fn cue_summary(index: &rbl_index::Library, row: rbl_index::Row) -> CueSummary {
     let cues = index.cues_of(row);
+    let hot_letters = index.cues().hot_letters_of(row);
     let count = |keep: &dyn Fn(&rbl_index::Cue) -> bool| cues.iter().filter(|c| keep(c)).count();
     CueSummary {
-        hot_cues: u8::try_from(count(&|c| c.hot_letter().is_some())).unwrap_or(u8::MAX),
-        hot_letters: index.cues().hot_letters_of(row),
+        hot_cues: u8::try_from(hot_letters.chars().count()).unwrap_or(u8::MAX),
+        hot_letters,
         memory_cues: u16::try_from(count(&|c| c.is_memory() && c.out_ms == 0)).unwrap_or(u16::MAX),
         loops: u16::try_from(count(&|c| c.out_ms > 0)).unwrap_or(u16::MAX),
         active_loop: cues.iter().any(rbl_index::Cue::is_active_loop),
@@ -47,7 +49,7 @@ impl LibraryCopy {
                 .filter_map(|at| self.index.playlists().ids.get(at).map(ToString::to_string))
                 .collect();
             let playlists = self
-                .playlist_tree
+                .playlist_outline()
                 .iter()
                 .filter(|node| containing.contains(&node.id))
                 .map(|node| PlaylistRef {

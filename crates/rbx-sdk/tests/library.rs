@@ -1293,3 +1293,152 @@ fn path_mapping() {
     let d = copy.track("10005").unwrap();
     assert_eq!(d.summary.local_path, "/local/music/echo/cold-water.wav");
 }
+
+// ------------------------------------------------------ review fixes
+
+fn writer(f: &Fixture) -> rbl_db::Library {
+    let location = rbl_db::LibraryLocation {
+        master_db: f.master.clone(),
+        share_root: f.dir.path().join("share"),
+        passphrase: FIXTURE_PASSPHRASE.to_string(),
+        is_real_install: false,
+    };
+    rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite).unwrap()
+}
+
+#[test]
+fn analysed_is_read_the_way_upstream_reads_a_number() {
+    let f = fixture();
+    // NULL, a REAL with the lock bit (128.5) and an unparseable text.
+    writer(&f)
+        .connection()
+        .execute_batch(
+            "UPDATE djmdContent SET Analysed = NULL WHERE ID = '10000';
+             UPDATE djmdContent SET Analysed = 128.5 WHERE ID = '10001';
+             UPDATE djmdContent SET Analysed = 'abc' WHERE ID = '10004';",
+        )
+        .unwrap();
+    let copy = open(&f);
+    assert_eq!(copy.unparsed_ids(), 0);
+    let state = |i: usize| copy.track(&id_of(i)).unwrap().summary.analysis;
+    assert_eq!(
+        state(0),
+        AnalysisState {
+            analyzed: false,
+            locked: false,
+            has_analysis_file: true
+        }
+    );
+    assert_eq!(
+        state(1),
+        AnalysisState {
+            analyzed: true,
+            locked: true,
+            has_analysis_file: true
+        }
+    );
+    assert_eq!(
+        state(4),
+        AnalysisState {
+            analyzed: false,
+            locked: false,
+            has_analysis_file: true
+        }
+    );
+    assert_eq!(copy.tracks(&TrackQuery::default()).unwrap().total, 12);
+}
+
+#[test]
+fn a_track_with_a_non_numeric_id_is_counted() {
+    let f = fixture();
+    writer(&f)
+        .connection()
+        .execute_batch("UPDATE djmdContent SET ID = 'x-1' WHERE ID = '10011';")
+        .unwrap();
+    let copy = open(&f);
+    assert_eq!(copy.unparsed_ids(), 1);
+    assert_eq!(copy.info().tracks, 12);
+}
+
+#[test]
+fn a_hot_journal_beside_the_source_is_recovered_on_the_copy_only() {
+    let f = fixture();
+    let original = open(&f).tracks(&TrackQuery::default()).unwrap();
+    let w = writer(&f);
+    // A transaction that outgrows a tiny cache: pages reach the file (and
+    // the rollback journal is synced) before the commit.
+    w.connection()
+        .execute_batch(
+            "PRAGMA cache_size = 10;
+             BEGIN;
+             UPDATE djmdContent SET Title = hex(randomblob(200000));",
+        )
+        .unwrap();
+    let mut journal = f.master.clone().into_os_string();
+    journal.push("-journal");
+    let journal = PathBuf::from(journal);
+    assert!(journal.is_file(), "the writer's rollback journal exists");
+
+    // The crash image: the database as written so far and its journal.
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = source_dir.path().join("crashed.db");
+    fs::copy(&f.master, &source).unwrap();
+    let mut source_journal = source.clone().into_os_string();
+    source_journal.push("-journal");
+    let source_journal = PathBuf::from(source_journal);
+    fs::copy(&journal, &source_journal).unwrap();
+    drop(w);
+
+    let before = snapshot(source_dir.path());
+    assert_eq!(before.len(), 2);
+    let copy = LibraryCopy::open(&source, &options()).unwrap();
+    let page = copy.tracks(&TrackQuery::default()).unwrap();
+    assert_eq!(page, original, "the copy recovered to the committed state");
+    assert!(
+        !copy.temp_folder().join("master.db-journal").exists(),
+        "recovery consumed the copy's journal"
+    );
+    exercise(&copy);
+    drop(copy);
+    assert_eq!(
+        snapshot(source_dir.path()),
+        before,
+        "the source is as it was"
+    );
+}
+
+#[test]
+fn debug_never_shows_the_passphrase() {
+    let f = fixture();
+    let copy = open(&f);
+    let text = format!("{copy:?}");
+    assert!(!text.contains(FIXTURE_PASSPHRASE), "{text}");
+    assert!(text.contains("LibraryCopy"));
+}
+
+#[test]
+fn info_counts_agree_with_the_tree() {
+    let f = fixture();
+    let copy = open(&f);
+    let info = copy.info();
+    let tree = copy.playlists(false);
+    let kind = |k: PlaylistKind| tree.iter().filter(|n| n.kind == k).count();
+    assert_eq!(info.playlists, kind(PlaylistKind::Playlist));
+    assert_eq!(info.folders, kind(PlaylistKind::Folder));
+    assert_eq!(info.smart_playlists, kind(PlaylistKind::Smart));
+    assert_eq!(copy.playlists(false), tree);
+}
+
+#[test]
+fn hot_cues_count_the_slots_hot_letters_names() {
+    let f = fixture();
+    let copy = open(&f);
+    for i in 0..3 {
+        let c = copy.track(&id_of(i)).unwrap().cues;
+        assert_eq!(
+            usize::from(c.hot_cues),
+            c.hot_letters.chars().count(),
+            "track {i}"
+        );
+    }
+}

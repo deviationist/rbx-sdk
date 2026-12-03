@@ -37,12 +37,24 @@ pub(super) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, LibraryEr
     })
 }
 
-/// The installed library's `master.db`, as upstream finds it (through
-/// `RBXPORT_OPTIONS` when that is set); `None` when there is none, which is
-/// the normal case on a machine without Rekordbox.
-pub(super) fn detect_installed() -> Result<Option<PathBuf>, LibraryError> {
+/// The installed library's `master.db` paths, as upstream would open them:
+/// the one rekordbox is set to use (`locate::Sources::configured_master_db`:
+/// `masterDbDirectory`, else `options.json`'s `db-path`, else the default
+/// folder, which is the live path even when `options.json` is malformed) and
+/// what `rbl_db::detect()` resolves. Empty when this machine has no home to
+/// look in, which is the normal case on a machine without Rekordbox.
+pub(super) fn detect_installed() -> Result<Vec<PathBuf>, LibraryError> {
     guard("library detection", || {
-        rbl_db::detect().ok().map(|location| location.master_db)
+        let mut found = Vec::new();
+        if let Ok(sources) = rbl_db::locate::Sources::installed() {
+            found.push(sources.configured_master_db());
+        }
+        if let Ok(location) = rbl_db::detect() {
+            if !found.contains(&location.master_db) {
+                found.push(location.master_db);
+            }
+        }
+        found
     })
 }
 
@@ -94,23 +106,34 @@ pub(super) fn copy_library(source: &Path, dest: &Path) -> io::Result<PathBuf> {
     Ok(target)
 }
 
-/// Refuses the installed library. `installed` is what `rbl_db::detect()`
-/// found (`None` when it found nothing). Both paths are canonicalised, so a
-/// symlink or a `./` spelling of the live file is still the live file.
-pub(super) fn refuse_installed(
-    source: &Path,
-    installed: Option<&Path>,
-) -> Result<(), LibraryError> {
-    let Some(installed) = installed else {
-        return Ok(());
-    };
-    match (fs::canonicalize(source), fs::canonicalize(installed)) {
-        (Ok(a), Ok(b)) if a == b => Err(LibraryError::InstalledLibrary(format!(
+/// True when both paths name the same file: the same canonical path, or on
+/// unix the same device and inode (a hard link to the live file).
+fn same_file(a: &Path, b: &Path) -> bool {
+    if matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (fs::metadata(a), fs::metadata(b)) {
+            return x.dev() == y.dev() && x.ino() == y.ino();
+        }
+    }
+    false
+}
+
+/// Refuses the installed library. `installed` is what upstream found
+/// ([`detect_installed`]; empty when it found nothing). Both paths are
+/// canonicalised, so a symlink or a `./` spelling of the live file is still
+/// the live file, and on unix so is a hard link to it.
+pub(super) fn refuse_installed(source: &Path, installed: &[PathBuf]) -> Result<(), LibraryError> {
+    if installed.iter().any(|live| same_file(source, live)) {
+        return Err(LibraryError::InstalledLibrary(format!(
             "{} is the installed library: pass a copy of master.db, never the live file",
             source.display()
-        ))),
-        _ => Ok(()),
+        )));
     }
+    Ok(())
 }
 
 fn new_temp_dir(base: Option<&Path>) -> Result<TempDir, LibraryError> {
@@ -138,13 +161,13 @@ fn copy_error(source: &Path, e: io::Error) -> LibraryError {
 }
 
 /// Copies `source` into a private temp folder (under `temp_base`, or the
-/// system's) and opens that copy read-only. `installed` is the installed
-/// library to refuse. The folder is removed on every failure path (it is a
+/// system's) and opens that copy read-only. `installed` are the installed
+/// library paths to refuse. The folder is removed on every failure path (it is a
 /// [`TempDir`]).
 pub(super) fn open_copy(
     source: &Path,
     options: &LibraryOptions,
-    installed: Option<&Path>,
+    installed: &[PathBuf],
     temp_base: Option<&Path>,
 ) -> Result<Opened, LibraryError> {
     let metadata = fs::metadata(source).map_err(|e| copy_error(source, e))?;
@@ -248,18 +271,19 @@ mod tests {
         let b = dir.path().join("copy.db");
         fs::write(&a, b"x").unwrap();
         fs::write(&b, b"x").unwrap();
-        let refused = |source: &Path, installed: Option<&Path>| {
+        let refused = |source: &Path, installed: &[PathBuf]| {
             matches!(
                 refuse_installed(source, installed),
                 Err(LibraryError::InstalledLibrary(_))
             )
         };
-        assert!(refused(&a, Some(&a)));
-        assert!(refused(&a, Some(&dir.path().join("./master.db"))));
-        assert!(!refused(&b, Some(&a)));
-        assert!(!refused(&a, None));
+        assert!(refused(&a, std::slice::from_ref(&a)));
+        assert!(refused(&a, &[dir.path().join("./master.db")]));
+        assert!(refused(&a, &[b.clone(), a.clone()]));
+        assert!(!refused(&b, std::slice::from_ref(&a)));
+        assert!(!refused(&a, &[]));
         // An installed path that does not exist refuses nothing.
-        assert!(!refused(&a, Some(&dir.path().join("gone.db"))));
+        assert!(!refused(&a, &[dir.path().join("gone.db")]));
     }
 
     #[cfg(unix)]
@@ -270,8 +294,24 @@ mod tests {
         let link = dir.path().join("link.db");
         fs::write(&a, b"x").unwrap();
         std::os::unix::fs::symlink(&a, &link).unwrap();
-        let err = open_copy(&link, &options(), Some(&a), None).err().unwrap();
+        let err = open_copy(&link, &options(), std::slice::from_ref(&a), None)
+            .err()
+            .unwrap();
         assert!(matches!(err, LibraryError::InstalledLibrary(_)), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_to_the_installed_library_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("master.db");
+        let link = dir.path().join("hard.db");
+        fs::write(&a, b"x").unwrap();
+        fs::hard_link(&a, &link).unwrap();
+        assert!(matches!(
+            refuse_installed(&link, std::slice::from_ref(&a)),
+            Err(LibraryError::InstalledLibrary(_))
+        ));
     }
 
     #[test]
@@ -280,7 +320,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let junk = src.path().join("junk.db");
         fs::write(&junk, vec![0x5a_u8; 8192]).unwrap();
-        let err = open_copy(&junk, &options(), None, Some(base.path()))
+        let err = open_copy(&junk, &options(), &[], Some(base.path()))
             .err()
             .unwrap();
         assert!(matches!(err, LibraryError::Unreadable(_)), "{err}");
@@ -288,11 +328,17 @@ mod tests {
 
         // A refused open and a missing file never leave one either.
         let master = fixture_library(src.path(), &LibrarySpec::default()).unwrap();
-        assert!(open_copy(&master, &options(), Some(&master), Some(base.path())).is_err());
+        assert!(open_copy(
+            &master,
+            &options(),
+            std::slice::from_ref(&master),
+            Some(base.path())
+        )
+        .is_err());
         assert!(open_copy(
             &src.path().join("none.db"),
             &options(),
-            None,
+            &[],
             Some(base.path())
         )
         .is_err());
@@ -305,7 +351,7 @@ mod tests {
         let src = tempfile::tempdir().unwrap();
         let base = tempfile::tempdir().unwrap();
         let master = fixture_library(src.path(), &LibrarySpec::default()).unwrap();
-        let opened = open_copy(&master, &options(), None, Some(base.path())).unwrap();
+        let opened = open_copy(&master, &options(), &[], Some(base.path())).unwrap();
         assert_eq!(mode(opened.dir.path()), 0o700);
         assert_eq!(mode(&opened.dir.path().join("master.db")), 0o600);
         assert!(opened.dir.path().starts_with(base.path()));

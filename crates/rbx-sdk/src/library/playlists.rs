@@ -60,8 +60,13 @@ struct Entry {
 }
 
 /// The tree of playlists (or of histories), depth first, siblings by `Seq`
-/// (ties by library order), with every node's member ids.
-pub(super) fn build(index: &rbl_index::Library, history: bool) -> Vec<PlaylistNode> {
+/// (ties by library order), with every node's member ids and counts when
+/// `with_members` (an outline has neither).
+pub(super) fn build(
+    index: &rbl_index::Library,
+    history: bool,
+    with_members: bool,
+) -> Vec<PlaylistNode> {
     let entries: Vec<Entry> = {
         let list = if history {
             index.histories()
@@ -122,12 +127,16 @@ pub(super) fn build(index: &rbl_index::Library, history: bool) -> Vec<PlaylistNo
         }
         let entry = &entries[at];
         path.push(entry.name.clone());
-        let ids: Vec<String> = open_plain(index, entry.source.clone())
-            .rows
-            .iter()
-            .filter_map(|&row| index.ids.get(row as usize))
-            .map(ToString::to_string)
-            .collect();
+        // Evaluating a list (a smart playlist's rule especially) is the cost;
+        // an outline skips it.
+        let ids: Option<Vec<String>> = with_members.then(|| {
+            open_plain(index, entry.source.clone())
+                .rows
+                .iter()
+                .filter_map(|&row| index.ids.get(row as usize))
+                .map(ToString::to_string)
+                .collect()
+        });
         out.push(PlaylistNode {
             schema_version: LIBRARY_SCHEMA_VERSION,
             id: entry.id.to_string(),
@@ -136,8 +145,8 @@ pub(super) fn build(index: &rbl_index::Library, history: bool) -> Vec<PlaylistNo
             kind: entry.kind,
             path: path.clone(),
             position: entry.seq,
-            track_count: ids.len(),
-            track_ids: Some(ids),
+            track_count: ids.as_ref().map_or(0, Vec::len),
+            track_ids: ids,
         });
         for &child in children[at].iter().rev() {
             stack.push((child, path.clone()));

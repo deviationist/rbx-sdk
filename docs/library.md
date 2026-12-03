@@ -20,8 +20,11 @@ source is only read as bytes; the temp folder is removed when the
 `LibraryCopy` is dropped.
 
 The **installed library is refused** (`refused`, `InstalledLibrary`): when
-`source` is the same file as the one upstream's `rbl_db::detect()` finds,
-pass a copy, never the live file. A live library on another machine is not
+`source` is the same file (same canonical path, or on unix the same device and
+inode, so a hard link counts) as the library upstream would use: the one
+`rbl_db::locate::Sources::configured_master_db` names (rekordbox's
+configuration, else the default folder, even when `options.json` is
+malformed) or `rbl_db::detect()` finds. Pass a copy, never the live file. A live library on another machine is not
 detected as installed; the copy may fail to open, but the source is never
 written. As a second guard, `RBXPORT_TEST=1` makes `rbl-db` refuse a
 read-write open of a detected real library.
@@ -135,9 +138,17 @@ caller's configuration, never in this repository.
 - `playlists` on a track lists the plain and smart playlists that hold it,
   in tree order.
 - The playlist and history trees (with their member ids and counts) are built
-  once, when the copy opens, which is also when a smart playlist is evaluated.
-  `playlists()` and `histories()` return copies, with `track_ids` only on
-  request.
+  on first use (`playlists()`, `histories()`), which is when a smart playlist
+  is evaluated for them; `info()` and `tracks()` evaluate none. They return
+  copies, with `track_ids` only on request. A track's `playlists` come from
+  the same tree without member lists, plus upstream's own membership test.
+- `hot_cues` counts distinct hot-cue slots, as many as `hot_letters` has
+  letters.
+- `Analysed` is read as upstream's loader reads a numeric column (NULL is 0,
+  text and real values are parsed). A track whose id is not a number is read
+  by upstream as id 0; the copy counts them (`unparsed_ids`, doc-hidden).
+- `Debug` of a `LibraryCopy` shows the source, the track count and the temp
+  folder, never the passphrase.
 - A sort or search id that names no list is `UnknownPlaylist` (`not_found`),
   as is a playlist id given as a history id, and the other way round. A
   history folder opens empty.
