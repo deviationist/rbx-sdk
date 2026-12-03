@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: phase 1 (analysis) in progress. See `docs/plans/`.
+Status: phase 1 (analysis, compute only) is built. See `docs/plans/`.
 
 ## Scope, in order
 
@@ -74,8 +74,9 @@ read a dependency's `.cargo/config.toml`.
 
 - `docs/json-shape.md`: the JSON schema, field by field, and its versioning rule
 - `docs/plans/`: the plans
-- `docs/golden.md` and `docs/upstream-tracking.md` arrive with the golden tool
-  and the upstream-tracking slices
+- `docs/golden.md`: the golden tool (corpus, baseline, compare, reference, agree)
+- `docs/upstream-tracking.md`: mirror sync, the canary, bumping the pin, the
+  nightly unit and its post-merge setup
 
 ## Releasing
 
