@@ -16,7 +16,9 @@ pub enum ErrorKind {
     /// The options were rejected.
     InvalidOptions,
     /// The call was understood and declined on purpose: a write the SDK
-    /// refuses rather than risk a file, or the installed library.
+    /// refuses rather than risk a file, the installed library, or a lookup
+    /// by local path the SDK will not guess (several tracks match, or the
+    /// one that does cannot be addressed).
     Refused,
     /// A bug or an upstream failure.
     Internal,
@@ -183,6 +185,42 @@ pub enum LibraryError {
     UnknownTrack(String),
     #[error("no playlist with id `{0}`")]
     UnknownPlaylist(String),
+    /// A lookup by local path found no track.
+    #[error(
+        "no track at local path `{path}`{}",
+        if *.covered { "" } else { " (no path-map pair covers it)" }
+    )]
+    UnknownLocalPath {
+        /// The local path as given (lossy UTF-8).
+        path: String,
+        /// False only when a path map is set and no pair's `to` covers the
+        /// path, which the message then says. True otherwise, also when no
+        /// map is set: `map.is_empty() || map.covers_local(path)`.
+        covered: bool,
+    },
+    /// A lookup by local path matched more than one track. It is refused,
+    /// never guessed.
+    #[error(
+        "local path `{path}` matches {} tracks (ids {}): not guessed",
+        .ids.len(),
+        .ids.join(", ")
+    )]
+    AmbiguousLocalPath {
+        /// The local path as given (lossy UTF-8).
+        path: String,
+        /// Every matching track's id, in collection order.
+        ids: Vec<String>,
+    },
+    /// A lookup by local path matched one track whose id is not a number:
+    /// upstream's index reads such an id as 0, so the track's details cannot
+    /// be fetched. Refused rather than answered with another track.
+    #[error(
+        "the track at local path `{path}` has an id that is not a number, so it cannot be read"
+    )]
+    UnaddressableTrack {
+        /// The local path as given (lossy UTF-8).
+        path: String,
+    },
     #[error("invalid options: {0}")]
     InvalidOptions(String),
     #[error("io error: {0}")]
@@ -197,11 +235,14 @@ impl LibraryError {
     #[must_use]
     pub fn info(&self) -> ErrorInfo {
         let kind = match self {
-            Self::NotFound(_) | Self::UnknownTrack(_) | Self::UnknownPlaylist(_) => {
-                ErrorKind::NotFound
-            }
+            Self::NotFound(_)
+            | Self::UnknownTrack(_)
+            | Self::UnknownPlaylist(_)
+            | Self::UnknownLocalPath { .. } => ErrorKind::NotFound,
             Self::Unreadable(_) => ErrorKind::Unreadable,
-            Self::InstalledLibrary(_) => ErrorKind::Refused,
+            Self::InstalledLibrary(_)
+            | Self::AmbiguousLocalPath { .. }
+            | Self::UnaddressableTrack { .. } => ErrorKind::Refused,
             Self::InvalidOptions(_) => ErrorKind::InvalidOptions,
             Self::Io(e) => io_kind(e),
             Self::Internal(_) => ErrorKind::Internal,
@@ -312,6 +353,37 @@ mod tests {
                 false,
             ),
             (
+                LibraryError::UnknownLocalPath {
+                    path: "/local/a.mp3".into(),
+                    covered: true,
+                },
+                ErrorKind::NotFound,
+                false,
+            ),
+            (
+                LibraryError::UnknownLocalPath {
+                    path: "/elsewhere/a.mp3".into(),
+                    covered: false,
+                },
+                ErrorKind::NotFound,
+                false,
+            ),
+            (
+                LibraryError::AmbiguousLocalPath {
+                    path: "/local/a.mp3".into(),
+                    ids: vec!["10000".into(), "10001".into()],
+                },
+                ErrorKind::Refused,
+                false,
+            ),
+            (
+                LibraryError::UnaddressableTrack {
+                    path: "/local/a.mp3".into(),
+                },
+                ErrorKind::Refused,
+                false,
+            ),
+            (
                 LibraryError::InvalidOptions("x".into()),
                 ErrorKind::InvalidOptions,
                 true,
@@ -332,6 +404,40 @@ mod tests {
             assert_eq!(error.info().kind, kind, "{error}");
             assert_eq!(error.is_usage(), usage, "{error}");
         }
+    }
+
+    #[cfg(feature = "rekordbox")]
+    #[test]
+    fn local_path_errors_read_as_documented() {
+        let text = |e: LibraryError| e.to_string();
+        assert_eq!(
+            text(LibraryError::UnknownLocalPath {
+                path: "/local/music/a.mp3".into(),
+                covered: true,
+            }),
+            "no track at local path `/local/music/a.mp3`"
+        );
+        assert_eq!(
+            text(LibraryError::UnknownLocalPath {
+                path: "/elsewhere/a.mp3".into(),
+                covered: false,
+            }),
+            "no track at local path `/elsewhere/a.mp3` (no path-map pair covers it)"
+        );
+        assert_eq!(
+            text(LibraryError::AmbiguousLocalPath {
+                path: "/m/same.mp3".into(),
+                ids: vec!["10012".into(), "10013".into()],
+            }),
+            "local path `/m/same.mp3` matches 2 tracks (ids 10012, 10013): not guessed"
+        );
+        assert_eq!(
+            text(LibraryError::UnaddressableTrack {
+                path: "/local/music/a.mp3".into(),
+            }),
+            "the track at local path `/local/music/a.mp3` has an id that is not a number, \
+             so it cannot be read"
+        );
     }
 
     #[test]

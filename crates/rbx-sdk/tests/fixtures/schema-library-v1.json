@@ -73,6 +73,116 @@
     "source": "master-copy.db",
     "tracks": 12
   },
+  "local_failed_ambiguous": {
+    "candidates": [
+      "/library-prefix/music/alpha/same.mp3",
+      "/library-prefix/music/bravo/same.mp3",
+      "/m/same.mp3"
+    ],
+    "error": {
+      "kind": "refused",
+      "message": "local path `/m/same.mp3` matches 2 tracks (ids 10012, 10013): not guessed"
+    },
+    "ids": [
+      "10012",
+      "10013"
+    ],
+    "local_path": "/m/same.mp3",
+    "schema_version": 1,
+    "status": "failed"
+  },
+  "local_failed_not_found": {
+    "candidates": [
+      "/elsewhere/a.mp3"
+    ],
+    "error": {
+      "kind": "not_found",
+      "message": "no track at local path `/elsewhere/a.mp3` (no path-map pair covers it)"
+    },
+    "ids": [],
+    "local_path": "/elsewhere/a.mp3",
+    "schema_version": 1,
+    "status": "failed"
+  },
+  "local_failed_unaddressable": {
+    "candidates": [
+      "/library-prefix/music/a.mp3",
+      "/local/music/a.mp3"
+    ],
+    "error": {
+      "kind": "refused",
+      "message": "the track at local path `/local/music/a.mp3` has an id that is not a number, so it cannot be read"
+    },
+    "ids": [
+      "0"
+    ],
+    "local_path": "/local/music/a.mp3",
+    "schema_version": 1,
+    "status": "failed"
+  },
+  "local_found": {
+    "album": "Album",
+    "album_artist": "Album Artist",
+    "analysis": {
+      "analyzed": true,
+      "has_analysis_file": true,
+      "locked": false
+    },
+    "artist": "Artist",
+    "bit_depth": 16,
+    "bitrate_kbps": 320,
+    "bpm": 128.0,
+    "bpm_x100": 12800,
+    "color": "Pink",
+    "comment": "A comment",
+    "composer": "Composer",
+    "cues": {
+      "active_loop": true,
+      "hot_cues": 3,
+      "hot_letters": "ABD",
+      "loops": 1,
+      "memory_cues": 1
+    },
+    "date_added": "2026-01-05",
+    "date_created": "2026-01-01",
+    "disc_number": 2,
+    "duration_sec": 360,
+    "file_name": "a.mp3",
+    "file_size": 14400000,
+    "file_type": "mp3",
+    "genre": "House",
+    "id": "10000",
+    "key": "Am",
+    "label": null,
+    "library_path": "/library-prefix/music/a.mp3",
+    "local_path": "/music/a.mp3",
+    "lyricist": "Lyricist",
+    "mapped": true,
+    "message": "A message",
+    "mix_name": "Extended",
+    "original_artist": "Original Artist",
+    "play_count": 7,
+    "playlists": [
+      {
+        "id": "900002",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      }
+    ],
+    "position": 1,
+    "rating": 4,
+    "release_date": "1999-05-04",
+    "remixer": "Remixer",
+    "sample_rate": 44100,
+    "schema_version": 1,
+    "status": "found",
+    "title": "Mapped",
+    "track_number": 3,
+    "year": 1999
+  },
   "node_folder": {
     "id": "900001",
     "kind": "folder",
@@ -174,6 +284,176 @@
       }
     ]
   },
+  "path_report": {
+    "complete": false,
+    "files_checked": true,
+    "mapped": 10,
+    "pairs": [
+      {
+        "files": {
+          "error": 1,
+          "examples": [
+            {
+              "error": null,
+              "id": "10000",
+              "library_path": "/library-prefix/music/alpha/a.mp3",
+              "local_path": "/local/music/alpha/a.mp3",
+              "state": "present"
+            },
+            {
+              "error": null,
+              "id": "10002",
+              "library_path": "/library-prefix/music/bravo/b.flac",
+              "local_path": "/local/music/bravo/b.flac",
+              "state": "missing"
+            },
+            {
+              "error": null,
+              "id": "10005",
+              "library_path": "/library-prefix/music/echo/c.wav",
+              "local_path": "/local/music/echo/c.wav",
+              "state": "wrong_kind"
+            },
+            {
+              "error": "Permission denied (os error 13)",
+              "id": "10006",
+              "library_path": "/library-prefix/music/echo/d.m4a",
+              "local_path": "/local/music/echo/d.m4a",
+              "state": "error"
+            }
+          ],
+          "missing": 1,
+          "present": 4,
+          "wrong_kind": 1
+        },
+        "from": "/library-prefix/music",
+        "mount_point": true,
+        "root": "present",
+        "root_error": null,
+        "to": "/local/music",
+        "tracks": 7
+      },
+      {
+        "files": {
+          "error": 0,
+          "examples": [
+            {
+              "error": null,
+              "id": "10007",
+              "library_path": "/library-prefix/other/e.mp3",
+              "local_path": "/local/other/e.mp3",
+              "state": "missing"
+            }
+          ],
+          "missing": 2,
+          "present": 0,
+          "wrong_kind": 0
+        },
+        "from": "/library-prefix/other",
+        "mount_point": null,
+        "root": "missing",
+        "root_error": null,
+        "to": "/local/other",
+        "tracks": 2
+      },
+      {
+        "files": {
+          "error": 1,
+          "examples": [
+            {
+              "error": "Stale file handle (os error 116)",
+              "id": "10009",
+              "library_path": "/library-prefix/stale/f.mp3",
+              "local_path": "/local/stale/f.mp3",
+              "state": "error"
+            }
+          ],
+          "missing": 0,
+          "present": 0,
+          "wrong_kind": 0
+        },
+        "from": "/library-prefix/stale",
+        "mount_point": null,
+        "root": "error",
+        "root_error": "Stale file handle (os error 116)",
+        "to": "/local/stale",
+        "tracks": 1
+      }
+    ],
+    "path_map": "/library-prefix/music=/local/music;/library-prefix/other=/local/other;/library-prefix/stale=/local/stale",
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "schema_version": 1,
+    "shared_examples": [
+      {
+        "ids": [
+          "10000",
+          "10001"
+        ],
+        "local_path": "/local/music/alpha/a.mp3"
+      }
+    ],
+    "shared_local_paths": 1,
+    "source": "master-copy.db",
+    "stat_calls": 15,
+    "tracks": 14,
+    "unmapped": 3,
+    "unmapped_prefixes": [
+      {
+        "examples": [
+          {
+            "id": "10011",
+            "library_path": "C:\\Music\\Juliet\\b.wav"
+          }
+        ],
+        "prefix": "C:/Music",
+        "tracks": 2
+      },
+      {
+        "examples": [
+          {
+            "id": "10013",
+            "library_path": "no-slash.mp3"
+          }
+        ],
+        "prefix": "",
+        "tracks": 1
+      }
+    ],
+    "without_path": 1
+  },
+  "path_report_unchecked": {
+    "complete": true,
+    "files_checked": false,
+    "mapped": 11,
+    "pairs": [
+      {
+        "files": null,
+        "from": "/library-prefix",
+        "mount_point": null,
+        "root": null,
+        "root_error": null,
+        "to": "/local",
+        "tracks": 11
+      }
+    ],
+    "path_map": "/library-prefix=/local",
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "schema_version": 1,
+    "shared_examples": [],
+    "shared_local_paths": 0,
+    "source": "master-copy.db",
+    "stat_calls": 0,
+    "tracks": 11,
+    "unmapped": 0,
+    "unmapped_prefixes": [],
+    "without_path": 0
+  },
   "summary": {
     "album": "Album",
     "analysis": {
@@ -200,6 +480,62 @@
     "rating": 4,
     "schema_version": 1,
     "title": "One"
+  },
+  "summary_mapped": {
+    "album": "Album",
+    "analysis": {
+      "analyzed": true,
+      "has_analysis_file": true,
+      "locked": false
+    },
+    "artist": "Artist",
+    "bpm": 128.0,
+    "bpm_x100": 12800,
+    "color": "Pink",
+    "date_added": "2026-01-05",
+    "duration_sec": 360,
+    "file_name": "a.mp3",
+    "file_size": 14400000,
+    "file_type": "mp3",
+    "genre": "House",
+    "id": "10000",
+    "key": "Am",
+    "label": null,
+    "library_path": "/library-prefix/music/a.mp3",
+    "local_path": "/music/a.mp3",
+    "mapped": true,
+    "position": 1,
+    "rating": 4,
+    "schema_version": 1,
+    "title": "Mapped"
+  },
+  "summary_unmapped": {
+    "album": "Album",
+    "analysis": {
+      "analyzed": true,
+      "has_analysis_file": true,
+      "locked": false
+    },
+    "artist": "Artist",
+    "bpm": 128.0,
+    "bpm_x100": 12800,
+    "color": "Pink",
+    "date_added": "2026-01-05",
+    "duration_sec": 360,
+    "file_name": "a.mp3",
+    "file_size": 14400000,
+    "file_type": "mp3",
+    "genre": "House",
+    "id": "10011",
+    "key": "Am",
+    "label": null,
+    "library_path": "C:\\Music\\Juliet\\b.wav",
+    "local_path": "C:/Music/Juliet/b.wav",
+    "mapped": false,
+    "position": 1,
+    "rating": 4,
+    "schema_version": 1,
+    "title": "Unmapped"
   },
   "track_failed": {
     "error": {
@@ -322,6 +658,60 @@
     "schema_version": 1,
     "status": "found",
     "title": "Bare",
+    "track_number": null,
+    "year": null
+  },
+  "track_found_unmapped": {
+    "album": "Album",
+    "album_artist": null,
+    "analysis": {
+      "analyzed": true,
+      "has_analysis_file": true,
+      "locked": false
+    },
+    "artist": "Artist",
+    "bit_depth": 0,
+    "bitrate_kbps": 0,
+    "bpm": 128.0,
+    "bpm_x100": 12800,
+    "color": "Pink",
+    "comment": null,
+    "composer": null,
+    "cues": {
+      "active_loop": false,
+      "hot_cues": 0,
+      "hot_letters": "",
+      "loops": 0,
+      "memory_cues": 0
+    },
+    "date_added": "2026-01-05",
+    "date_created": null,
+    "disc_number": null,
+    "duration_sec": 360,
+    "file_name": "a.mp3",
+    "file_size": 14400000,
+    "file_type": "mp3",
+    "genre": "House",
+    "id": "10011",
+    "key": "Am",
+    "label": null,
+    "library_path": "C:\\Music\\Juliet\\b.wav",
+    "local_path": "C:/Music/Juliet/b.wav",
+    "lyricist": null,
+    "mapped": false,
+    "message": null,
+    "mix_name": null,
+    "original_artist": null,
+    "play_count": 0,
+    "playlists": [],
+    "position": 1,
+    "rating": 4,
+    "release_date": null,
+    "remixer": null,
+    "sample_rate": 0,
+    "schema_version": 1,
+    "status": "found",
+    "title": "Unmapped",
     "track_number": null,
     "year": null
   }

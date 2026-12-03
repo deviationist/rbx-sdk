@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::ErrorInfo;
+use crate::error::{ErrorInfo, LibraryError};
 use crate::path_map::PathMap;
 use crate::tags::AudioFormat;
 
@@ -102,6 +102,10 @@ pub struct TrackSummary {
     pub library_path: String,
     /// `library_path` through the path map (unchanged when no pair matches).
     pub local_path: String,
+    /// Whether a pair of the path map matched `library_path`. Absent when no map is
+    /// set and for a track with an empty library path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped: Option<bool>,
     pub analysis: AnalysisState,
 }
 
@@ -209,9 +213,243 @@ pub struct LookupFailure {
     pub error: ErrorInfo,
 }
 
+/// How [`LibraryCopy::check_paths`](super::LibraryCopy::check_paths) runs.
+/// Start from [`Default`] and set the fields that differ.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathCheckOptions {
+    /// Stat the mapped files and their folders. `false` stats no mapped file
+    /// or folder: the report then says only which prefixes the map covers.
+    /// Default `true`.
+    pub stat_files: bool,
+    /// How many leading folders of an unmapped path's parent folder make its
+    /// prefix. Default 2 (`/Volumes/<DRIVE>`, `C:/Music`); 0 is invalid.
+    pub prefix_depth: usize,
+    /// How many examples to keep: per pair and state, per unmapped prefix,
+    /// and of shared local paths. Default 3; 0 keeps none.
+    pub examples: usize,
+}
+
+impl Default for PathCheckOptions {
+    fn default() -> Self {
+        Self {
+            stat_files: true,
+            prefix_depth: 2,
+            examples: 3,
+        }
+    }
+}
+
+impl PathCheckOptions {
+    /// `InvalidOptions` (a usage error) for a `prefix_depth` of 0. A head can
+    /// call it before it opens anything.
+    pub fn validate(&self) -> Result<(), LibraryError> {
+        if self.prefix_depth == 0 {
+            return Err(LibraryError::InvalidOptions(
+                "prefix_depth must be at least 1".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What a stat said about a path.
+///
+/// A file: `wrong_kind` = exists, not a regular file. A pair's root:
+/// `wrong_kind` = exists, not a folder (its tracks then count `missing`).
+/// `error` is any other failure of the stat (permission denied, a timeout);
+/// the message is beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathState {
+    Present,
+    Missing,
+    WrongKind,
+    Error,
+}
+
+/// What the path map covers of a library, and whether the mapped files are
+/// there. `complete` is information only: no exit code follows from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PathReport {
+    pub schema_version: u32,
+    /// The `master.db` given.
+    pub source: String,
+    /// The map's spec (its `Display`), `""` when empty.
+    pub path_map: String,
+    /// No unmapped track, and, when files were checked, no `missing`,
+    /// `wrong_kind` or `error` in any pair. Tracks without a path and shared
+    /// local paths do not count against it.
+    pub complete: bool,
+    /// `without_path + mapped + unmapped`.
+    pub tracks: usize,
+    /// Tracks whose library path is empty.
+    pub without_path: usize,
+    pub mapped: usize,
+    pub unmapped: usize,
+    /// False when `stat_files` was off: no mapped file or folder was stat'ed.
+    pub files_checked: bool,
+    /// How many stat calls the check made.
+    pub stat_calls: usize,
+    /// Every pair in map order, also those no track uses.
+    pub pairs: Vec<PairReport>,
+    /// Most tracks first, then by prefix.
+    pub unmapped_prefixes: Vec<UnmappedPrefix>,
+    /// Local paths that two or more mapped tracks land on.
+    pub shared_local_paths: usize,
+    /// By local path.
+    pub shared_examples: Vec<SharedLocalPath>,
+    pub provenance: LibraryProvenance,
+}
+
+/// One pair of the path map in a [`PathReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PairReport {
+    /// As stored in the map.
+    pub from: String,
+    /// As stored in the map.
+    pub to: String,
+    /// Tracks this pair maps (0 for a pair another one shadows).
+    pub tracks: usize,
+    /// The pair's local folder (`to`, in normal form). `None` when files
+    /// were not checked.
+    pub root: Option<PathState>,
+    /// The stat's message when `root` is `error`.
+    pub root_error: Option<String>,
+    /// Whether the root's device differs from its parent folder's. `None`
+    /// unless the root is present (and where the platform has no device id).
+    pub mount_point: Option<bool>,
+    /// `None` when files were not checked.
+    pub files: Option<FileCounts>,
+}
+
+/// A pair's mapped tracks by what a stat said about their local files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FileCounts {
+    pub present: usize,
+    pub missing: usize,
+    pub wrong_kind: usize,
+    pub error: usize,
+    /// Up to `examples` per state, in collection order.
+    pub examples: Vec<FileExample>,
+}
+
+/// One mapped track's file in a [`FileCounts`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FileExample {
+    pub id: String,
+    pub library_path: String,
+    pub local_path: String,
+    pub state: PathState,
+    /// The stat's message when `state` is `error` (or `not checked: ...` for
+    /// a track the check gave up on).
+    pub error: Option<String>,
+}
+
+/// Unmapped tracks that share the leading folders of their path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct UnmappedPrefix {
+    /// The first `prefix_depth` folders of the paths' parent folder, in
+    /// normal form; `""` for a path with no folder.
+    pub prefix: String,
+    pub tracks: usize,
+    /// Up to `examples`, in collection order.
+    pub examples: Vec<TrackPath>,
+}
+
+/// A track and its library path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct TrackPath {
+    pub id: String,
+    pub library_path: String,
+}
+
+/// A local path that several mapped tracks land on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SharedLocalPath {
+    pub local_path: String,
+    /// In collection order.
+    pub ids: Vec<String>,
+}
+
+/// What looking up one track by its local path gave. The `status` field
+/// tells the two apart; `found` is the same object as [`TrackOutcome`]'s.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum LocalTrackOutcome {
+    Found(TrackDetails),
+    Failed(LocalLookupFailure),
+}
+
+/// A local path that could not be looked up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct LocalLookupFailure {
+    pub schema_version: u32,
+    /// As given, lossy UTF-8.
+    pub local_path: String,
+    pub error: ErrorInfo,
+    /// The library paths that were tried: `PathMap::reverse` of the local
+    /// path.
+    pub candidates: Vec<String>,
+    /// Ambiguous: every matching track's id. Unaddressable: the one row's id
+    /// as the index reads it. Otherwise empty.
+    pub ids: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_check_options_default_and_validate() {
+        let options = PathCheckOptions::default();
+        assert!(options.stat_files);
+        assert_eq!(options.prefix_depth, 2);
+        assert_eq!(options.examples, 3);
+        assert!(options.validate().is_ok());
+
+        let least = PathCheckOptions {
+            stat_files: false,
+            prefix_depth: 1,
+            examples: 0,
+        };
+        assert!(least.validate().is_ok(), "0 examples and depth 1 are fine");
+
+        let bad = PathCheckOptions {
+            prefix_depth: 0,
+            ..PathCheckOptions::default()
+        };
+        let error = bad.validate().unwrap_err();
+        assert!(matches!(error, LibraryError::InvalidOptions(_)), "{error}");
+        assert!(error.is_usage());
+        assert_eq!(
+            error.to_string(),
+            "invalid options: prefix_depth must be at least 1"
+        );
+    }
+
+    #[test]
+    fn path_states_have_their_json_names() {
+        let names: Vec<serde_json::Value> = [
+            PathState::Present,
+            PathState::Missing,
+            PathState::WrongKind,
+            PathState::Error,
+        ]
+        .iter()
+        .map(|s| serde_json::to_value(s).unwrap())
+        .collect();
+        assert_eq!(names, ["present", "missing", "wrong_kind", "error"]);
+    }
 
     #[test]
     fn debug_never_prints_the_passphrase() {

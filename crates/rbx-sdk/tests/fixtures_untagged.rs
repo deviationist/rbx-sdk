@@ -87,15 +87,15 @@ fn the_flac_vorbis_comment_has_zero_fields_and_no_picture() {
 }
 
 #[test]
-fn both_m4a_have_no_ilst_items() {
+fn the_m4a_and_mp4_have_no_ilst_items() {
     use lofty::config::ParseOptions;
     use lofty::file::AudioFile;
     use lofty::mp4::Mp4File;
-    for which in [Fixture::M4aAac, Fixture::M4aAlac] {
+    for which in [Fixture::M4aAac, Fixture::M4aAlac, Fixture::Mp4Aac] {
         let b = audio_fixture_bytes(which);
         assert_eq!(&b[4..8], b"ftyp");
         // ffmpeg leaves an empty `ilst` atom (an 8-byte header, no items) in
-        // the AAC file: allowed; an `ilst` with a body is not.
+        // the AAC files: allowed; an `ilst` with a body is not.
         if let Some(at) = b.windows(4).position(|w| w == b"ilst") {
             let size = u32::from_be_bytes(b[at - 4..at].try_into().unwrap());
             assert_eq!(size, 8, "{which:?}: an ilst atom with items");
@@ -117,7 +117,34 @@ fn every_fixture_is_small_and_the_set_is_under_200_kb() {
         Fixture::Wav,
         Fixture::M4aAac,
         Fixture::M4aAlac,
+        Fixture::Mp4Aac,
     ];
+    // 154,344 bytes with the `.mp4` (9,422 bytes): still inside the budget.
     let total: usize = all.iter().map(|f| audio_fixture_bytes(*f).len()).sum();
     assert!(total < 200_000, "{total} bytes");
+}
+
+/// The `.mp4` is the `.m4a`'s AAC in another container (a stream copy): the
+/// audio data, `mdat`'s body, is the same bytes in both.
+#[test]
+fn the_mp4_holds_the_m4as_audio_bytes() {
+    fn mdat(bytes: &[u8]) -> &[u8] {
+        let mut at = 0;
+        while at + 8 <= bytes.len() {
+            let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8, "a top-level atom with a 32-bit size");
+            if &bytes[at + 4..at + 8] == b"mdat" {
+                return &bytes[at + 8..at + size];
+            }
+            at += size;
+        }
+        panic!("no mdat atom");
+    }
+    let m4a = mdat(audio_fixture_bytes(Fixture::M4aAac));
+    let mp4 = mdat(audio_fixture_bytes(Fixture::Mp4Aac));
+    assert!(m4a.len() > 4_000, "{}", m4a.len());
+    assert_eq!(mp4, m4a);
+    // And it is an MP4 by its brand, not an M4A.
+    assert_eq!(&audio_fixture_bytes(Fixture::Mp4Aac)[8..12], b"isom");
+    assert_eq!(&audio_fixture_bytes(Fixture::M4aAac)[8..12], b"M4A ");
 }

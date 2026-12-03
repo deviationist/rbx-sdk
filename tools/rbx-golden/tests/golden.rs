@@ -831,6 +831,76 @@ fn library_baseline_compare_and_change_detection() {
     );
 }
 
+/// `mapped` is not compared: a baseline written by SDK 0.2.0 (no such key)
+/// and one that has the key on every track both compare clean against the
+/// same library, and a real change beside the key is still CHANGED.
+#[test]
+fn library_compare_ignores_mapped_and_still_sees_a_real_change() {
+    need_library!();
+    let env = Env::new();
+    let master = fixture_master(&env);
+    let map = "/library-prefix=/local";
+    let compare = || env.run_lib(&master, Some(map), &["compare", "--set", "library"]);
+    let made = env.run_lib(&master, Some(map), &["baseline", "--set", "library"]);
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    let file = env.baseline_file("library");
+    assert_eq!(read(&file)["tracks"].as_object().unwrap().len(), 12);
+
+    let set_mapped = |value: Option<Value>| {
+        let mut b = read(&file);
+        for (_, track) in b["tracks"].as_object_mut().unwrap() {
+            let track = track.as_object_mut().unwrap();
+            match &value {
+                Some(v) => track.insert("mapped".into(), v.clone()),
+                None => track.remove("mapped"),
+            };
+        }
+        write(&file, &b);
+        b
+    };
+
+    // A 0.2.0-shaped file: no track has the key.
+    let old = set_mapped(None);
+    assert!(old["tracks"]
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|t| t.get("mapped").is_none()));
+    assert_eq!(old["version"], json!(1));
+    let clean = compare();
+    assert_eq!(clean.code, 0, "{}{}", clean.out, clean.err);
+    assert!(clean.out.contains("compared 12 tracks"), "{}", clean.out);
+
+    // Every track says `mapped`, true or false: still clean.
+    for flag in [true, false] {
+        set_mapped(Some(json!(flag)));
+        let r = compare();
+        assert_eq!(r.code, 0, "mapped {flag}: {}{}", r.out, r.err);
+        assert!(!r.out.contains("mapped"), "{}", r.out);
+    }
+
+    // A real change beside the key: CHANGED, naming that field only.
+    let mut b = set_mapped(Some(json!(true)));
+    let id = b["tracks"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    b["tracks"][&id]["bpm_x100"] = json!(1);
+    write(&file, &b);
+    let changed = compare();
+    assert_eq!(changed.code, 10, "{}{}", changed.out, changed.err);
+    assert!(
+        changed.out.contains(&format!("track {id} ")),
+        "{}",
+        changed.out
+    );
+    assert!(changed.out.contains("track.bpm_x100"), "{}", changed.out);
+    assert!(!changed.out.contains("track.mapped"), "{}", changed.out);
+}
+
 #[test]
 fn library_joins_the_unqualified_baseline_and_compare() {
     need_library!();

@@ -1,13 +1,21 @@
 # Library reads
 
 Reading a `master.db`: list, search and sort tracks, list playlists, folders
-and histories with their tracks, and give one track's details. Read only.
+and histories with their tracks, and give one track's details; with a path
+map, also find a track from a local file and check which paths the map
+covers. Read only.
 Feature `rekordbox`; the code is `crates/rbx-sdk/src/library/`, the JSON shape
 is in `json-shape.md` (*Library*). Phase 2 plan:
 `plans/phase-2-tags-library.md`.
 
-Status of this page: implemented (slice S3). Tests: `tests/library.rs`,
-`tests/library_installed.rs` and the unit tests in `src/library/`.
+Status of this page: the reads are implemented (phase 2, slice S3). Tests:
+`tests/library.rs`, `tests/library_installed.rs` and the unit tests in
+`src/library/`. The path map in both directions, the mapped flag, the lookup
+by local path and the path check are the path mapping round
+(`plans/path-mapping.md`, SDK `0.3.0`). In `0.3.0-alpha.1`, the contract
+release, the map and its normaliser are complete, but the mapped flag is
+never set and the lookup and the path check return an `internal` error ("not
+implemented in the contract release").
 
 ## The copy rule
 
@@ -54,19 +62,317 @@ test fixture) names it. A wrong passphrase is `unreadable`.
 
 `LibraryOptions.path_map` turns a library path into a local one:
 `;`-separated `from=to` pairs, each a library path prefix and the local prefix
-it maps to (`<library prefix>=<local prefix>`). A pair matches on a folder
-boundary (`/a/b` matches `/a/b/c`, not `/a/bc`); the longest match wins;
-backslashes read as `/`; a path no pair matches is unchanged.
+it maps to (`<library prefix>=<local prefix>`). It is opt-in: with no map,
+nothing in this section changes any output.
 
 `PathMap::parse` returns a typed `PathMapError` (`NotAPair`, `EmptySide`; its
 text reads `path map: ...`). Several maps merge with `PathMap::parse_many`
 (one spec per `--path-map` flag, each itself `;`-separated, in order) or
-`PathMap::extend`; of two pairs with equally long `from` that match a path,
-the later one wins.
+`PathMap::extend`. The pairs are stored and printed as given, with
+backslashes read as `/` (`Display`, `PathMap::pairs`); they are compared in
+their normal form (below).
 
 Each track reports two paths: `library_path`, the path the library resolves
-on this machine (through upstream's drive mapping, Dropbox and cloud copies),
-and `local_path`, that path through the map.
+on this machine, and `local_path`, that path through the map.
+
+The code is `crates/rbx-sdk/src/path_map.rs` (it needs no feature); its tests
+hold the tables and the two properties below.
+
+### Where `library_path` comes from
+
+`LibraryCopy::open` loads the index through upstream, which resolves every
+row's stored path **on the machine that reads the copy**
+(`rbl_db::Library::track_paths`, `TrackPaths::resolve`):
+
+- the library's drive substitution;
+- for a cloud-library path (`/contents_<id>/...`), this machine's Dropbox
+  folder (rekordbox's setting, else `~/.dropbox/info.json`), when it has one;
+- for the library's own cloud-shared tracks, a look at which copy of the file
+  is on this machine (`Path::is_file`). This is the one place where opening a
+  copy touches the file system outside the copy.
+
+So the same copy can report different `library_path`s on the machine that
+built the library and on another one. The map is written for the machine
+that runs it, against the paths **that** machine reports: the path check
+(*Path check*, below) lists them by prefix.
+
+### The normal form
+
+Every comparison of two paths goes through one function,
+`path_map::normalize`. It works on the text alone: no file system access, no
+symlink resolution.
+
+- Backslashes read as `/`.
+- Runs of `/` become one.
+- `.` segments are dropped.
+- `..` removes the segment before it. At the root it is dropped; at the
+  start of a relative path it is kept.
+- A trailing `/` is dropped, except the root `/` itself.
+
+| Path | Normal form |
+|---|---|
+| `/library-prefix/music//a/./b/../x.mp3` | `/library-prefix/music/a/x.mp3` |
+| `/library-prefix/music/` | `/library-prefix/music` |
+| `C:\Music\..\x.wav` | `C:/x.wav` |
+| `/..` | `/` |
+| `../a` | `../a` |
+| the empty path | the empty path |
+
+A drive letter is an ordinary first segment. Windows rules beyond the
+backslash (the drive letter's case, UNC paths) are not applied. Letter case
+and Unicode form are never changed: two names that differ only that way are
+two names.
+
+### Library path to local path
+
+A folder **covers** a path when the path's normal form is the folder's
+normal form or lies under it on a folder boundary: `/a/b` covers `/a/b` and
+`/a/b/c`, not `/a/bc`. The root `/` covers every absolute path.
+
+`PathMap::map_path(library_path)` takes the pairs whose `from` covers the
+path and picks the one with the longest normalised `from`; of equals, the
+later pair. It gives that pair's index (in map order) and the local path:
+the pair's normalised `to` plus the rest of the path. No pair covers the
+path: `None`.
+
+`PathMap::apply(library_path)` is what `local_path` holds: `map_path`'s path
+when a pair covers the library path; otherwise the path as it is, with
+backslashes read as `/` and nothing else changed.
+
+For an ordinary path through an ordinary map (both already in normal form)
+this is what SDK `0.2.0` gave. What differs:
+
+- **A mapped path comes out in normal form.** A `//`, `.`, `..` or trailing
+  `/` in the stored path is cleaned (`/a//b/x.mp3` through `/a=/x` is
+  `/x/b/x.mp3`, it was `/x//b/x.mp3`). A path no pair covers is left as it
+  was.
+- **The match is made on the normal form.** `..` or a doubled slash no
+  longer hides a path from a pair (`//a/x.mp3`) or leads it into one
+  (`/a/../b/x.mp3` is under `/b`, not `/a`). A pair stored untidily
+  (`/a//b=/x`) matches as its normal form.
+- **The tie rule.** Pairs are compared by their normalised `from`, so a
+  trailing `/` no longer counts. In `/a/=/x;/a=/y`, `0.2.0` sent `/a/1` to
+  `/x/1` (the longer text won); the two are now equal, the later pair wins,
+  and `/a/1` goes to `/y/1`. The path check shows the loser with
+  `tracks: 0`.
+- **The root.** A `to` of `/` maps the prefix itself to `/` (it was the empty
+  text). A `from` of `/` covers absolute paths only (it also matched the
+  empty path).
+- **A side that names no folder.** A pair whose `from` or `to` normalises to
+  nothing (`.`, `a/..`) matches no path, in either direction.
+- **The empty path is never mapped**, and neither is one that normalises to
+  nothing.
+
+A relative prefix covers relative paths only (`music` covers `music/a.mp3`,
+not `/music/a.mp3`). A path that climbs out of a prefix is not under it
+(`../../x` is not under `..`).
+
+### Local path to library path
+
+`PathMap::reverse(local_path)` gives every library path, in normal form, that
+`apply` sends to `normalize(local_path)`: the **preimage** of `apply`.
+
+1. One candidate per pair whose normalised `to` covers the local path: the
+   pair's normalised `from` plus the rest. It is kept only when `map_path`
+   really sends it there (a longer or later pair may claim that library path
+   instead).
+2. Then the local path itself, when no pair's `from` covers it: a library
+   path that no pair covers is its own local path.
+
+Candidates come in pair order, the path itself last, with no duplicates.
+
+Why the preimage: it is the only definition under which every `local_path`
+the SDK prints can be looked up again, whether a pair matched it or not, and
+it needs no tie rule of its own.
+
+Two properties hold. Both are tested over an enumerated set of maps (up to
+three pairs, in every order) and paths, in `src/path_map.rs`.
+
+- **Soundness**: for every `q` in `reverse(p)`, `apply(q) == normalize(p)`.
+- **Completeness**: for every library path `q` that is not empty,
+  `normalize(q)` is in `reverse(apply(q))`.
+
+| Map | Local path | `reverse` gives | Why |
+|---|---|---|---|
+| `/lib=/local` | `/local/a.mp3` | `/lib/a.mp3`, `/local/a.mp3` | through the pair; and a library path `/local/a.mp3` would be its own local path |
+| `/lib=/local` | `/elsewhere/a.mp3` | `/elsewhere/a.mp3` | no pair maps there; no `from` covers it |
+| `/lib=/local` | `/lib/a.mp3` | nothing | as a library path it maps to `/local/a.mp3`, never to itself |
+| `/A=/m;/B=/m` | `/m/a.mp3` | `/A/a.mp3`, `/B/a.mp3`, `/m/a.mp3` | many-to-one |
+| `/a=/x;/a/b=/y` | `/x/b/a.mp3` | `/x/b/a.mp3` | `/a/b/a.mp3` belongs to the longer pair, which sends it to `/y/a.mp3` |
+| `/a=/x;/a=/y` | `/x/a.mp3` | `/x/a.mp3` | the first pair is shadowed: nothing maps through it |
+| `C:\Music=/w` | `/w/a.wav` | `C:/Music/a.wav`, `/w/a.wav` | a drive path comes back with `/` |
+| no map | `/a//b/./x.mp3` | `/a/b/x.mp3` | the path's normal form |
+
+- **Many-to-one.** Two pairs that send different library prefixes to one
+  local prefix, or to nested ones, give several candidates. The lookup tries
+  each against the library and refuses to guess (below); the path check
+  counts the local paths that really collide (`shared_local_paths`).
+- **Shadowed pairs.** Of two pairs with an equal normalised `from` the later
+  wins, so nothing maps through the earlier one and its `to` yields no
+  candidate.
+
+`PathMap::covers_local(local_path)` says whether the path lies under some
+pair's `to`. It is about where the path lies, not whether a library path
+maps onto it; a failed lookup uses it to say that no pair covers the path.
+
+### The mapped flag
+
+`TrackSummary.mapped` (so also every track's details) says whether a pair
+matched the track's `library_path`:
+
+| | `mapped` |
+|---|---|
+| No path map is set | absent |
+| A map is set; the track's library path is empty | absent: it has no file to map (the path check counts it `without_path`, neither mapped nor unmapped) |
+| A map is set and a pair covers the path | `true` |
+| A map is set and no pair covers it | `false` |
+
+Absent means the JSON has no `mapped` key at all, so output without a map is
+what `0.2.0` wrote. The same rule holds in `tracks`, `track` and the path
+check. `local_path` alone cannot tell the cases apart: an unmapped path
+passes through unchanged, which is why an incomplete map used to look like
+success.
+
+### Lookup by local path
+
+`LibraryCopy::track_by_local_path(&Path)` finds the track whose file is at a
+local path: `PathMap::reverse`, then the library. `tracks_by_local_path` does
+it for many paths, in input order, never stopping at a failure.
+
+**The input is taken as given.** The path is only normalised by its text.
+The SDK never joins a working directory to it, resolves no symlink and
+touches no file: a local path that does not exist on disk is still found. A
+path that is not UTF-8 is `not_found` (a library path is text).
+
+A head that accepts relative paths joins its own working directory first,
+and only for a path that `path_map::is_cwd_relative` says is one: it contains
+a `/`, does not start with one, has no `\`, and does not start like a drive
+(`C:/`) or a URI (`file:`). A bare name (`a.mp3`) is passed as it is, and is
+matched as a library path written that way; `./a.mp3` names a file in the
+working directory.
+
+**Which library paths can be looked up.** The lookup normalises the query
+and compares it with the normal form of each track's `library_path`:
+
+| The library path | Looked up by |
+|---|---|
+| POSIX-absolute (`/Volumes/<DRIVE>/...`, a cloud row as this machine resolves it) | its local path, or itself when no pair covers it |
+| A drive path (`C:\Music\...`) | its local path, or `C:/Music/...` (either slash) when no pair covers it |
+| A bare name or URI-like text | itself, as stored |
+| Relative with a `/` (`Music/a.mp3`) | itself, through the SDK. A head that joins its working directory to such an argument cannot reach it, and says so |
+| Stored with `//`, `.`, `..` or a trailing `/` | any spelling with the same normal form |
+| Empty (or one that normalises to nothing) | never: it is not in the index |
+
+**The answer** is exactly one track, or a failure:
+
+| Candidates match | Result |
+|---|---|
+| no track | `UnknownLocalPath` (`not_found`). The message adds `(no path-map pair covers it)` when a map is set and no pair's `to` covers the path |
+| one track | its details, the same object `track(id)` gives |
+| more than one track | `AmbiguousLocalPath` (`refused`), naming every id in collection order. Never guessed |
+| one track whose id is not a number | `UnaddressableTrack` (`refused`) |
+
+**Ids that are not numbers.** Upstream's index reads such an id as 0
+(`unparsed_ids`), so that row's details cannot be fetched by id. A lookup
+that matches such a row is refused rather than answered with another row.
+After fetching details the SDK also checks that their normalised
+`library_path` is the key that matched; a difference is `internal`.
+
+A failed outcome of `tracks_by_local_path` carries the path as given, the
+error, the `candidates` (`reverse`'s answer: the library paths that were
+tried) and the `ids` that matched (every one when ambiguous, the one row's
+when unaddressable).
+
+## Path check
+
+`LibraryCopy::check_paths(&PathCheckOptions)` reports, for the whole
+collection against this copy's path map: which library prefixes the map
+covers and which it does not, and for the mapped tracks how many local files
+are there and how many are not, with examples. It is the way to find out
+whether a map is complete, and the first thing to run on a new machine: with
+no map every track is unmapped and the report lists the prefixes to map.
+
+**Stat only.** The check calls `std::fs::metadata` and nothing else: no file
+or folder is opened, read, listed or written. `metadata` follows symlinks, so
+a link to a file is `present` and a dangling link is `missing`. Unmapped
+tracks are never stat'ed.
+
+### Options
+
+`PathCheckOptions` (start from `default()`; `validate()` rejects bad values
+as `invalid_options` before anything is opened):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `stat_files` | `true` | `false` stats no mapped file or folder: the report holds the prefixes and counts only. (Opening the copy may still look for cloud-shared tracks' copies, as *Where `library_path` comes from* says.) |
+| `prefix_depth` | 2 | folders kept when grouping unmapped paths; 0 is invalid |
+| `examples` | 3 | examples kept per pair and state, per unmapped prefix, and of shared local paths |
+
+### What is counted
+
+One pass over the collection, in row order:
+
+- a track with an empty library path counts `without_path`;
+- a track a pair covers (`map_path`) counts `mapped`, under that pair;
+- any other track counts `unmapped`, under its prefix.
+
+`tracks` is the sum of the three.
+
+**Unmapped prefixes.** An unmapped path is grouped, in its normal form, by
+the first `prefix_depth` folders of its parent folder: with the default 2,
+`/Volumes/<DRIVE>/Music/a.mp3` is under `/Volumes/<DRIVE>` and
+`C:\Music\Juliet\a.wav` under `C:/Music`. A parent with fewer folders is its
+own prefix (`/a.mp3` is under `/`). A path with no `/` has no folder: its
+prefix is `""`, which heads show as "no folder". Prefixes come with the most
+tracks first, then by prefix.
+
+**Shared local paths.** `shared_local_paths` counts the local paths that two
+or more mapped tracks land on (a many-to-one map, or two rows for one file);
+`shared_examples` names some, by local path, with their ids.
+
+**Pairs.** Every pair is listed, in map order, also one no track uses
+(`tracks: 0`, as a shadowed pair has).
+
+### States
+
+`PathState` is what a stat said:
+
+| State | A file | A pair's root (its `to`) |
+|---|---|---|
+| `present` | a regular file | a folder |
+| `missing` | not there | not there; every track under it counts `missing` |
+| `wrong_kind` | exists, not a regular file | exists, not a folder; every track under it counts `missing` (no file can exist under it) |
+| `error` | the stat failed another way; the message is beside it | the same; every track under it counts `error` with the root's message |
+
+**Mount points.** Each pair's root carries `mount_point`: whether the root's
+device differs from its parent folder's. It is `null` when files were not
+checked, when the root is not present, and where the platform has no device
+id. An empty folder where a mount should be shows `mount_point: false`
+beside every track `missing`: that is what an unmounted share looks like.
+
+### Cost
+
+The check is serial, in path order, with no threads. Per pair: one stat for
+the root and one for its parent; then one per distinct parent folder of the
+pair's tracks; then one per file in a folder that is present. A missing root
+or folder settles its tracks with no further stat. `stat_calls` in the report
+is the total.
+
+**The stop rule.** A stat error other than not-found or permission-denied (a
+timeout, an I/O error, a stale handle) stops the check **for that pair**: its
+remaining tracks count `error` with `not checked: <the first error>`. So a
+dead mount costs one timeout per pair, not one per track. A hard mount that
+hangs still hangs the call.
+
+On a network file system every stat is a round trip to the server unless it
+is cached, so the time on a local disk is a floor, not the cost on a mount.
+
+### Completeness
+
+`PathReport.complete` is true when no track is unmapped and, when files were
+checked, no pair has a `missing`, `wrong_kind` or `error` file. Tracks
+without a path and shared local paths do not count against it. It is
+information only: no exit code follows from it.
 
 ## Queries
 
@@ -155,6 +461,7 @@ caller's configuration, never in this repository.
   by upstream as id 0; the copy counts them (`unparsed_ids`, doc-hidden).
 - `Debug` of a `LibraryCopy` shows the source, the track count and the temp
   folder, never the passphrase.
+- `mapped` is absent unless a path map is set (*The mapped flag*).
 - A sort or search id that names no list is `UnknownPlaylist` (`not_found`),
   as is a playlist id given as a history id, and the other way round. A
   history folder opens empty.

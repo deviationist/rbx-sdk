@@ -1,6 +1,6 @@
-//! Generated audio, committed untagged fixtures, and a WAV writer for tests
-//! (feature `test-support`). With the feature `rekordbox` it also has tagged
-//! fixtures, a raw ID3 builder and fixture libraries.
+//! Generated audio, committed untagged fixtures, a WAV writer and a whole-file
+//! decode for tests (feature `test-support`). With the feature `rekordbox` it
+//! also has tagged fixtures, a raw ID3 builder and fixture libraries.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -11,6 +11,9 @@
 use std::f32::consts::TAU;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use crate::error::AnalyzeError;
+use crate::run::decode::decode_with;
 
 #[cfg(feature = "rekordbox")]
 pub mod id3_raw;
@@ -39,6 +42,9 @@ pub enum Fixture {
     M4aAac,
     /// ALAC in an M4A container.
     M4aAlac,
+    /// AAC in an MP4 container, for a file named `.mp4`: the same AAC packets
+    /// as [`Fixture::M4aAac`] (a stream copy of it).
+    Mp4Aac,
 }
 
 impl Fixture {
@@ -50,6 +56,7 @@ impl Fixture {
             Self::Wav => include_bytes!("../tests/fixtures/audio/tone.wav"),
             Self::M4aAac => include_bytes!("../tests/fixtures/audio/tone-aac.m4a"),
             Self::M4aAlac => include_bytes!("../tests/fixtures/audio/tone-alac.m4a"),
+            Self::Mp4Aac => include_bytes!("../tests/fixtures/audio/tone-aac.mp4"),
         }
     }
 }
@@ -67,6 +74,29 @@ pub fn audio_fixture(dir: &Path, which: Fixture, name: &str) -> io::Result<PathB
     let path = dir.join(name);
     std::fs::write(&path, which.bytes())?;
     Ok(path)
+}
+
+/// A whole file, decoded as the analysis decodes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedMono {
+    /// Hz, the file's own.
+    pub sample_rate: u32,
+    /// Channels in the file (the samples are their mono mix).
+    pub source_channels: u16,
+    /// Every mono sample of the file, at `sample_rate`.
+    pub samples: Vec<f32>,
+}
+
+/// Decodes all of `path` to mono, through the one decode pass
+/// `analyze_file` uses (so with no cap on the length). It only reads the
+/// file. For tests that compare what two files decode to.
+pub fn decode_mono(path: &Path) -> Result<DecodedMono, AnalyzeError> {
+    let (decoded, ()) = decode_with(path, f64::INFINITY, |_, _| (), |(), _| {})?;
+    Ok(DecodedMono {
+        sample_rate: decoded.sample_rate,
+        source_channels: decoded.source_channels,
+        samples: decoded.head,
+    })
 }
 
 /// A mono click track: a short decaying 60 Hz thump on every beat, silence
@@ -154,6 +184,52 @@ mod tests {
         let x = tone(&[220.0, 277.18, 329.63], 0.5, 8000);
         assert_eq!(x.len(), 4000);
         assert!(x.iter().all(|v| v.abs() <= 0.8));
+    }
+
+    #[test]
+    fn decode_mono_gives_every_sample_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // Three seconds of stereo at 8 kHz: the whole file comes back, as mono.
+        let mono = click_track(120.0, 3.0, 8000);
+        let stereo: Vec<f32> = mono.iter().flat_map(|s| [*s, *s]).collect();
+        let wav = dir.path().join("a.wav");
+        write_wav_16(&wav, 8000, 2, &stereo).unwrap();
+        let decoded = decode_mono(&wav).unwrap();
+        assert_eq!(decoded.sample_rate, 8000);
+        assert_eq!(decoded.source_channels, 2);
+        assert_eq!(decoded.samples.len(), 3 * 8000);
+        // 16-bit PCM in, the same values out (to the 16-bit step).
+        for (got, want) in decoded.samples.iter().zip(&mono) {
+            assert!((got - want).abs() < 1.0 / 16_384.0, "{got} {want}");
+        }
+        // The same file decodes to the same samples.
+        assert_eq!(decode_mono(&wav).unwrap(), decoded);
+        // A missing file and a file that is not audio fail as analysis does.
+        let missing = decode_mono(&dir.path().join("none.wav")).unwrap_err();
+        assert_eq!(missing.info().kind, crate::ErrorKind::NotFound);
+        let junk = dir.path().join("junk.wav");
+        std::fs::write(&junk, b"this is not audio at all, just text").unwrap();
+        let unsupported = decode_mono(&junk).unwrap_err();
+        assert_eq!(unsupported.info().kind, crate::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn the_mp4_fixture_decodes_to_the_m4a_fixtures_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let m4a = audio_fixture(dir.path(), Fixture::M4aAac, "tone.m4a").unwrap();
+        let mp4 = audio_fixture(dir.path(), Fixture::Mp4Aac, "tone.mp4").unwrap();
+        let from_m4a = decode_mono(&m4a).unwrap();
+        let from_mp4 = decode_mono(&mp4).unwrap();
+        assert_eq!(from_mp4.sample_rate, 44_100);
+        assert_eq!(from_mp4.source_channels, 1);
+        // About a second of audio.
+        assert!(
+            from_mp4.samples.len() > 40_000,
+            "{}",
+            from_mp4.samples.len()
+        );
+        // The same AAC packets in another container: the same samples.
+        assert_eq!(from_mp4, from_m4a);
     }
 
     #[test]
