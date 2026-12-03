@@ -19,6 +19,26 @@ pub enum ErrorKind {
     Internal,
 }
 
+impl ErrorKind {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::Unreadable => "unreadable",
+            Self::Unsupported => "unsupported",
+            Self::InvalidOptions => "invalid_options",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+impl std::fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A failure as it appears in the JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,11 +83,52 @@ impl AnalyzeError {
             message: self.to_string(),
         }
     }
+
+    /// True when the request itself was wrong (options, steps), as opposed
+    /// to a file that could not be analysed. A head maps this to its usage
+    /// exit code without matching variants; it follows [`Self::info`], so a
+    /// variant added later answers consistently.
+    #[must_use]
+    pub fn is_usage(&self) -> bool {
+        self.info().kind == ErrorKind::InvalidOptions
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_matches_the_json_name() {
+        for kind in [
+            ErrorKind::NotFound,
+            ErrorKind::Unreadable,
+            ErrorKind::Unsupported,
+            ErrorKind::InvalidOptions,
+            ErrorKind::Internal,
+        ] {
+            let json = serde_json::to_value(kind).unwrap();
+            assert_eq!(json.as_str(), Some(kind.to_string().as_str()));
+        }
+    }
+
+    #[test]
+    fn usage_errors_are_the_request_not_the_file() {
+        assert!(AnalyzeError::InvalidOptions("x".into()).is_usage());
+        assert!(AnalyzeError::UnknownStep("x".into()).is_usage());
+        assert!(AnalyzeError::UnavailableStep {
+            step: "phrase".into(),
+            reason: "stub".into()
+        }
+        .is_usage());
+        assert!(!AnalyzeError::Io(std::io::Error::from(std::io::ErrorKind::NotFound)).is_usage());
+        assert!(!AnalyzeError::Decode {
+            kind: ErrorKind::Unsupported,
+            message: "x".into()
+        }
+        .is_usage());
+        assert!(!AnalyzeError::Internal("x".into()).is_usage());
+    }
 
     #[test]
     fn info_maps_each_variant() {

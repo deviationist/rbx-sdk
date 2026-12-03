@@ -113,7 +113,7 @@ There is no confidence value: upstream has none.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `overview` | array | 1,200 columns of `[low, mid, high]` |
+| `overview` | array | 1,200 columns of `[low, mid, high]`, always; a silent or zero-length file gives 1,200 zero columns and `gain_percent` `[300, 300, 500]` |
 | `gain_percent` | array | per-band gain, three values |
 | `detail` | array or `null` | `[low, mid, high]` at a constant 150 columns per second (PWV7); `null` unless asked for |
 

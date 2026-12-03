@@ -77,6 +77,15 @@ read a dependency's `.cargo/config.toml`.
 - `docs/golden.md` and `docs/upstream-tracking.md` arrive with the golden tool
   and the upstream-tracking slices
 
+## Releasing
+
+A release is a tag `v<version>` on `main`, where `<version>` equals
+`[workspace.package] version` in `Cargo.toml` at that commit: `SDK_VERSION`
+and every result's `provenance.sdk_version` come from it. Bump the version in
+a PR, merge it, then tag the merge commit. Tags are never moved; a wrong
+release is fixed by the next version (`v0.1.0` reports `0.1.0-alpha.1` for
+that reason, and `v0.1.1` replaces it).
+
 ## Licence
 
 GPL-2.0-or-later, as required by the upstream crates. See `LICENSE`.
