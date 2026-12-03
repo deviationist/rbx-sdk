@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use rbx_sdk::PathMap;
+
 use crate::files::{CorpusEntry, ReferenceEntry};
 
 /// One library row, as much of it as matching and scoring need.
@@ -18,55 +20,8 @@ pub struct LibRow {
     pub key: Option<String>,
 }
 
-/// `RBX_GOLDEN_PATH_MAP`: `;`-separated `from=to` pairs, a library path prefix
-/// and the local prefix it maps to.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct PathMap(Vec<(String, String)>);
-
 fn norm(s: &str) -> String {
     s.replace('\\', "/")
-}
-
-fn trim_slash(s: &str) -> &str {
-    s.strip_suffix('/').unwrap_or(s)
-}
-
-impl PathMap {
-    pub fn parse(spec: &str) -> Result<Self, String> {
-        let mut pairs = Vec::new();
-        for part in spec.split(';').map(str::trim).filter(|p| !p.is_empty()) {
-            let (from, to) = part
-                .split_once('=')
-                .ok_or_else(|| format!("RBX_GOLDEN_PATH_MAP: `{part}` is not from=to"))?;
-            if from.trim().is_empty() || to.trim().is_empty() {
-                return Err(format!("RBX_GOLDEN_PATH_MAP: `{part}` has an empty side"));
-            }
-            pairs.push((norm(from.trim()), norm(to.trim())));
-        }
-        Ok(Self(pairs))
-    }
-
-    /// Rewrites a library path through the longest pair whose `from` is a
-    /// prefix on a folder boundary (`/a/b` matches `/a/b/c`, not `/a/bc`). A
-    /// path no pair matches is returned unchanged.
-    pub fn apply(&self, library_path: &str) -> String {
-        let path = norm(library_path);
-        let best = self
-            .0
-            .iter()
-            .filter(|(from, _)| {
-                let from = trim_slash(from);
-                path == from
-                    || path
-                        .strip_prefix(from)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-            .max_by_key(|(from, _)| from.len());
-        match best {
-            Some((from, to)) => format!("{}{}", trim_slash(to), &path[trim_slash(from).len()..]),
-            None => path,
-        }
-    }
 }
 
 fn base_name(path: &str) -> &str {
@@ -188,28 +143,6 @@ mod tests {
         map: &PathMap,
     ) -> Result<(String, &'static str), String> {
         match_entry(e, local, rows, map).map(|(r, rule)| (r.content_id.clone(), rule.as_str()))
-    }
-
-    #[test]
-    fn path_map_several_pairs_longest_prefix_and_boundary() {
-        let m = PathMap::parse("/lib/music=/mnt/a; /lib/music/new=/mnt/b ;/other=/mnt/c").unwrap();
-        assert_eq!(m.apply("/lib/music/x/1.mp3"), "/mnt/a/x/1.mp3");
-        assert_eq!(m.apply("/lib/music/new/2.mp3"), "/mnt/b/2.mp3");
-        assert_eq!(m.apply("/other/3.mp3"), "/mnt/c/3.mp3");
-        // Not a folder boundary: a non-matching prefix stays as it is.
-        assert_eq!(m.apply("/lib/musicbox/4.mp3"), "/lib/musicbox/4.mp3");
-        assert_eq!(m.apply("/elsewhere/5.mp3"), "/elsewhere/5.mp3");
-        // Trailing slashes and backslashes are tolerated.
-        let w = PathMap::parse("C:\\Music\\=/mnt/w/").unwrap();
-        assert_eq!(w.apply("C:\\Music\\a\\b.mp3"), "/mnt/w/a/b.mp3");
-    }
-
-    #[test]
-    fn path_map_rejects_malformed_pairs() {
-        assert!(PathMap::parse("nope").is_err());
-        assert!(PathMap::parse("=/x").is_err());
-        assert!(PathMap::parse("/x=").is_err());
-        assert_eq!(PathMap::parse("").unwrap(), PathMap::default());
     }
 
     #[test]

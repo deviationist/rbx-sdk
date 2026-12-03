@@ -7,14 +7,14 @@ license.workspace = true
 publish = false
 
 [features]
-reference = ["dep:rbl-db", "dep:rbl-index"]
+# Empty: the library code lives in the SDK now. Kept so `make golden-reference`
+# and `scripts/bump-upstream.sh` (`--features reference`) keep working.
+reference = []
 
 [dependencies]
-rbx-sdk = { path = "../../crates/rbx-sdk" }
+rbx-sdk = { path = "../../crates/rbx-sdk", features = ["rekordbox"] }
 serde.workspace = true
 serde_json.workspace = true
-rbl-db = { workspace = true, optional = true }
-rbl-index = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

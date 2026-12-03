@@ -5,8 +5,9 @@ answers two questions about the pinned upstream:
 
 - **Did anything change?** `baseline` records what the SDK computes for a fixed
   list of real audio files; `compare` runs the SDK again and reports every
-  field that moved beyond a tolerance. The canary runs it against newer
-  upstream releases; it is also the check before a pin bump.
+  field that moved beyond a tolerance. A third set, `library`, does the same
+  for the library reads (a copy of a `master.db`). The canary runs it against
+  newer upstream releases; it is also the check before a pin bump.
 - **How close are we to Rekordbox?** `reference` reads BPM and key from a
   **copy** of a `master.db`; `agree` scores the SDK's output against it.
   Informational only.
@@ -26,8 +27,9 @@ The full table is in the README. This tool reads:
 |---|---|---|
 | `RBX_GOLDEN_DIR` | all | golden folder; default `golden/local` in the checkout |
 | `RBX_GOLDEN_AUDIO_ROOT` | every command | folder of real audio the corpus paths are relative to; only read |
-| `RBX_GOLDEN_MASTER_DB` | `reference` | a **copy** of a `master.db`, never the live library |
-| `RBX_GOLDEN_PATH_MAP` | `reference` | `;`-separated `from=to` pairs: `<library prefix>=<local prefix>` |
+| `RBX_GOLDEN_MASTER_DB` | `reference`, set `library` | a **copy** of a `master.db`, never the live library |
+| `RBX_GOLDEN_PATH_MAP` | `reference`, set `library` | `;`-separated `from=to` pairs: `<library prefix>=<local prefix>` |
+| `RBX_GOLDEN_PASSPHRASE` | `reference`, set `library` | only for a library not encrypted with rekordbox's own passphrase (the SDK's fixture libraries); unset: rekordbox's |
 
 ## Commands
 
@@ -37,21 +39,25 @@ Run through `make` (the targets pass `ARGS` through) or `cargo run --locked -q
 | Command | What it does |
 |---|---|
 | `corpus [--force]` | Scans `RBX_GOLDEN_AUDIO_ROOT` for audio (`mp3 m4a aac flac wav aiff aif ogg opus`), writes `corpus.json` with size and mtime per file. Refuses to overwrite without `--force`; a forced rescan keeps any `content_id` you typed in. Symlinked files (and folders) are skipped, and file names that are not valid UTF-8 are not supported. |
-| `baseline [--set default\|rbxport] [--force]` | Analyses the corpus with the built SDK and writes `baselines/<upstream-tag>/<set>.json`. Without `--set`, both sets. Refuses to overwrite without `--force`. |
-| `compare [--set S] [--baseline <upstream-tag>] [--baseline-file <path>] [--results-out <path>] [--label <name>]` | Compares the current SDK output with a baseline. |
-| `reference` (feature `reference`) | Writes `reference.json` from a library copy. |
+| `baseline [--set default\|rbxport\|library] [--force]` | Analyses the corpus with the built SDK and writes `baselines/<upstream-tag>/<set>.json`; the `library` set reads `RBX_GOLDEN_MASTER_DB` instead (below). Without `--set`: `default` and `rbxport`, and `library` when `RBX_GOLDEN_MASTER_DB` is set (otherwise it prints `library: skipped, RBX_GOLDEN_MASTER_DB not set`). Refuses to overwrite an existing file without `--force`; a new set can be added to an existing tag folder without it. |
+| `compare [--set S] [--baseline <upstream-tag>] [--baseline-file <path>] [--results-out <path>] [--label <name>]` | Compares the current SDK output with a baseline. Without `--set`: `default` and `rbxport` (a missing baseline is exit 30), plus `library` **only when its file exists** for that tag; otherwise it is listed `not baselined` and the exit code is unchanged. |
+| `reference` (feature `reference`) | Writes `reference.json` from a library copy. The feature is empty now (the library code lives in the SDK); it stays so `make golden-reference` and `scripts/bump-upstream.sh` keep working. |
 | `agree [--label <name>]` | Scores current output against `reference.json`. |
 
-### Option sets
+### Sets
 
 | Set | Options |
 |---|---|
 | `default` | `AnalyzeOptions::default()` (preset `rekordbox`) with steps `bpm,key,waveform` |
 | `rbxport` | preset `rbxport`, step `bpm` only |
 
-Both use `include_beats = true` and `waveform_detail = false`. `compare` always
-analyses with the set as defined in the tool, not with the options stored in
-the baseline file.
+| `library` | not an option set: a read of a `master.db` copy through the SDK's `LibraryCopy` (below) |
+
+`default` and `rbxport` use `include_beats = true` and `waveform_detail =
+false`. `compare` always analyses with the set as defined in the tool, not with
+the options stored in the baseline file. There is no tags set: an upstream
+change to tag reading is caught by the SDK's own tag tests, run with the
+`rekordbox` feature on every canary candidate.
 
 ### Exit codes
 
@@ -59,7 +65,7 @@ the baseline file.
 |---|---|
 | 0 | done; for `compare`, every comparable file within tolerance |
 | 10 | `compare`: at least one file outside tolerance |
-| 30 | configuration: a variable, the corpus, the baseline or the reference is missing, a flag is wrong, or no corpus file is comparable |
+| 30 | configuration: a variable, the corpus, the baseline or the reference is missing, a flag is wrong, or no corpus file is comparable; for the `library` set also: the `master.db` copy or the path map differs from the baseline's |
 | other | crash |
 
 With both sets and mixed results, 30 wins over 10 over 0.
@@ -147,25 +153,86 @@ All under `RBX_GOLDEN_DIR`; types are in `tools/rbx-golden/src/files.rs`.
 - `baselines/<upstream-tag>/<set>.json`: `{ version, sdk_version, upstream_tag,
   set, options, created, results: { <path>: { fingerprint, outcome } } }`. An
   outcome's `path` is the relative corpus path. Old baselines are kept.
+- `baselines/<upstream-tag>/library.json`: the `library` set, own type, `version: 1`
+  (below). Sits beside the analysis files; those are read exactly as before.
 - `reference.json`: `{ version, created, source, entries }`; an entry is
   `{ content_id, matched_by, bpm_x100, key }` or `{ unmatched: "<why>" }`.
 - `reports/<command>-<label>-<date>.json`.
 
+## The `library` set
+
+What a copy of a `master.db` says, read through `rbx_sdk::LibraryCopy` (which
+opens its own private copy and refuses the installed library) and
+`rbx_sdk::PathMap`; the tool has no copy of either. The set holds the library
+info, every track's details, and the playlist and history trees. It leaves out
+the order and search digests and the word picker (those are queries, not
+stored facts), and never compares `write_precheck` / `writable` (it depends on
+who runs the tool and where).
+
+`baselines/<upstream-tag>/library.json`:
+
+```json
+{ "version": 1, "sdk_version": "...", "upstream_tag": "...", "set": "library",
+  "created": "...",
+  "source": { "size": 0, "mtime_ns": 0, "wal": { "size": 0, "mtime_ns": 0 } },
+  "path_map": "<from=to;from=to>",
+  "info": { "...": "LibraryInfo" },
+  "tracks": { "<id>": { "...": "TrackDetails" } },
+  "playlists": [ { "...": "PlaylistNode" } ],
+  "histories": [ { "...": "PlaylistNode" } ] }
+```
+
+`wal` is `null` when no `-wal` file sits beside the copy. Every non-smart node
+carries `track_ids`. A smart playlist's rule is evaluated against today's
+date, so **nothing derived from a smart playlist is compared**:
+
+- a smart playlist keeps its node (id, name, kind, place in the tree) but has
+  no `track_ids`; its `track_count` is stored as read and ignored at compare;
+- a folder's `track_ids` and `track_count` are rebuilt from its plain-playlist
+  descendants only (each track once, in tree order), so a smart member the SDK
+  lists in the folder is left out of the baseline and of the comparison;
+- a track's `playlists` (in `tracks`) leave out the smart playlists.
+
+A frozen library with a "added in the last N days" rule therefore does not
+report CHANGED when a date boundary passes.
+
+**The fingerprint rule.** `compare` first checks that the copy is the one the
+baseline was read from: the size and mtime of the `master.db` (and of its
+`-wal`) must equal `source`, and `RBX_GOLDEN_PATH_MAP` must equal `path_map`
+(in the normal form the SDK prints). Either mismatch is exit 30, not CHANGED:
+for the copy, "the master.db copy changed since the baseline: re-baseline the
+library set". Keep a **frozen** copy for the golden only.
+
+**Tolerance: exact.** This is a database read with no numeric noise, so every
+value must be equal. `info` is compared whole (every field, so a field added to
+`LibraryInfo` is covered) except `source` and `provenance`, which say what
+produced the read, not what it read. Every track's details are compared field by field; ids missing or
+extra on either side are changes; the playlist and history trees are compared
+node by node (members, parent, position, name, kind, path) and for order. The
+report names the field and the id: `track 10003 (Title): track.title: "A" ->
+"B"`.
+
+`--results-out` and `--baseline-file` work for this set in this file format
+(the canary's cause detection uses them). `--results-out` is written when the
+exit code is 0 or 10, not when it is 30 (nothing was read).
+
 ## `reference`: a library copy
 
-Build with `--features reference` (`make golden-reference`). This builds
-SQLCipher with vendored OpenSSL, so it is slower and is not part of
-`make check`.
+Build with `--features reference` (`make golden-reference`); the feature is
+empty and the library code is the SDK's `rekordbox` feature, which builds
+SQLCipher with vendored OpenSSL, so it is slower and is not part of the
+default tree.
 
 1. Copy the `master.db` you want to read (and nothing else) to a scratch place,
    and point `RBX_GOLDEN_MASTER_DB` at the copy. The command refuses the path
    `rbl_db::detect()` reports as the installed library.
-2. The command copies that file, and any `-wal`, `-shm` and `-journal` beside
-   it, into its own temp folder (mode 0700), opens **that** copy with
-   `is_real_install: false` and `OpenMode::ReadOnly`, and loads `rbl_index`.
-   A read-only open of a database with a hot journal escalates to a read-write
-   recovery open; that only ever happens on the temp copy, which is removed
-   when the command ends. The file you gave is not opened.
+2. `LibraryCopy::open` copies that file, and any `-wal`, `-shm` and `-journal`
+   beside it, into its own private temp folder, opens **that** copy read-only,
+   and the command lists the collection (all tracks, one page). A read-only
+   open of a database with a hot journal escalates to a read-write recovery
+   open; that only ever happens on the temp copy, which is removed when the
+   copy is dropped. The file you gave is not opened. The SDK's copy rule is in
+   `docs/library.md`.
 3. Each corpus entry is matched, in this order, and the first rule that finds
    rows decides:
    1. `content_id`, if the corpus entry has one. If it names no row the entry
@@ -209,3 +276,15 @@ unless the configuration is missing (30).
    field moved, 30 means something is missing.
 4. For the library comparison: set `RBX_GOLDEN_MASTER_DB` (a copy) and
    `RBX_GOLDEN_PATH_MAP`, then `make golden-reference` and `make golden-agree`.
+5. Once a library baseline exists, the pin bump (`scripts/bump-upstream.sh`,
+   which re-baselines) and the nightly canary need `RBX_GOLDEN_MASTER_DB` and
+   `RBX_GOLDEN_PATH_MAP` in their environment. `baseline` without `--set`
+   **refuses** (exit 30) when `RBX_GOLDEN_MASTER_DB` is unset and any
+   `baselines/*/library.json` exists, so a bump cannot drop the library
+   baseline by accident; `--set default` and `--set rbxport` (run separately)
+   leave the library out on purpose.
+6. For the `library` set, once per pin and after each deliberate change of
+   the copy or the map: with a **frozen** `master.db` copy kept for the golden
+   only (never the one rekordbox or a sync touches), `make golden-baseline
+   ARGS="--set library"`. It needs no corpus and no audio folder. `make
+   golden-compare` then includes it automatically, because its file exists.

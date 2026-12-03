@@ -1,7 +1,9 @@
-//! The two option sets both baselined: `default` and `rbxport`.
+//! The sets: the analysis sets `default` and `rbxport` (option sets), and
+//! `library` (a read of a `master.db` copy, see `library.rs`).
 
 use rbx_sdk::{AnalyzeOptions, Preset, Step, StepSet};
 
+/// The analysis sets, run over the corpus.
 pub const NAMES: [&str; 2] = ["default", "rbxport"];
 
 /// `default`: the SDK defaults with all three steps. `rbxport`: the other
@@ -22,16 +24,19 @@ pub fn options(name: &str) -> Option<AnalyzeOptions> {
     }
 }
 
-/// `--set` to the sets to run: one, or both when absent.
+/// `--set` to the sets to run: one, or the analysis sets when absent. The
+/// library set is never implied here: it depends on the library environment
+/// (`baseline`) or on a baseline file existing (`compare`).
 pub fn select(set: Option<&str>) -> Result<Vec<&'static str>, String> {
     match set {
         None => Ok(NAMES.to_vec()),
         Some(s) => NAMES
             .iter()
             .copied()
+            .chain([crate::library::SET])
             .find(|n| *n == s)
             .map(|n| vec![n])
-            .ok_or_else(|| format!("unknown set `{s}` (expected default or rbxport)")),
+            .ok_or_else(|| format!("unknown set `{s}` (expected default, rbxport or library)")),
     }
 }
 
@@ -45,7 +50,9 @@ mod tests {
     fn selects_one_or_both() {
         assert_eq!(select(None).unwrap(), ["default", "rbxport"]);
         assert_eq!(select(Some("rbxport")).unwrap(), ["rbxport"]);
+        assert_eq!(select(Some("library")).unwrap(), ["library"]);
         assert!(select(Some("other")).is_err());
+        assert!(select(Some("tags")).unwrap_err().contains("library"));
     }
 
     /// Locks the JSON form of `AnalyzeOptions` that `Baseline.options` embeds

@@ -999,8 +999,6 @@ dependencies = [
 name = "rbx-golden"
 version = "0.2.0-alpha.1"
 dependencies = [
- "rbl-db",
- "rbl-index",
  "rbx-sdk",
  "serde",
  "serde_json",
