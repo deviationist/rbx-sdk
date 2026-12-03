@@ -1001,6 +1001,7 @@ fn expected_details(index: usize, t: &TrackSpec, map: &PathMap) -> TrackDetails 
             file_name: t.file_name().to_string(),
             library_path: t.path.clone(),
             local_path: map.apply(&t.path),
+            mapped: None,
             analysis: AnalysisState {
                 analyzed: t.analysed != 0,
                 locked: t.analysed & 0x80 != 0,

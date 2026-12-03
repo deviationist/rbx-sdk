@@ -14,13 +14,14 @@ use std::sync::OnceLock;
 use tempfile::TempDir;
 
 use super::model::{
-    LibraryInfo, LibraryOptions, LibraryProvenance, LookupFailure, PlaylistNode, TrackDetails,
-    TrackOutcome, TrackPage,
+    LibraryInfo, LibraryOptions, LibraryProvenance, LocalTrackOutcome, LookupFailure,
+    PathCheckOptions, PathReport, PlaylistNode, TrackDetails, TrackOutcome, TrackPage,
 };
 use super::open::{self, guard};
-use super::playlists;
 use super::query::TrackQuery;
+use super::{lookup, paths, playlists};
 use crate::error::LibraryError;
+use crate::path_map::normalize;
 use crate::version::LIBRARY_SCHEMA_VERSION;
 
 /// A library copy: the temp folder, the open copy and the loaded index.
@@ -33,7 +34,7 @@ pub struct LibraryCopy {
     pub(super) index: rbl_index::Library,
     pub(super) options: LibraryOptions,
     /// The path given.
-    source: String,
+    pub(super) source: String,
     /// `djmdContent.Analysed` as stored, by track id: the index keeps only
     /// whether it is non-zero, and the analysis lock is a bit in it.
     pub(super) analysed_raw: HashMap<u64, i64>,
@@ -46,6 +47,10 @@ pub struct LibraryCopy {
     /// The playlists' names and paths only (no members), for a track's
     /// `playlists`.
     outline: OnceLock<Vec<PlaylistNode>>,
+    /// Normalised library path to the rows that have it, for the lookup by
+    /// local path. Built on the first lookup; a row whose path is empty (or
+    /// normalises to nothing) is not in it.
+    by_library_path: OnceLock<HashMap<String, Vec<u32>>>,
     dir: TempDir,
 }
 
@@ -96,6 +101,7 @@ impl LibraryCopy {
             playlist_tree: OnceLock::new(),
             history_tree: OnceLock::new(),
             outline: OnceLock::new(),
+            by_library_path: OnceLock::new(),
             dir,
         })
     }
@@ -135,6 +141,30 @@ impl LibraryCopy {
             })
             .unwrap_or_default()
         })
+    }
+
+    /// The rows of each library path: the key is the path in normal form
+    /// (`path_map::normalize`), the rows are in collection order. Several
+    /// rows under one key are tracks that share a library path. A row whose
+    /// library path is empty, or normalises to nothing (`.`), has no key: it
+    /// names no file. Built on first use.
+    // Read by the lookup (`lookup.rs`), which the contract release only stubs.
+    #[allow(dead_code)]
+    pub(super) fn rows_by_library_path(&self) -> Result<&HashMap<String, Vec<u32>>, LibraryError> {
+        if let Some(built) = self.by_library_path.get() {
+            return Ok(built);
+        }
+        let built = guard("indexing the library paths", || {
+            let mut rows: HashMap<String, Vec<u32>> = HashMap::new();
+            for at in 0..self.index.len() {
+                let key = normalize(self.index.folder_path.get(at));
+                if let (false, Ok(row)) = (key.is_empty(), u32::try_from(at)) {
+                    rows.entry(key).or_default().push(row);
+                }
+            }
+            rows
+        })?;
+        Ok(self.by_library_path.get_or_init(|| built))
     }
 
     /// The private temp folder this copy lives in. For tests: it proves the
@@ -198,6 +228,48 @@ impl LibraryCopy {
         })
     }
 
+    /// The track whose file is at `local_path`: the path map backwards
+    /// (`PathMap::reverse`), then the library.
+    ///
+    /// `local_path` is taken as given and only normalised by its text
+    /// (`path_map::normalize`): no working directory is joined (a head does
+    /// that first, for a path `path_map::is_cwd_relative` says is one), no
+    /// symlink is resolved and no file is touched, so a file that does not
+    /// exist is still found. With no map, the path is matched as a library
+    /// path.
+    ///
+    /// No track there is `UnknownLocalPath` (`not_found`). Several tracks
+    /// there is `AmbiguousLocalPath`, and a track whose id is not a number is
+    /// `UnaddressableTrack` (both `refused`): the lookup never guesses.
+    pub fn track_by_local_path(&self, local_path: &Path) -> Result<TrackDetails, LibraryError> {
+        lookup::track_by_local_path(self, local_path)
+    }
+
+    /// [`Self::track_by_local_path`] for many paths, in input order, never
+    /// stopping at a failure. A failed outcome carries the library paths that
+    /// were tried and, when the lookup was refused, the ids that matched.
+    pub fn tracks_by_local_path<'a>(
+        &'a self,
+        paths: &'a [PathBuf],
+    ) -> impl Iterator<Item = LocalTrackOutcome> + 'a {
+        paths
+            .iter()
+            .map(move |path| lookup::local_outcome(self, path))
+    }
+
+    /// The whole collection against this copy's path map: which library
+    /// prefixes the map covers and which it does not, and for the mapped
+    /// tracks whether their local files are there. **Stat only**: no file or
+    /// folder is opened, read or listed; unmapped tracks are never stat'ed.
+    /// `options.stat_files = false` stats no mapped file or folder at all.
+    ///
+    /// Invalid options are `InvalidOptions` (a usage error;
+    /// [`PathCheckOptions::validate`]). `PathReport.complete` is information
+    /// only.
+    pub fn check_paths(&self, options: &PathCheckOptions) -> Result<PathReport, LibraryError> {
+        paths::check_paths(self, options)
+    }
+
     /// The playlist tree, depth first, siblings by position.
     #[must_use]
     pub fn playlists(&self, with_tracks: bool) -> Vec<PlaylistNode> {
@@ -249,4 +321,90 @@ fn read_analysed(db: &rbl_db::Library) -> Result<(HashMap<u64, i64>, usize), Lib
         Ok::<_, String>((out, unparsed))
     })?
     .map_err(unreadable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{fixture_library, LibrarySpec, FIXTURE_PASSPHRASE};
+
+    fn open(spec: &LibrarySpec) -> (tempfile::TempDir, LibraryCopy) {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), spec).unwrap();
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        let copy = LibraryCopy::open(&master, &options).unwrap();
+        (dir, copy)
+    }
+
+    #[test]
+    fn rows_are_keyed_by_the_normalised_library_path() {
+        let (_dir, copy) = open(&LibrarySpec::odd_paths());
+        let rows = copy.rows_by_library_path().unwrap();
+        // Every row is under the normal form of its path, alone; the row with
+        // no path is under no key.
+        let mut keyed = 0;
+        for at in 0..copy.index.len() {
+            let path = copy.index.folder_path.get(at);
+            let row = u32::try_from(at).unwrap();
+            if path.is_empty() {
+                assert!(rows.values().all(|r| !r.contains(&row)), "row {at}");
+            } else {
+                assert_eq!(rows[&normalize(path)], [row], "{path}");
+                keyed += 1;
+            }
+        }
+        assert_eq!(keyed, 16);
+        assert_eq!(rows.len(), 16);
+        assert!(!rows.contains_key(""));
+        // The odd rows, by the key a lookup would use.
+        for key in [
+            "/library-prefix/music/alpha/sunrise-groove.mp3",
+            "C:/Music/Juliet/windows-track.wav",
+            "no-slash.mp3",
+            "/library-prefix/music/double/x.mp3",
+            "/library-prefix/music/trailing",
+        ] {
+            assert_eq!(rows.get(key).map(Vec::len), Some(1), "{key}");
+        }
+        assert!(rows
+            .keys()
+            .any(|key| key.ends_with("/contents_1/odd/cloud.mp3")));
+        // Built once.
+        assert!(std::ptr::eq(rows, copy.rows_by_library_path().unwrap()));
+    }
+
+    #[test]
+    fn rows_that_share_a_normal_form_share_a_key_in_collection_order() {
+        let mut spec = LibrarySpec::default();
+        // The first track's file again, written two other ways.
+        for (id, title, path) in [
+            (
+                "10050",
+                "Second Row",
+                "/library-prefix/music//alpha/./sunrise-groove.mp3",
+            ),
+            (
+                "10051",
+                "Third Row",
+                "/library-prefix/music/bravo/../alpha/sunrise-groove.mp3",
+            ),
+        ] {
+            let mut t = spec.tracks[0].clone();
+            t.id = id.into();
+            t.title = title.into();
+            t.path = path.into();
+            t.cues.clear();
+            spec.tracks.push(t);
+        }
+        let (_dir, copy) = open(&spec);
+        let rows = copy.rows_by_library_path().unwrap();
+        assert_eq!(
+            rows["/library-prefix/music/alpha/sunrise-groove.mp3"],
+            [0, 12, 13]
+        );
+        assert_eq!(rows.len(), 12);
+    }
 }

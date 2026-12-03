@@ -371,7 +371,7 @@ fn compare_tree(
 
 /// Everything that differs between the baseline and a fresh read. `info.source`
 /// and `info.provenance` are what produced the read, not what it says, so they
-/// are not compared.
+/// are not compared. Nor is a track's `mapped` (see `tracks` below).
 pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     let mut out = Vec::new();
     // Everything in `info` but what produced the read (`source`, `provenance`),
@@ -394,9 +394,21 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     if !info.is_empty() {
         out.push(change("info".into(), "info", info));
     }
+    // `mapped` (whether a path-map pair matched the track's path) is left out
+    // on both sides. It says nothing the comparison does not already hold: it
+    // follows from `library_path`, which is compared, and the path map, which
+    // the fingerprint rule pins (another map is exit 30). And a baseline
+    // written by SDK 0.2.0 has no such key, so comparing it would report
+    // every track of an unchanged library as CHANGED.
     let tracks = |m: &BTreeMap<String, TrackDetails>| -> BTreeMap<String, (String, Value)> {
         m.iter()
-            .map(|(id, d)| (id.clone(), (d.summary.title.clone(), to_value(d))))
+            .map(|(id, d)| {
+                let mut v = to_value(d);
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("mapped");
+                }
+                (id.clone(), (d.summary.title.clone(), v))
+            })
             .collect()
     };
     compare_keyed(
@@ -718,6 +730,61 @@ mod tests {
             .unwrap()
             .track_ids = Some(vec!["a".into()]);
         assert!(!diff(&base, &changed).is_empty());
+    }
+
+    /// A baseline SDK 0.2.0 wrote has no `mapped` key; 0.3.0 reads the same
+    /// library with `mapped` set on every track with a path. That is no
+    /// change, in either direction, and a real change beside it still is.
+    #[test]
+    fn mapped_is_not_compared_and_a_real_change_beside_it_still_is() {
+        // The baseline comes from JSON without the key, as an old file does.
+        let old = day(&[]);
+        assert!(old.tracks.values().all(|d| d.summary.mapped.is_none()));
+        let base = document(old, src(), &PathMap::parse("/x=/local").unwrap());
+        let text = serde_json::to_string(&base).unwrap();
+        assert!(!text.contains("mapped"), "a 0.2.0-shaped file");
+        let base: LibraryBaseline = serde_json::from_str(&text).unwrap();
+
+        // The same library read now: some tracks mapped, one not.
+        let flagged = || {
+            let mut now = day(&[]);
+            for (id, d) in &mut now.tracks {
+                d.summary.mapped = Some(id != "c");
+            }
+            now
+        };
+        let now = flagged();
+        assert_eq!(now.tracks["a"].summary.mapped, Some(true));
+        assert_eq!(now.tracks["c"].summary.mapped, Some(false));
+        assert!(diff(&base, &now).is_empty(), "{:?}", diff(&base, &now));
+
+        // The other way round: a baseline that has the key, a read without.
+        let with_key = document(flagged(), src(), &PathMap::parse("/x=/local").unwrap());
+        assert!(serde_json::to_string(&with_key)
+            .unwrap()
+            .contains("\"mapped\":true"));
+        assert!(diff(&with_key, &day(&[])).is_empty());
+        // Two reads that disagree on the flag alone are still no change.
+        let mut other = flagged();
+        other.tracks.get_mut("a").unwrap().summary.mapped = Some(false);
+        assert!(diff(&with_key, &other).is_empty());
+
+        // A real change beside the flag is reported, and only it.
+        let mut edited = flagged();
+        edited.tracks.get_mut("b").unwrap().summary.bpm_x100 = Some(12_345);
+        edited.tracks.get_mut("a").unwrap().summary.local_path = "/local/moved".into();
+        let changes = diff(&base, &edited);
+        let fields: Vec<(&str, &str)> = changes
+            .iter()
+            .flat_map(|c| c.diffs.iter().map(|d| (c.path.as_str(), d.field.as_str())))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("track a (a)", "track.local_path"),
+                ("track b (b)", "track.bpm_x100")
+            ]
+        );
     }
 
     #[test]

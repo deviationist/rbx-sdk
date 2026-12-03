@@ -25,5 +25,17 @@ ffmpeg "${c[@]}" -c:a aac -b:a 64k tone-aac.m4a
 ffmpeg "${c[@]}" -c:a alac tone-alac.m4a
 ```
 
+`tone-aac.mp4` is not encoded again: it is a **stream copy** of
+`tone-aac.m4a` into an MP4 container, so both files hold the same AAC packets
+and decode to the same samples:
+
+```
+ffmpeg -hide_banner -loglevel error -y -i tone-aac.m4a -map_metadata -1 -fflags +bitexact -c copy -f mp4 tone-aac.mp4
+```
+
+It is there for the name: upstream's import reads tags only from the
+extensions it lists, and `.mp4` is not one of them, while the decoder goes by
+content.
+
 The bytes are embedded in `rbx_sdk::testing::audio_fixture` (feature
 `test-support`), so a crate that depends on the SDK by git can use them.

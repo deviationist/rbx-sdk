@@ -417,6 +417,57 @@ impl Default for LibrarySpec {
     }
 }
 
+impl LibrarySpec {
+    /// The default library plus five tracks whose paths are not an ordinary
+    /// file under `/library-prefix`, for path-map tests. The first 12 tracks
+    /// are the default's, unchanged; the five follow in this order (ids
+    /// `10012` to `10016`), each with the artist `Odd`:
+    ///
+    /// | Title | Stored path |
+    /// |---|---|
+    /// | `Cloud Copy` | `/contents_1/odd/cloud.mp3` (a cloud-library path: the library resolves it under this machine's Dropbox folder when it has one) |
+    /// | `No Slash` | `no-slash.mp3` (no folder at all) |
+    /// | `No Path` | the empty path |
+    /// | `Doubled Slash` | `/library-prefix/music//double/x.mp3` |
+    /// | `Trailing Slash` | `/library-prefix/music/trailing/` |
+    ///
+    /// None of them is in a playlist or a history, and none is fast enough
+    /// for the smart playlist `Fast`.
+    #[must_use]
+    pub fn odd_paths() -> Self {
+        let mut spec = Self::default();
+        let odd = [
+            ("Cloud Copy", "/contents_1/odd/cloud.mp3", 10100),
+            ("No Slash", "no-slash.mp3", 10200),
+            ("No Path", "", 10300),
+            (
+                "Doubled Slash",
+                "/library-prefix/music//double/x.mp3",
+                10400,
+            ),
+            ("Trailing Slash", "/library-prefix/music/trailing/", 10500),
+        ];
+        for (index, (title, path, bpm_x100)) in (12_u32..).zip(odd) {
+            let mut t = track(
+                index,
+                title,
+                Some("Odd"),
+                None,
+                None,
+                None,
+                None,
+                bpm_x100,
+                path,
+                1,
+                0,
+            );
+            t.date_added = format!("2026-06-{:02}", index - 11);
+            spec.tracks.push(t);
+        }
+        spec
+    }
+}
+
 /// An SQL string literal: quoted, with `'` doubled. Fixture values only.
 fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -734,6 +785,108 @@ mod tests {
         let types: std::collections::BTreeSet<_> =
             spec.tracks.iter().map(|t| t.file_type).collect();
         assert_eq!(types.into_iter().collect::<Vec<_>>(), [1, 4, 5, 11, 12]);
+    }
+
+    #[test]
+    fn odd_paths_is_the_default_plus_five_rows() {
+        let default = LibrarySpec::default();
+        let spec = LibrarySpec::odd_paths();
+        assert_eq!(spec.tracks.len(), 17);
+        assert_eq!(spec.tracks[..12], default.tracks[..]);
+        let odd: Vec<(&str, &str, &str, &str)> = spec.tracks[12..]
+            .iter()
+            .map(|t| {
+                (
+                    t.id.as_str(),
+                    t.title.as_str(),
+                    t.path.as_str(),
+                    t.file_name(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            odd,
+            [
+                (
+                    "10012",
+                    "Cloud Copy",
+                    "/contents_1/odd/cloud.mp3",
+                    "cloud.mp3"
+                ),
+                ("10013", "No Slash", "no-slash.mp3", "no-slash.mp3"),
+                ("10014", "No Path", "", ""),
+                (
+                    "10015",
+                    "Doubled Slash",
+                    "/library-prefix/music//double/x.mp3",
+                    "x.mp3"
+                ),
+                (
+                    "10016",
+                    "Trailing Slash",
+                    "/library-prefix/music/trailing/",
+                    ""
+                ),
+            ]
+        );
+        let ids: std::collections::BTreeSet<_> = spec.tracks.iter().map(|t| &t.id).collect();
+        assert_eq!(ids.len(), 17, "ids are distinct");
+        let titles: std::collections::BTreeSet<_> = spec.tracks.iter().map(|t| &t.title).collect();
+        assert_eq!(titles.len(), 17, "titles are distinct");
+        // Out of the smart playlist `Fast` (BPM above 125).
+        assert!(spec.tracks[12..].iter().all(|t| t.bpm_x100 <= 12500));
+    }
+
+    /// The odd rows survive the round through a real library: it builds,
+    /// opens and lists all 17, each with the path the library resolves.
+    #[test]
+    fn the_odd_paths_library_opens_and_lists_every_row() {
+        use crate::library::{LibraryCopy, LibraryOptions, TrackQuery};
+
+        let dir = tempfile::tempdir().unwrap();
+        let spec = LibrarySpec::odd_paths();
+        let master = fixture_library(dir.path(), &spec).unwrap();
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        let copy = LibraryCopy::open(&master, &options).unwrap();
+        assert_eq!(copy.info().tracks, 17);
+        assert_eq!(copy.unparsed_ids(), 0);
+        let page = copy.tracks(&TrackQuery::default()).unwrap();
+        assert_eq!(page.total, 17);
+        let listed: Vec<(&str, &str)> = page
+            .tracks
+            .iter()
+            .map(|t| (t.id.as_str(), t.library_path.as_str()))
+            .collect();
+        for (t, (id, library_path)) in spec.tracks.iter().zip(&listed) {
+            assert_eq!(*id, t.id);
+            if t.title == "Cloud Copy" {
+                // Resolved on this machine: as stored, or under its Dropbox
+                // folder when it has one.
+                assert!(
+                    library_path.ends_with("/contents_1/odd/cloud.mp3"),
+                    "{library_path}"
+                );
+            } else {
+                assert_eq!(*library_path, t.path, "{}", t.title);
+            }
+        }
+        // Without a map the local path is the library path (backslashes read
+        // as `/`), odd or not, and nothing says `mapped`.
+        for t in &page.tracks {
+            assert_eq!(t.local_path, t.library_path.replace('\\', "/"));
+            assert_eq!(t.mapped, None);
+        }
+        // Each row's details can be read by id, the pathless one included.
+        for t in &spec.tracks {
+            let details = copy.track(&t.id).unwrap();
+            assert_eq!(details.summary.title, t.title);
+            assert_eq!(details.summary.file_name, t.file_name());
+        }
+        // The default library's playlists are untouched by the extra rows.
+        assert_eq!(copy.info().playlists, 3);
     }
 
     #[test]

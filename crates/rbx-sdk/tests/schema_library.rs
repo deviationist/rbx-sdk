@@ -5,16 +5,23 @@
 //!
 //! `TrackDetails` flattens `TrackSummary` and sits inside an internally tagged
 //! enum; serde buffers such values, so the round trip here is the proof they
-//! survive it.
+//! survive it, with `mapped` absent (as SDK 0.2.0 wrote it) and present.
 #![cfg(feature = "rekordbox")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)] // one data table
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)] // one data table
 
 use rbx_sdk::library::{
-    AnalysisState, CueSummary, LibraryInfo, LibraryProvenance, LookupFailure, PlaylistKind,
-    PlaylistNode, PlaylistRef, TrackDetails, TrackOutcome, TrackPage, TrackSummary,
+    AnalysisState, CueSummary, FileCounts, FileExample, LibraryInfo, LibraryProvenance,
+    LocalLookupFailure, LocalTrackOutcome, LookupFailure, PairReport, PathReport, PathState,
+    PlaylistKind, PlaylistNode, PlaylistRef, SharedLocalPath, TrackDetails, TrackOutcome,
+    TrackPage, TrackPath, TrackSummary, UnmappedPrefix,
 };
 use rbx_sdk::tags::AudioFormat;
-use rbx_sdk::{ErrorInfo, ErrorKind, LIBRARY_SCHEMA_VERSION};
+use rbx_sdk::{ErrorInfo, ErrorKind, LibraryError, LIBRARY_SCHEMA_VERSION};
 use serde_json::Value;
 
 const V: u32 = LIBRARY_SCHEMA_VERSION;
@@ -41,11 +48,30 @@ fn summary(id: &str, title: &str) -> TrackSummary {
         file_name: "a.mp3".into(),
         library_path: "/library-prefix/music/a.mp3".into(),
         local_path: "/music/a.mp3".into(),
+        mapped: None,
         analysis: AnalysisState {
             analyzed: true,
             locked: false,
             has_analysis_file: true,
         },
+    }
+}
+
+/// A summary read with a path map set: a pair matched its path.
+fn mapped_summary() -> TrackSummary {
+    TrackSummary {
+        mapped: Some(true),
+        ..summary("10000", "Mapped")
+    }
+}
+
+/// A summary read with a path map set: no pair matched its path.
+fn unmapped_summary() -> TrackSummary {
+    TrackSummary {
+        library_path: "C:\\Music\\Juliet\\b.wav".into(),
+        local_path: "C:/Music/Juliet/b.wav".into(),
+        mapped: Some(false),
+        ..summary("10011", "Unmapped")
     }
 }
 
@@ -71,6 +97,7 @@ fn bare_summary() -> TrackSummary {
         file_name: String::new(),
         library_path: String::new(),
         local_path: String::new(),
+        mapped: None,
         analysis: AnalysisState {
             analyzed: false,
             locked: true,
@@ -145,6 +172,181 @@ fn bare_details() -> TrackDetails {
     }
 }
 
+fn file_example(id: &str, name: &str, state: PathState, error: Option<&str>) -> FileExample {
+    FileExample {
+        id: id.into(),
+        library_path: format!("/library-prefix/music/{name}"),
+        local_path: format!("/local/music/{name}"),
+        state,
+        error: error.map(Into::into),
+    }
+}
+
+fn provenance() -> LibraryProvenance {
+    LibraryProvenance {
+        sdk_version: "0.3.0-alpha.1".into(),
+        upstream_tag: "v1.11.0".into(),
+    }
+}
+
+/// A path check with files checked: a pair whose folder is there (an example
+/// of each state, a mount point), one whose folder is missing and one whose
+/// folder could not be stat'ed; two unmapped prefixes (one of them the `""`
+/// of a path with no folder); a shared local path.
+fn path_report() -> PathReport {
+    let denied = "Permission denied (os error 13)";
+    let stale = "Stale file handle (os error 116)";
+    PathReport {
+        schema_version: V,
+        source: "master-copy.db".into(),
+        path_map: "/library-prefix/music=/local/music;/library-prefix/other=/local/other;\
+                   /library-prefix/stale=/local/stale"
+            .into(),
+        complete: false,
+        tracks: 14,
+        without_path: 1,
+        mapped: 10,
+        unmapped: 3,
+        files_checked: true,
+        stat_calls: 15,
+        pairs: vec![
+            PairReport {
+                from: "/library-prefix/music".into(),
+                to: "/local/music".into(),
+                tracks: 7,
+                root: Some(PathState::Present),
+                root_error: None,
+                mount_point: Some(true),
+                files: Some(FileCounts {
+                    present: 4,
+                    missing: 1,
+                    wrong_kind: 1,
+                    error: 1,
+                    examples: vec![
+                        file_example("10000", "alpha/a.mp3", PathState::Present, None),
+                        file_example("10002", "bravo/b.flac", PathState::Missing, None),
+                        file_example("10005", "echo/c.wav", PathState::WrongKind, None),
+                        file_example("10006", "echo/d.m4a", PathState::Error, Some(denied)),
+                    ],
+                }),
+            },
+            PairReport {
+                from: "/library-prefix/other".into(),
+                to: "/local/other".into(),
+                tracks: 2,
+                root: Some(PathState::Missing),
+                root_error: None,
+                mount_point: None,
+                files: Some(FileCounts {
+                    present: 0,
+                    missing: 2,
+                    wrong_kind: 0,
+                    error: 0,
+                    examples: vec![FileExample {
+                        id: "10007".into(),
+                        library_path: "/library-prefix/other/e.mp3".into(),
+                        local_path: "/local/other/e.mp3".into(),
+                        state: PathState::Missing,
+                        error: None,
+                    }],
+                }),
+            },
+            PairReport {
+                from: "/library-prefix/stale".into(),
+                to: "/local/stale".into(),
+                tracks: 1,
+                root: Some(PathState::Error),
+                root_error: Some(stale.into()),
+                mount_point: None,
+                files: Some(FileCounts {
+                    present: 0,
+                    missing: 0,
+                    wrong_kind: 0,
+                    error: 1,
+                    examples: vec![FileExample {
+                        id: "10009".into(),
+                        library_path: "/library-prefix/stale/f.mp3".into(),
+                        local_path: "/local/stale/f.mp3".into(),
+                        state: PathState::Error,
+                        error: Some(stale.into()),
+                    }],
+                }),
+            },
+        ],
+        unmapped_prefixes: vec![
+            UnmappedPrefix {
+                prefix: "C:/Music".into(),
+                tracks: 2,
+                examples: vec![TrackPath {
+                    id: "10011".into(),
+                    library_path: "C:\\Music\\Juliet\\b.wav".into(),
+                }],
+            },
+            UnmappedPrefix {
+                prefix: String::new(),
+                tracks: 1,
+                examples: vec![TrackPath {
+                    id: "10013".into(),
+                    library_path: "no-slash.mp3".into(),
+                }],
+            },
+        ],
+        shared_local_paths: 1,
+        shared_examples: vec![SharedLocalPath {
+            local_path: "/local/music/alpha/a.mp3".into(),
+            ids: vec!["10000".into(), "10001".into()],
+        }],
+        provenance: provenance(),
+    }
+}
+
+/// A path check with `stat_files` off: nothing about files or folders, and
+/// complete because nothing is unmapped.
+fn path_report_unchecked() -> PathReport {
+    PathReport {
+        schema_version: V,
+        source: "master-copy.db".into(),
+        path_map: "/library-prefix=/local".into(),
+        complete: true,
+        tracks: 11,
+        without_path: 0,
+        mapped: 11,
+        unmapped: 0,
+        files_checked: false,
+        stat_calls: 0,
+        pairs: vec![PairReport {
+            from: "/library-prefix".into(),
+            to: "/local".into(),
+            tracks: 11,
+            root: None,
+            root_error: None,
+            mount_point: None,
+            files: None,
+        }],
+        unmapped_prefixes: vec![],
+        shared_local_paths: 0,
+        shared_examples: vec![],
+        provenance: provenance(),
+    }
+}
+
+/// The failed outcome of a lookup, with the error the SDK really gives.
+fn local_failure(error: &LibraryError, candidates: &[&str], ids: &[&str]) -> LocalTrackOutcome {
+    let path = match error {
+        LibraryError::UnknownLocalPath { path, .. }
+        | LibraryError::AmbiguousLocalPath { path, .. }
+        | LibraryError::UnaddressableTrack { path } => path.clone(),
+        other => panic!("not a lookup error: {other}"),
+    };
+    LocalTrackOutcome::Failed(LocalLookupFailure {
+        schema_version: V,
+        local_path: path,
+        error: error.info(),
+        candidates: candidates.iter().map(ToString::to_string).collect(),
+        ids: ids.iter().map(ToString::to_string).collect(),
+    })
+}
+
 fn node(
     id: &str,
     parent: Option<&str>,
@@ -214,6 +416,87 @@ fn built() -> Value {
         "summary".into(),
         serde_json::to_value(summary("10000", "One")).unwrap(),
     );
+    for (name, s) in [
+        ("summary_mapped", mapped_summary()),
+        ("summary_unmapped", unmapped_summary()),
+    ] {
+        let value = serde_json::to_value(&s).unwrap();
+        let back: TrackSummary = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, s, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    for (name, report) in [
+        ("path_report", path_report()),
+        ("path_report_unchecked", path_report_unchecked()),
+    ] {
+        let value = serde_json::to_value(&report).unwrap();
+        let back: PathReport = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, report, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let local = [
+        (
+            "local_found",
+            LocalTrackOutcome::Found(TrackDetails {
+                summary: mapped_summary(),
+                ..details()
+            }),
+        ),
+        (
+            "local_failed_not_found",
+            local_failure(
+                &LibraryError::UnknownLocalPath {
+                    path: "/elsewhere/a.mp3".into(),
+                    covered: false,
+                },
+                &["/elsewhere/a.mp3"],
+                &[],
+            ),
+        ),
+        (
+            "local_failed_ambiguous",
+            local_failure(
+                &LibraryError::AmbiguousLocalPath {
+                    path: "/m/same.mp3".into(),
+                    ids: vec!["10012".into(), "10013".into()],
+                },
+                &[
+                    "/library-prefix/music/alpha/same.mp3",
+                    "/library-prefix/music/bravo/same.mp3",
+                    "/m/same.mp3",
+                ],
+                &["10012", "10013"],
+            ),
+        ),
+        (
+            "local_failed_unaddressable",
+            local_failure(
+                &LibraryError::UnaddressableTrack {
+                    path: "/local/music/a.mp3".into(),
+                },
+                &["/library-prefix/music/a.mp3", "/local/music/a.mp3"],
+                &["0"],
+            ),
+        ),
+    ];
+    for (name, outcome) in local {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: LocalTrackOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    // A found track read with a map set: `mapped` goes through the flatten
+    // inside the tagged enum too.
+    let found_mapped = TrackOutcome::Found(TrackDetails {
+        summary: unmapped_summary(),
+        ..bare_details()
+    });
+    let value = serde_json::to_value(&found_mapped).unwrap();
+    assert_eq!(
+        serde_json::from_value::<TrackOutcome>(value.clone()).unwrap(),
+        found_mapped
+    );
+    out.insert("track_found_unmapped".into(), value);
     out.insert("details".into(), serde_json::to_value(details()).unwrap());
     assert_eq!(
         serde_json::from_value::<TrackDetails>(out["details"].clone()).unwrap(),
@@ -259,6 +542,146 @@ fn serialises_to_the_fixture_and_round_trips() {
     let fixture: Value = serde_json::from_str(include_str!("fixtures/schema-library-v1.json"))
         .expect("fixture parses");
     assert_eq!(built(), fixture);
+}
+
+/// Without a path map a summary is what SDK 0.2.0 wrote: `mapped` is absent,
+/// not `null`, so the key set is 0.2.0's, written out here.
+#[test]
+fn a_summary_without_mapped_has_exactly_the_0_2_0_keys() {
+    let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let summary_keys = [
+        "album",
+        "analysis",
+        "artist",
+        "bpm",
+        "bpm_x100",
+        "color",
+        "date_added",
+        "duration_sec",
+        "file_name",
+        "file_size",
+        "file_type",
+        "genre",
+        "id",
+        "key",
+        "label",
+        "library_path",
+        "local_path",
+        "position",
+        "rating",
+        "schema_version",
+        "title",
+    ];
+    for s in [summary("10000", "One"), bare_summary()] {
+        assert_eq!(s.mapped, None);
+        assert_eq!(keys(&serde_json::to_value(&s).unwrap()), summary_keys);
+    }
+    // The details and the found outcome add only their own keys.
+    let details_keys = [
+        "album_artist",
+        "bit_depth",
+        "bitrate_kbps",
+        "comment",
+        "composer",
+        "cues",
+        "date_created",
+        "disc_number",
+        "lyricist",
+        "message",
+        "mix_name",
+        "original_artist",
+        "play_count",
+        "playlists",
+        "release_date",
+        "remixer",
+        "sample_rate",
+        "track_number",
+        "year",
+    ];
+    let mut expected: Vec<&str> = summary_keys.iter().chain(&details_keys).copied().collect();
+    expected.sort_unstable();
+    assert_eq!(keys(&serde_json::to_value(details()).unwrap()), expected);
+    expected.push("status");
+    expected.sort_unstable();
+    let found = serde_json::to_value(TrackOutcome::Found(details())).unwrap();
+    assert_eq!(keys(&found), expected);
+    // With a map the one new key is `mapped`, a boolean.
+    for (s, flag) in [(mapped_summary(), true), (unmapped_summary(), false)] {
+        let value = serde_json::to_value(&s).unwrap();
+        assert_eq!(value["mapped"], Value::Bool(flag));
+        assert_eq!(keys(&value).len(), summary_keys.len() + 1);
+    }
+}
+
+/// JSON written by SDK 0.2.0 (no `mapped` key) still reads, as `None`: in a
+/// summary, and in details inside the tagged outcome (a golden baseline).
+#[test]
+fn json_without_mapped_reads_as_none() {
+    let mut value = serde_json::to_value(TrackOutcome::Found(TrackDetails {
+        summary: mapped_summary(),
+        ..details()
+    }))
+    .unwrap();
+    assert_eq!(value["mapped"], Value::Bool(true));
+    value.as_object_mut().unwrap().remove("mapped");
+    let TrackOutcome::Found(read) = serde_json::from_value::<TrackOutcome>(value).unwrap() else {
+        panic!("a found outcome");
+    };
+    assert_eq!(read.summary.mapped, None);
+    assert_eq!(read.summary.title, "Mapped");
+
+    let mut value = serde_json::to_value(unmapped_summary()).unwrap();
+    value.as_object_mut().unwrap().remove("mapped");
+    let read: TrackSummary = serde_json::from_value(value).unwrap();
+    assert_eq!(read.mapped, None);
+}
+
+/// Every field of the path-check and lookup types is present in the JSON,
+/// `null` when empty: none is left out.
+#[test]
+fn path_check_and_lookup_fields_are_always_present() {
+    let report = serde_json::to_value(path_report_unchecked()).unwrap();
+    let pair = &report["pairs"][0];
+    for key in ["root", "root_error", "mount_point", "files"] {
+        assert!(pair.get(key).is_some_and(Value::is_null), "{key}");
+    }
+    assert_eq!(report["unmapped_prefixes"], Value::Array(vec![]));
+    assert_eq!(report["shared_examples"], Value::Array(vec![]));
+    let checked = serde_json::to_value(path_report()).unwrap();
+    let example = &checked["pairs"][0]["files"]["examples"][0];
+    assert!(example.get("error").is_some_and(Value::is_null));
+    assert_eq!(checked["unmapped_prefixes"][1]["prefix"], "");
+    let failed = serde_json::to_value(local_failure(
+        &LibraryError::UnknownLocalPath {
+            path: "/local/a.mp3".into(),
+            covered: true,
+        },
+        &[],
+        &[],
+    ))
+    .unwrap();
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["candidates"], Value::Array(vec![]));
+    assert_eq!(failed["ids"], Value::Array(vec![]));
+    assert_eq!(failed["error"]["kind"], "not_found");
+    assert_eq!(
+        failed["error"]["message"],
+        "no track at local path `/local/a.mp3`"
+    );
+}
+
+#[test]
+fn path_states_have_their_json_names() {
+    let states: Vec<Value> = [
+        PathState::Present,
+        PathState::Missing,
+        PathState::WrongKind,
+        PathState::Error,
+    ]
+    .iter()
+    .map(|s| serde_json::to_value(s).unwrap())
+    .collect();
+    assert_eq!(states, ["present", "missing", "wrong_kind", "error"]);
 }
 
 /// `track_ids` is absent unless asked for, never `null`.

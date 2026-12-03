@@ -2,21 +2,31 @@
 //! tracks, list playlists, folders and histories, and give one track's
 //! details.
 //!
+//! With a path map it also says whether each track's path was mapped, finds
+//! a track from its local path, and checks which library prefixes the map
+//! covers and whether the mapped files are there.
+//!
 //! Feature `rekordbox`. The JSON shape is `docs/json-shape.md` (*Library*),
 //! the rules are `docs/library.md`. The module tree and the re-exports below
-//! are frozen by the contract release; slice S3 owns the other files here.
+//! are frozen by the contract release (path mapping, C0): slice F owns
+//! `tracks.rs` and `lookup.rs`, slice PC owns `paths.rs`.
 
 mod copy;
 mod details;
+mod lookup;
 mod model;
 mod open;
+mod paths;
 mod playlists;
 mod query;
 mod tracks;
 
 pub use copy::LibraryCopy;
 pub use model::{
-    AnalysisState, CueSummary, LibraryInfo, LibraryOptions, LibraryProvenance, LookupFailure,
-    PlaylistKind, PlaylistNode, PlaylistRef, TrackDetails, TrackOutcome, TrackPage, TrackSummary,
+    AnalysisState, CueSummary, FileCounts, FileExample, LibraryInfo, LibraryOptions,
+    LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, PairReport,
+    PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef,
+    SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
+    UnmappedPrefix,
 };
 pub use query::{SearchField, SortKey, TrackQuery, TrackSource};
