@@ -71,8 +71,17 @@ over all targets, on the library, the golden tool and the tag probe with
 without `write`, and no tool turns it on); `scripts/check-default-tree.sh`;
 `scripts/check-write-surface.py`; `cargo test` on the default build and with
 `rekordbox` (under `RBXPORT_TEST=1`), and the access tests with `write`; and
-the script tests) and puts the result in the PR. The
+the script tests; and `make public-check`, last) and puts the result in the PR. The
 reviewer reruns it before approving.
+
+`make public-check` (also runnable alone) is offline and uses only Python's
+standard library. It reads the files the next commit would contain and fails
+on anything that ties the repo to a private setup: a non-HTTPS or local
+dependency source, a home-directory path, a private network address, a
+secret, key, database or audio file, or a licence that is not
+GPL-2.0-or-later. Reviewed exceptions go in `scripts/publish/allowlist.txt`
+(`path glob | rule | reason`); an entry that matches nothing fails too. The
+rules are in the header of `scripts/publish/public-check.py`.
 
 **The write-surface rule: no code writes audio files or a master.db; any new
 write site needs a reviewed allowlist entry.** `scripts/check-write-surface.py`
@@ -163,4 +172,6 @@ that reason, and `v0.1.1` replaces it).
 
 ## Licence
 
-GPL-2.0-or-later, as required by the upstream crates. See `LICENSE`.
+GPL-2.0-or-later, as required by the upstream crates. `LICENSE` holds the
+GPL version 2 text and `COPYRIGHT` the notice, including why a binary is
+distributed under GPL-3.0-or-later.
