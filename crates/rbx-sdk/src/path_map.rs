@@ -852,7 +852,7 @@ mod tests {
     const POOL: [&str; 12] = [
         "/a=/x",          // one plain pair
         "/a/b=/b",        // nested under `/a`
-        "/b=/x",          // many-to-one with `/a=/x`
+        "/b=/x/",         // many-to-one with `/a=/x`, a trailing-slash `to`
         "/a/=/b/x",       // a trailing-slash `from`, equal to `/a`
         "/a=/a",          // identity, and another equal `from`
         "/=/x/b",         // the root as `from`, onto a nested local prefix
@@ -985,6 +985,19 @@ mod tests {
                         assert_eq!(normalize(&mapped.path), mapped.path, "map `{m}`: {q:?}");
                         assert!(!mapped.path.is_empty(), "map `{m}`: {q:?}");
                         assert!(m.covers_local(&mapped.path), "map `{m}`: {q:?}");
+                        // `pair` names the pair, as `pairs()` counts: its
+                        // `from` covers the path, and the local path is its
+                        // `to` with the same rest.
+                        let (from, to) = m.pairs().nth(mapped.pair).unwrap();
+                        let path = normalize(q);
+                        let rest = below(&normalize(from), &path);
+                        assert!(rest.is_some(), "map `{m}`: {q:?} pair {}", mapped.pair);
+                        assert_eq!(
+                            below(&normalize(to), &mapped.path),
+                            rest,
+                            "map `{m}`: {q:?} pair {}",
+                            mapped.pair
+                        );
                     }
                 }
             }
