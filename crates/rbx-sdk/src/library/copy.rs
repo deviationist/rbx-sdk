@@ -1,6 +1,4 @@
 //! `LibraryCopy`: a private temp copy of a `master.db`, opened read-only.
-//! Owned by slice S3 from here on (`src/library/**` except `mod.rs`,
-//! `model.rs` and `query.rs`).
 //!
 //! The copy rule lives in `docs/library.md`: the file given is only ever read
 //! as bytes; the library is opened on a private copy (with any `-wal`, `-shm`
@@ -8,24 +6,57 @@
 //! hot journal escalates to a recovery open that must never reach a file we
 //! were handed. The installed library is refused.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use tempfile::TempDir;
 
 use super::model::{
-    LibraryInfo, LibraryOptions, LibraryProvenance, PlaylistNode, TrackDetails, TrackOutcome,
-    TrackPage,
+    LibraryInfo, LibraryOptions, LibraryProvenance, LookupFailure, PlaylistNode, TrackDetails,
+    TrackOutcome, TrackPage,
 };
+use super::open::{self, guard};
+use super::playlists;
 use super::query::TrackQuery;
 use crate::error::LibraryError;
 use crate::version::LIBRARY_SCHEMA_VERSION;
 
-const NOT_IMPLEMENTED: &str = "not implemented in the contract release";
-
-/// A library copy. **Stub** in the contract release: `open` always fails, so
-/// no value exists. S3 fills in the fields (temp dir, open `rbl_db::Library`,
-/// `rbl_index::Library`, options).
-#[derive(Debug)]
+/// A library copy: the temp folder, the open copy and the loaded index.
+///
+/// Field order is drop order: the connection closes before the folder is
+/// removed. `Debug` is written by hand: upstream's derived one prints the
+/// database passphrase.
 pub struct LibraryCopy {
+    pub(super) db: rbl_db::Library,
+    pub(super) index: rbl_index::Library,
+    pub(super) options: LibraryOptions,
+    /// The path given.
     source: String,
+    /// `djmdContent.Analysed` as stored, by track id: the index keeps only
+    /// whether it is non-zero, and the analysis lock is a bit in it.
+    pub(super) analysed_raw: HashMap<u64, i64>,
+    /// Rows whose id is not a number (upstream's index reads each as 0).
+    unparsed_ids: usize,
+    /// Built on first use: opening and listing tracks evaluates no smart
+    /// playlist.
+    playlist_tree: OnceLock<Vec<PlaylistNode>>,
+    history_tree: OnceLock<Vec<PlaylistNode>>,
+    /// The playlists' names and paths only (no members), for a track's
+    /// `playlists`.
+    outline: OnceLock<Vec<PlaylistNode>>,
+    dir: TempDir,
+}
+
+impl fmt::Debug for LibraryCopy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LibraryCopy")
+            .field("source", &self.source)
+            .field("tracks", &self.index.len())
+            .field("temp_folder", &self.dir.path())
+            .finish_non_exhaustive()
+    }
 }
 
 impl LibraryCopy {
@@ -33,35 +64,122 @@ impl LibraryCopy {
     /// private temp folder and opens that copy read-only. Refuses the
     /// installed library.
     pub fn open(source: &Path, options: &LibraryOptions) -> Result<Self, LibraryError> {
-        let _ = (source, options);
-        Err(LibraryError::Internal(NOT_IMPLEMENTED.into()))
+        let installed = open::detect_installed()?;
+        Self::open_with(source, options, &installed)
     }
 
-    /// Counts of what the library holds.
+    /// [`Self::open`] with the installed library's paths given, so a test can
+    /// name one without touching the environment.
+    pub(crate) fn open_with(
+        source: &Path,
+        options: &LibraryOptions,
+        installed: &[PathBuf],
+    ) -> Result<Self, LibraryError> {
+        let opened = open::open_copy(source, options, installed, None)?;
+        Self::from_opened(source, options, opened)
+    }
+
+    fn from_opened(
+        source: &Path,
+        options: &LibraryOptions,
+        opened: open::Opened,
+    ) -> Result<Self, LibraryError> {
+        let open::Opened { db, index, dir } = opened;
+        let (analysed_raw, unparsed_ids) = read_analysed(&db)?;
+        Ok(Self {
+            db,
+            index,
+            options: options.clone(),
+            source: source.display().to_string(),
+            analysed_raw,
+            unparsed_ids,
+            playlist_tree: OnceLock::new(),
+            history_tree: OnceLock::new(),
+            outline: OnceLock::new(),
+            dir,
+        })
+    }
+
+    /// How many tracks have an id that is not a number (upstream reads each
+    /// as id 0, so they cannot be looked up). Normally 0.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn unparsed_ids(&self) -> usize {
+        self.unparsed_ids
+    }
+
+    // A panic in upstream's tree code is caught; the tree is then empty.
+    fn playlist_nodes(&self) -> &[PlaylistNode] {
+        self.playlist_tree.get_or_init(|| {
+            guard("building the playlist tree", || {
+                playlists::build(&self.index, false, true)
+            })
+            .unwrap_or_default()
+        })
+    }
+
+    fn history_nodes(&self) -> &[PlaylistNode] {
+        self.history_tree.get_or_init(|| {
+            guard("building the history tree", || {
+                playlists::build(&self.index, true, true)
+            })
+            .unwrap_or_default()
+        })
+    }
+
+    /// Playlists with their paths, without evaluating any of them.
+    pub(super) fn playlist_outline(&self) -> &[PlaylistNode] {
+        self.outline.get_or_init(|| {
+            guard("building the playlist outline", || {
+                playlists::build(&self.index, false, false)
+            })
+            .unwrap_or_default()
+        })
+    }
+
+    /// The private temp folder this copy lives in. For tests: it proves the
+    /// folder is private and that dropping the copy removes it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn temp_folder(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// Counts of what the library holds: plain playlists, folders, smart
+    /// playlists, and history sessions (not history folders). Read from the
+    /// lists' own attributes: no smart playlist is evaluated.
     #[must_use]
     pub fn info(&self) -> LibraryInfo {
+        let (playlists, folders, smart) = {
+            let list = self.index.playlists();
+            let folders = (0..list.len()).filter(|&i| list.is_folder(i)).count();
+            let smart = (0..list.len()).filter(|&i| list.is_smart(i)).count();
+            (list.len() - folders - smart, folders, smart)
+        };
+        let histories = {
+            let list = self.index.histories();
+            (0..list.len()).filter(|&i| !list.is_folder(i)).count()
+        };
         LibraryInfo {
             schema_version: LIBRARY_SCHEMA_VERSION,
             source: self.source.clone(),
-            tracks: 0,
-            playlists: 0,
-            folders: 0,
-            smart_playlists: 0,
-            histories: 0,
+            tracks: self.index.len(),
+            playlists,
+            folders,
+            smart_playlists: smart,
+            histories,
             provenance: LibraryProvenance::current(),
         }
     }
 
     /// One page of tracks: search, sort and paging as `query` says.
     pub fn tracks(&self, query: &TrackQuery) -> Result<TrackPage, LibraryError> {
-        let _ = query;
-        Err(LibraryError::Internal(NOT_IMPLEMENTED.into()))
+        self.query_tracks(query)
     }
 
     /// One track's details.
     pub fn track(&self, id: &str) -> Result<TrackDetails, LibraryError> {
-        let _ = id;
-        Err(LibraryError::Internal(NOT_IMPLEMENTED.into()))
+        self.track_details(id)
     }
 
     /// [`Self::track`] for many ids, in input order, never stopping at an
@@ -72,7 +190,7 @@ impl LibraryCopy {
     ) -> impl Iterator<Item = TrackOutcome> + 'a {
         ids.iter().map(|id| match self.track(id) {
             Ok(details) => TrackOutcome::Found(details),
-            Err(e) => TrackOutcome::Failed(super::model::LookupFailure {
+            Err(e) => TrackOutcome::Failed(LookupFailure {
                 schema_version: LIBRARY_SCHEMA_VERSION,
                 id: id.clone(),
                 error: e.info(),
@@ -83,26 +201,52 @@ impl LibraryCopy {
     /// The playlist tree, depth first, siblings by position.
     #[must_use]
     pub fn playlists(&self, with_tracks: bool) -> Vec<PlaylistNode> {
-        let _ = with_tracks;
-        Vec::new()
+        playlists::present(self.playlist_nodes(), with_tracks)
     }
 
     /// The history tree, depth first, siblings by position.
     #[must_use]
     pub fn histories(&self, with_tracks: bool) -> Vec<PlaylistNode> {
-        let _ = with_tracks;
-        Vec::new()
+        playlists::present(self.history_nodes(), with_tracks)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_stub_does_not_open() {
-        let err =
-            LibraryCopy::open(Path::new("master.db"), &LibraryOptions::default()).unwrap_err();
-        assert!(matches!(err, LibraryError::Internal(_)));
-    }
+/// Every live track's raw `Analysed` by id, and how many ids were not
+/// numbers (read as 0, as the index does).
+///
+/// Read the way upstream's loader reads a numeric column (`rbl-index`
+/// `load.rs`, `num`): NULL is 0, TEXT and REAL are parsed as a number and
+/// truncated, a blob is 0. SQLite does the conversion here. A row with no id
+/// is skipped, as the loader skips it.
+fn read_analysed(db: &rbl_db::Library) -> Result<(HashMap<u64, i64>, usize), LibraryError> {
+    let unreadable =
+        |e: String| LibraryError::Unreadable(format!("cannot read the library copy: {e}"));
+    guard("reading analysis state", || {
+        let mut statement = db
+            .connection()
+            .prepare(
+                "SELECT CAST(ID AS TEXT), \
+                        CAST(CAST(COALESCE(Analysed, 0) AS REAL) AS INTEGER) \
+                 FROM djmdContent WHERE rb_local_deleted = 0",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = HashMap::new();
+        let mut unparsed = 0;
+        for row in rows {
+            let (id, analysed) = row.map_err(|e| e.to_string())?;
+            let Some(id) = id else { continue };
+            let parsed = id.parse::<u64>().ok();
+            if parsed.is_none() {
+                unparsed += 1;
+            }
+            out.insert(parsed.unwrap_or(0), analysed);
+        }
+        Ok::<_, String>((out, unparsed))
+    })?
+    .map_err(unreadable)
 }
