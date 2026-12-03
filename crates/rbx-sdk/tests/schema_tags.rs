@@ -216,6 +216,17 @@ fn write_outcomes() -> Vec<(&'static str, WriteOutcome)> {
                 planned: vec![],
             }),
         ),
+        (
+            "refused_read_only_mode",
+            WriteOutcome::Refused(WriteRefusal {
+                schema_version: TAGS_SCHEMA_VERSION,
+                path: "a.mp3".into(),
+                reason: RefusalReason::ReadOnlyMode,
+                message: "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)"
+                    .into(),
+                planned: vec![],
+            }),
+        ),
         ("failed", WriteOutcome::Failed(failure())),
     ]
 }
@@ -268,8 +279,8 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-tags-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 4 read outcomes + 6 write outcomes, each with one.
-    assert_eq!(found, 10);
+    // 4 read outcomes + 7 write outcomes, each with one.
+    assert_eq!(found, 11);
 }
 
 #[test]

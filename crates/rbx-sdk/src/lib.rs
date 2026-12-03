@@ -5,8 +5,11 @@
 //! [`AnalyzeOptions`]. The JSON shape is described in `docs/json-shape.md`.
 //!
 //! With the cargo feature `rekordbox` (off by default; it builds `SQLCipher`),
-//! the `tags` module reads and writes audio-file tags and the `library`
-//! module reads a copy of a `master.db`.
+//! the `tags` module reads audio-file tags and the `library` module reads a
+//! copy of a `master.db`. Everything that can write sits behind a second
+//! feature, `write` (off by default, not implied by `rekordbox`), and every
+//! write call also needs [`AccessMode::ReadWrite`] in its options: see
+//! `docs/access.md`.
 //!
 //! [`path_map`] has the library-path to local-path map ([`PathMap`]), in
 //! both directions, and the lexical normaliser ([`normalize`]) every path
@@ -15,6 +18,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
 
+mod access;
 mod analyze;
 mod error;
 #[cfg(any(test, feature = "rekordbox"))]
@@ -31,6 +35,7 @@ pub mod tags;
 pub mod testing;
 mod version;
 
+pub use access::AccessMode;
 pub use analyze::{analyze_file, analyze_files, analyze_samples};
 pub use error::{AnalyzeError, ErrorInfo, ErrorKind};
 #[cfg(feature = "rekordbox")]
@@ -53,9 +58,11 @@ pub use path_map::{is_cwd_relative, normalize, MappedPath, PathMap, PathMapError
 pub use serde::Serialize;
 #[cfg(feature = "rekordbox")]
 pub use tags::{
-    read_artwork, read_tags, read_tags_files, write_tags, write_tags_files, TagChanges, TagField,
-    TagValue, TagsOutcome, TagsRead, WriteOptions, WriteOutcome,
+    read_artwork, read_tags, read_tags_files, TagChanges, TagField, TagValue, TagsOutcome,
+    TagsRead, WriteOptions, WriteOutcome,
 };
+#[cfg(feature = "write")]
+pub use tags::{write_tags, write_tags_files};
 pub use version::{
     LIBRARY_SCHEMA_VERSION, SCHEMA_VERSION, SDK_VERSION, TAGS_SCHEMA_VERSION, UPSTREAM_TAG,
 };

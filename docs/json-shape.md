@@ -211,7 +211,9 @@ after }` (`native` is the frame or comment: `TIT2`, `COMM`, `TXXX:RELEASEDATE`,
 `TITLE`; `before` and `after` are strings or `null`). `tag_grew` means the new
 tag did not fit the old one's space and the audio moved.
 
-`reason` is one of `unsupported_format`, `read_only`, `unreadable_tag`,
+`reason` is one of `unsupported_format`, `read_only` (the file or its folder is
+not writable for this user), `read_only_mode` (the caller's options say
+read-only; nothing was looked at: `access.md`), `unreadable_tag`,
 `repeated_frame`, `hard_links`, `foreign_owner`, `extended_attributes`,
 `expect_mismatch`, `changed_during_write`, `verify_failed`, `shadowed`. The set
 may grow (the Rust enum is `#[non_exhaustive]`).

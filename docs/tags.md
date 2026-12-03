@@ -5,8 +5,11 @@ is `crates/rbx-sdk/src/tags/`, the JSON shape is in `json-shape.md`
 (*Tags*). Phase 2 plan: `plans/phase-2-tags-library.md`.
 
 Status of this page: **reading is built; writing is not available in this
-release (0.2.0).** `write_tags` and `write_tags_files` keep their signatures
-but return `Failed` for every file, with kind `unsupported` and the message
+release.** `write_tags` and `write_tags_files` exist only with the cargo
+feature `write`, and every call needs `AccessMode::ReadWrite` in its options
+(`access.md`). Read-only (the default) is refused with `read_only_mode`; a
+granted call keeps its signature but returns `Failed` for every file, with
+kind `unsupported` and the message
 "tag writing is not available in this release"; nothing is read or changed
 (`TagChanges::require_non_empty` still checks a set of changes, for a caller
 that validates before it calls). Writing is parked in
@@ -49,8 +52,9 @@ stops at a failed file.
 
 ## Writing
 
-> Not available in 0.2.0: the calls below answer `unsupported`. This section
-> is the contract a later release implements.
+> Not available in this release: the calls below answer `unsupported` (or
+> are refused when read-only). This section is the contract a later release
+> implements. The feature and the access mode are in `access.md`.
 
 `write_tags(path, &changes, &options)` applies a set of field changes with a
 verified rewrite: a new file is built beside the original, its audio is
@@ -63,8 +67,9 @@ A refusal is a normal answer (`refused`, with a `reason`), not an error; so is
 `unchanged`: a write whose every value already equals the file's rewrites
 nothing and leaves the file and its mtime alone. Once writing exists, an empty set of changes will be a
 `failed` with `invalid_options` (`TagChanges::require_non_empty` builds that
-error). **In 0.2.0 none of this runs: every write call, with or without
-changes, returns `failed` with `unsupported` before anything is checked.**
+error). **In this release none of this runs: a read-only call is refused
+(`read_only_mode`), any other write call, with or without changes, returns
+`failed` with `unsupported` before anything is checked.**
 
 `WriteOptions.dry_run` builds the candidate in a private temp folder (not
 beside the original), runs every check, reports and deletes it; the original's
@@ -87,7 +92,7 @@ Artwork is not written.
 ### Fields
 
 `TagChanges::set`, `clear` and `parse_set` check a value when it is added; a
-bad one is a usage error (`invalid_options`). That check works in 0.2.0, but
+bad one is a usage error (`invalid_options`). That check works in this release, but
 `write_tags` itself answers `unsupported` first, whatever the changes hold.
 
 | Field | Accepted | Written as |
@@ -180,6 +185,7 @@ Checks made at write time, on the file itself:
 
 | `reason` | Meaning |
 |---|---|
+| `read_only_mode` | the caller's options say read-only (`AccessMode::ReadOnly`); nothing was looked at. Not `read_only`, which is about the file (`access.md`) |
 | `unreadable_tag` | the tag does not parse strictly |
 | `repeated_frame` | a frame that must be single occurs more than once |
 | `expect_mismatch` | an `expect` value no longer holds |

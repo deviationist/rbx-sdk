@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::access::AccessMode;
 use crate::error::TagError;
 
 /// The fields a caller may write. The name is `snake_case`, in the JSON and
@@ -205,6 +206,10 @@ pub struct WriteOptions {
     /// given (`None` = absent). Checked under the write lock and again before
     /// the rename.
     pub expect: BTreeMap<TagField, Option<String>>,
+    /// Whether the call may write. Read-only by default: a write needs
+    /// [`AccessMode::ReadWrite`] here **and** the `write` feature. Read-only
+    /// refuses every call, dry runs included (`docs/access.md`).
+    pub access: AccessMode,
 }
 
 fn invalid(field: TagField, message: &str) -> TagError {

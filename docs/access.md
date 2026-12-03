@@ -1,0 +1,75 @@
+# Access: the `write` feature and the access mode
+
+The SDK can promise it writes nothing. Two locks, independent of each other:
+
+1. **Compile time.** Everything that can write sits behind the cargo feature
+   `write`. It is off by default and `rekordbox` does not imply it. A
+   consumer built without it has no write API: `write_tags` and
+   `write_tags_files` do not exist.
+2. **Run time.** Every write entry point takes an explicit access mode and, in
+   read-only mode, refuses before it opens, copies or stats anything.
+
+## What the feature gates
+
+The functions that can write: today `write_tags` and `write_tags_files` (and
+the `tags::write` module). The data types stay where they are: `TagChanges`,
+`TagField`, `TagValue`, `WriteOptions`, `AccessMode`, `WriteOutcome` and its
+parts. They are inert, so a consumer can validate arguments and read outcome
+JSON without turning `write` on. "No write API" means "nothing callable that
+writes".
+
+## The access mode
+
+`AccessMode { ReadOnly (default), ReadWrite }` is at the crate root, in every
+build. A write call carries it in its options (`WriteOptions.access`, default
+`ReadOnly`), per call: no global, no thread-local.
+
+Read-only refuses **every** write call, dry runs included: a dry run builds a
+candidate in a private temp folder, which read-only should not allow without
+the writer's own review. (Whether a dry run may run read-only is decided with
+the first writer.) The answer is `refused` with the reason `read_only_mode`,
+`planned` empty, message "read-only mode: the caller did not allow writes
+(AccessMode::ReadOnly)". `write_tags_files` gives one refusal per path, in
+input order.
+
+`read_only_mode` is not `read_only`. `read_only` is about the file: it, or its
+folder, is not writable for this user. `read_only_mode` is about the caller's
+options: the file was never looked at.
+
+With `ReadWrite` (and the feature) a call reaches the stub as before: `failed`,
+`unsupported`, "tag writing is not available in this release".
+
+## The rule for every write entry point
+
+1. It takes options that carry `access`.
+2. Its first statement checks it: `if options.access == AccessMode::ReadOnly`
+   returns the refusal. Before any stat, open, copy, sweep or temp file; the
+   path and the changes are not looked at.
+3. It is added to the probe (`tools/write-api-probe`) in the same PR.
+4. Library code compares against `ReadOnly` and never names `ReadWrite`: only
+   `src/access.rs` does outside tests, through one reviewed entry in
+   `scripts/write-surface-allowlist.txt`. A use anywhere else fails the
+   write-surface check.
+
+Library edits will follow the same rule.
+
+## The checks (part of `make check`)
+
+- `scripts/check-write-api.sh`: the probe names every write entry point. Built
+  without `write` it must fail with exactly the expected errors (one `E0432`
+  per imported item, one `E0425` per full-path call, naming those items) and
+  nothing else; with `write` it must compile (the control). It also requires
+  that `rbx-golden` and `rbx-tagprobe` do not turn `write` on.
+  `PROBE_FEATURES=probe,write` runs the first step with `write` on, which must
+  fail the check.
+- `tests/write_access.rs` and `tests/write_access_no_events.rs` (built with
+  `write`): read-only refuses before looking at the path, and raises no
+  inotify event at all.
+- `scripts/check-write-surface.py`: see `README.md`.
+
+## Opting in
+
+A consumer enables `features = ["rekordbox", "write"]` and sets
+`access: AccessMode::ReadWrite` per call. It should hold `ReadWrite` behind
+its own gate, so no code path can reach it by accident: rb-cli's `WriteGrant`
+is the example.

@@ -1,0 +1,20 @@
+[package]
+name = "write-api-probe"
+description = "Dev-only: proves rbx-sdk has no write API without its `write` feature (scripts/check-write-api.sh)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rbx-sdk = { path = "../../crates/rbx-sdk", features = ["rekordbox"] }
+
+[features]
+# Off by default, so `cargo check --workspace` sees an empty main. The check
+# script turns it on and requires the build to fail without `write`.
+probe = []
+# The control: the same probe must compile with the write feature on.
+write = ["rbx-sdk/write"]
+
+[lints.rust]
+unsafe_code = "deny"
