@@ -1,6 +1,6 @@
 [package]
 name = "rbx-tagprobe"
-description = "Dev-only read-only probe: how real files fare under a tag rewrite (a stub until slice S0)"
+description = "Dev-only read-only probe: how real files fare under a tag rewrite"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,10 @@ publish = false
 rbx-sdk = { path = "../../crates/rbx-sdk", features = ["rekordbox"] }
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The generated fixtures (audio bytes, raw ID3 tags) for the command's tests.
+rbx-sdk = { path = "../../crates/rbx-sdk", features = ["rekordbox", "test-support"] }
 
 # Keep this block in sync with `[workspace.lints]` in the root Cargo.toml
 # (only `print_stdout` differs: this is a command-line tool).
