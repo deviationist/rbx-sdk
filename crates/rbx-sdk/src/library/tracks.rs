@@ -148,6 +148,9 @@ impl LibraryCopy {
         };
         let raw = self.analysed_raw.get(&id).copied().unwrap_or(0);
         let library_path = index.folder_path.get(at).to_string();
+        let map = &self.options.path_map;
+        let mapped = (!map.is_empty() && !library_path.is_empty())
+            .then(|| map.map_path(&library_path).is_some());
         TrackSummary {
             schema_version: LIBRARY_SCHEMA_VERSION,
             id: id.to_string(),
@@ -169,8 +172,7 @@ impl LibraryCopy {
             file_name: index.file_name.get(at).to_string(),
             local_path: self.options.path_map.apply(&library_path),
             library_path,
-            // The contract release sets no flag; slice F does.
-            mapped: None,
+            mapped,
             analysis: AnalysisState {
                 analyzed: raw != 0,
                 locked: raw & ANALYSIS_LOCK != 0,
