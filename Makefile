@@ -13,10 +13,13 @@ check:
 	cargo fmt --check
 	cargo clippy --locked -p rbx-sdk --no-default-features -- -D warnings
 	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox,rbx-sdk/test-support -- -D warnings
+	cargo clippy --locked --all-targets -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write -- -D warnings
+	scripts/check-write-api.sh
 	scripts/check-default-tree.sh
 	scripts/check-write-surface.py
 	cargo test --locked -p rbx-sdk --no-default-features
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox
+	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --lib --test write_access --test write_access_no_events --test schema_tags
 	$(MAKE) test-scripts
 
 test:
