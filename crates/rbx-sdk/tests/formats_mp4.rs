@@ -56,7 +56,10 @@ fn a_tagged_mp4_follows_upstream_and_the_same_bytes_as_m4a_always_read() {
         assert_eq!(read.fields.artist.as_deref(), Some("Artist"));
         assert_eq!(read_artwork(&mp4).unwrap().unwrap().data, png);
     } else {
-        assert_eq!(read_tags(&mp4).unwrap_err().info().kind, ErrorKind::Unsupported);
+        assert_eq!(
+            read_tags(&mp4).unwrap_err().info().kind,
+            ErrorKind::Unsupported
+        );
         assert_eq!(
             read_artwork(&mp4).unwrap_err().info().kind,
             ErrorKind::Unsupported

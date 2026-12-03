@@ -40,7 +40,10 @@ fn every_format_analyzes_without_a_failed_step() {
         assert!(!failed(a.bpm.as_ref()), "{name}: bpm failed");
         assert!(!failed(a.key.as_ref()), "{name}: key failed");
         assert!(!failed(a.waveform.as_ref()), "{name}: waveform failed");
-        assert!(a.bpm.is_some() && a.key.is_some() && a.waveform.is_some(), "{name}");
+        assert!(
+            a.bpm.is_some() && a.key.is_some() && a.waveform.is_some(),
+            "{name}"
+        );
         assert_eq!(a.audio.sample_rate, 44_100, "{name}");
         assert_eq!(a.audio.source_channels, 1, "{name}");
         // Lossy codecs move the length by whole frames, so only a bound.
