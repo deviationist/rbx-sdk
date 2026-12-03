@@ -162,6 +162,21 @@ impl TagChanges {
         self.0.is_empty()
     }
 
+    /// `Ok(self)` when something is to change, else the usage error to report
+    /// for an empty set: `TagError::InvalidValue` with field `changes`
+    /// (`invalid_options` in the JSON). Call it before a write instead of
+    /// building that error by hand.
+    pub fn require_non_empty(&self) -> Result<&Self, TagError> {
+        if self.is_empty() {
+            Err(TagError::InvalidValue {
+                field: "changes".into(),
+                message: "no changes given".into(),
+            })
+        } else {
+            Ok(self)
+        }
+    }
+
     /// How many fields change.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -461,6 +476,16 @@ mod tests {
         assert!(!changes.is_empty());
         let fields: Vec<_> = changes.iter().map(|(f, _)| f).collect();
         assert_eq!(fields, [TagField::Title, TagField::Bpm]);
+    }
+
+    #[test]
+    fn require_non_empty_names_the_empty_case() {
+        let mut changes = TagChanges::new();
+        let err = changes.require_non_empty().unwrap_err();
+        assert!(err.is_usage());
+        assert!(matches!(&err, TagError::InvalidValue { field, .. } if field == "changes"));
+        changes.clear(TagField::Label).unwrap();
+        assert_eq!(changes.require_non_empty().unwrap().len(), 1);
     }
 
     #[test]

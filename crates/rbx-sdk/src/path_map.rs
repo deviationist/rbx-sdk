@@ -2,6 +2,17 @@
 
 use std::fmt;
 
+/// Why a path map spec did not parse. The messages read `path map: ...`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PathMapError {
+    /// A part with no `=`.
+    #[error("path map: `{0}` is not from=to")]
+    NotAPair(String),
+    /// A part with nothing on one side of the `=`.
+    #[error("path map: `{0}` has an empty side")]
+    EmptySide(String),
+}
+
 /// `;`-separated `from=to` pairs: a library path prefix and the local prefix
 /// it maps to. Moved from the golden tool; behaviour unchanged, except that
 /// an error reads `path map: ...` where the golden tool's said
@@ -20,18 +31,40 @@ fn trim_slash(s: &str) -> &str {
 impl PathMap {
     /// Parses `from=to;from=to`. Blank parts are skipped; a part without `=`
     /// or with an empty side is an error. Backslashes read as `/`.
-    pub fn parse(spec: &str) -> Result<Self, String> {
+    pub fn parse(spec: &str) -> Result<Self, PathMapError> {
         let mut pairs = Vec::new();
         for part in spec.split(';').map(str::trim).filter(|p| !p.is_empty()) {
             let (from, to) = part
                 .split_once('=')
-                .ok_or_else(|| format!("path map: `{part}` is not from=to"))?;
+                .ok_or_else(|| PathMapError::NotAPair(part.to_string()))?;
             if from.trim().is_empty() || to.trim().is_empty() {
-                return Err(format!("path map: `{part}` has an empty side"));
+                return Err(PathMapError::EmptySide(part.to_string()));
             }
             pairs.push((norm(from.trim()), norm(to.trim())));
         }
         Ok(Self(pairs))
+    }
+
+    /// Parses every spec (each one `from=to;from=to`, as for [`parse`](Self::parse))
+    /// and merges them in order, as repeated `--path-map` flags would. The
+    /// first bad spec is the error.
+    pub fn parse_many<I, S>(specs: I) -> Result<Self, PathMapError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut map = Self::default();
+        for spec in specs {
+            map.extend(Self::parse(spec.as_ref())?);
+        }
+        Ok(map)
+    }
+
+    /// Adds the pairs of `other` after this map's own. Of two pairs with
+    /// equally long `from` that match a path, the later one wins, so the last
+    /// spec has the last word.
+    pub fn extend(&mut self, other: PathMap) {
+        self.0.extend(other.0);
     }
 
     /// True when there are no pairs.
@@ -102,6 +135,45 @@ mod tests {
         assert!(PathMap::parse("=/x").is_err());
         assert!(PathMap::parse("/x=").is_err());
         assert_eq!(PathMap::parse("").unwrap(), PathMap::default());
+    }
+
+    #[test]
+    fn errors_are_typed_and_keep_their_text() {
+        assert_eq!(
+            PathMap::parse("nope").unwrap_err(),
+            PathMapError::NotAPair("nope".into())
+        );
+        assert_eq!(
+            PathMap::parse("/a=").unwrap_err(),
+            PathMapError::EmptySide("/a=".into())
+        );
+        assert_eq!(
+            PathMap::parse("nope").unwrap_err().to_string(),
+            "path map: `nope` is not from=to"
+        );
+        assert_eq!(
+            PathMap::parse("=/x").unwrap_err().to_string(),
+            "path map: `=/x` has an empty side"
+        );
+    }
+
+    #[test]
+    fn maps_merge_in_order_and_the_last_equal_prefix_wins() {
+        let m = PathMap::parse_many(["/a=/one", "/b/c=/two;/b=/three", ""]).unwrap();
+        assert_eq!(m.to_string(), "/a=/one;/b/c=/two;/b=/three");
+        assert_eq!(m.apply("/a/x"), "/one/x");
+        assert_eq!(m.apply("/b/c/x"), "/two/x");
+        assert_eq!(m.apply("/b/x"), "/three/x");
+        let later = PathMap::parse_many(["/a=/old", "/a=/new"]).unwrap();
+        assert_eq!(later.apply("/a/x"), "/new/x");
+        assert_eq!(
+            PathMap::parse_many(Vec::<String>::new()).unwrap(),
+            PathMap::default()
+        );
+        assert!(PathMap::parse_many(["/a=/b", "bad"]).is_err());
+        let mut base = PathMap::parse("/a=/b").unwrap();
+        base.extend(PathMap::parse("/c=/d").unwrap());
+        assert_eq!(base.to_string(), "/a=/b;/c=/d");
     }
 
     #[test]
