@@ -1,0 +1,317 @@
+{
+  "tags": {
+    "read_failed": {
+      "error": {
+        "kind": "not_found",
+        "message": "io error: entity not found"
+      },
+      "path": "missing.mp3",
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "read_flac_writable_vorbis": {
+      "artwork": null,
+      "audio": {
+        "bit_depth": 16,
+        "bitrate_kbps": 320,
+        "duration_sec": 61,
+        "file_size": 2457600,
+        "rekordbox_file_type": 5,
+        "sample_rate": 44100
+      },
+      "fields": {
+        "album": null,
+        "album_artist": null,
+        "artist": null,
+        "bpm": null,
+        "bpm_x100": null,
+        "comment": null,
+        "composer": null,
+        "disc_number": null,
+        "genre": null,
+        "isrc": null,
+        "key": null,
+        "label": null,
+        "lyricist": null,
+        "original_artist": null,
+        "release_date": null,
+        "remixer": null,
+        "subtitle": null,
+        "title": "c",
+        "track_number": null,
+        "year": null
+      },
+      "format": "flac",
+      "path": "c.flac",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "schema_version": 1,
+      "status": "read",
+      "writable": {
+        "status": "yes",
+        "tag": "vorbis"
+      }
+    },
+    "read_full": {
+      "artwork": {
+        "bytes": 67,
+        "fnv1a64": "0123456789abcdef",
+        "mime": "image/png"
+      },
+      "audio": {
+        "bit_depth": 16,
+        "bitrate_kbps": 320,
+        "duration_sec": 61,
+        "file_size": 2457600,
+        "rekordbox_file_type": 1,
+        "sample_rate": 44100
+      },
+      "fields": {
+        "album": "Album",
+        "album_artist": "Album Artist",
+        "artist": "Artist",
+        "bpm": 127.5,
+        "bpm_x100": 12750,
+        "comment": "A comment",
+        "composer": "Composer",
+        "disc_number": 2,
+        "genre": "House",
+        "isrc": "USRC17607839",
+        "key": "8A",
+        "label": "Label",
+        "lyricist": "Lyricist",
+        "original_artist": "Original Artist",
+        "release_date": "1999-05-04",
+        "remixer": "Remixer",
+        "subtitle": "Subtitle",
+        "title": "Title",
+        "track_number": 3,
+        "year": 1999
+      },
+      "format": "mp3",
+      "path": "a.mp3",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "schema_version": 1,
+      "status": "read",
+      "writable": {
+        "status": "yes",
+        "tag": "id3v2.4"
+      }
+    },
+    "read_minimal_not_writable": {
+      "artwork": null,
+      "audio": {
+        "bit_depth": 16,
+        "bitrate_kbps": 320,
+        "duration_sec": 61,
+        "file_size": 2457600,
+        "rekordbox_file_type": null,
+        "sample_rate": 44100
+      },
+      "fields": {
+        "album": null,
+        "album_artist": null,
+        "artist": null,
+        "bpm": null,
+        "bpm_x100": null,
+        "comment": null,
+        "composer": null,
+        "disc_number": null,
+        "genre": null,
+        "isrc": null,
+        "key": null,
+        "label": null,
+        "lyricist": null,
+        "original_artist": null,
+        "release_date": null,
+        "remixer": null,
+        "subtitle": null,
+        "title": "b",
+        "track_number": null,
+        "year": null
+      },
+      "format": "m4a",
+      "path": "b.m4a",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "schema_version": 1,
+      "status": "read",
+      "writable": {
+        "reason": "unsupported_format",
+        "status": "no"
+      }
+    }
+  },
+  "write": {
+    "dry_run": {
+      "changes": [
+        {
+          "after": "127.5",
+          "before": null,
+          "field": "bpm",
+          "native": "BPM"
+        }
+      ],
+      "format": "flac",
+      "path": "a.mp3",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "read_back": {
+        "album": "Album",
+        "album_artist": "Album Artist",
+        "artist": "Artist",
+        "bpm": 127.5,
+        "bpm_x100": 12750,
+        "comment": "A comment",
+        "composer": "Composer",
+        "disc_number": 2,
+        "genre": "House",
+        "isrc": "USRC17607839",
+        "key": "8A",
+        "label": "Label",
+        "lyricist": "Lyricist",
+        "original_artist": "Original Artist",
+        "release_date": "1999-05-04",
+        "remixer": "Remixer",
+        "subtitle": "Subtitle",
+        "title": "Title",
+        "track_number": 3,
+        "year": 1999
+      },
+      "schema_version": 1,
+      "status": "dry_run",
+      "tag": "vorbis",
+      "tag_grew": true
+    },
+    "failed": {
+      "error": {
+        "kind": "not_found",
+        "message": "io error: entity not found"
+      },
+      "path": "missing.mp3",
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "refused": {
+      "message": "the file belongs to another user",
+      "path": "a.mp3",
+      "planned": [
+        {
+          "after": "b",
+          "before": "a",
+          "field": "title",
+          "native": "TIT2"
+        }
+      ],
+      "reason": "foreign_owner",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "refused_before_planning": {
+      "message": "WAV tags are read only",
+      "path": "a.wav",
+      "planned": [],
+      "reason": "unsupported_format",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "unchanged": {
+      "changes": [],
+      "format": "aiff",
+      "path": "a.mp3",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "read_back": {
+        "album": "Album",
+        "album_artist": "Album Artist",
+        "artist": "Artist",
+        "bpm": 127.5,
+        "bpm_x100": 12750,
+        "comment": "A comment",
+        "composer": "Composer",
+        "disc_number": 2,
+        "genre": "House",
+        "isrc": "USRC17607839",
+        "key": "8A",
+        "label": "Label",
+        "lyricist": "Lyricist",
+        "original_artist": "Original Artist",
+        "release_date": "1999-05-04",
+        "remixer": "Remixer",
+        "subtitle": "Subtitle",
+        "title": "Title",
+        "track_number": 3,
+        "year": 1999
+      },
+      "schema_version": 1,
+      "status": "unchanged",
+      "tag": "id3v2.3",
+      "tag_grew": false
+    },
+    "written": {
+      "changes": [
+        {
+          "after": "House",
+          "before": "Techno",
+          "field": "genre",
+          "native": "TCON"
+        },
+        {
+          "after": "1999",
+          "before": null,
+          "field": "year",
+          "native": "TDRC"
+        },
+        {
+          "after": null,
+          "before": "Old",
+          "field": "label",
+          "native": "TPUB"
+        }
+      ],
+      "format": "mp3",
+      "path": "a.mp3",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "read_back": {
+        "album": "Album",
+        "album_artist": "Album Artist",
+        "artist": "Artist",
+        "bpm": 127.5,
+        "bpm_x100": 12750,
+        "comment": "A comment",
+        "composer": "Composer",
+        "disc_number": 2,
+        "genre": "House",
+        "isrc": "USRC17607839",
+        "key": "8A",
+        "label": "Label",
+        "lyricist": "Lyricist",
+        "original_artist": "Original Artist",
+        "release_date": "1999-05-04",
+        "remixer": "Remixer",
+        "subtitle": "Subtitle",
+        "title": "Title",
+        "track_number": 3,
+        "year": 1999
+      },
+      "schema_version": 1,
+      "status": "written",
+      "tag": "id3v2.4",
+      "tag_grew": false
+    }
+  }
+}
