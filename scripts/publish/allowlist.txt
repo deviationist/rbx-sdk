@@ -6,7 +6,12 @@
 # remove it. Rules are listed in the script's header.
 
 # Generated sine tones, see the README in that folder; not real recordings.
-crates/rbx-sdk/tests/fixtures/audio/* | sensitive-file | generated sine-tone test fixtures, not music
+crates/rbx-sdk/tests/fixtures/audio/*.m4a | sensitive-file | generated sine-tone test fixture, not music
+crates/rbx-sdk/tests/fixtures/audio/*.mp4 | sensitive-file | generated sine-tone test fixture, not music
+crates/rbx-sdk/tests/fixtures/audio/*.aiff | sensitive-file | generated sine-tone test fixture, not music
+crates/rbx-sdk/tests/fixtures/audio/*.flac | sensitive-file | generated sine-tone test fixture, not music
+crates/rbx-sdk/tests/fixtures/audio/*.mp3 | sensitive-file | generated sine-tone test fixture, not music
+crates/rbx-sdk/tests/fixtures/audio/*.wav | sensitive-file | generated sine-tone test fixture, not music
 
 # The plan quotes the rules' patterns as examples.
 docs/plans/publish-ready.md | home-path | the plan quotes the home-path patterns it asks the check to find

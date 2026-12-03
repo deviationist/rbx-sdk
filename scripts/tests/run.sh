@@ -1259,7 +1259,7 @@ case_public_check() {
     printf '[workspace]\nmembers = ["crates/a"]\n[workspace.package]\nlicense = "GPL-2.0-or-later"\n' >"$r/Cargo.toml"
     printf '[package]\nname = "a"\nlicense.workspace = true\n[dependencies]\nx = { git = "https://example.test/x.git", tag = "v1" }\n' >"$r/crates/a/Cargo.toml"
   }
-  pc() { python3 "$g" --repo "$r" "$@" 2>&1; }
+  pc() { git -C "$r" add -A; python3 "$g" --repo "$r" "$@" 2>&1; }
   # one(<rule> <file> <content>): the file with that content yields exactly that rule
   hit() { good_tree; mkdir -p "$(dirname "$r/$2")"; printf '%s\n' "$3" >"$r/$2"; out="$(pc)"; rc=$?
     eq "$rc" 1 "$4: fails"; has "$out" "^$1 $2:" "$4: names the rule and file"; }
@@ -1310,11 +1310,19 @@ checksum = "10.0.1abcdef"' "crates.io source and a checksum"
   miss docs/a.md "version 10.0.1, 8.8.8.8, 172.32.0.1, 192.169.0.1, 1.10.1.2.3, 100.128.0.1" "versions and public addresses"
 
   # sensitive-file
-  for f in .env prod.env a/id_rsa id_ed25519.pub k.pem k.key c.p12 c.pfx master.db master.db-wal x.sqlite3 x.db \
+  for f in .env .env.local .env.production prod.env a/id_rsa id_ed25519.pub k.pem k.key c.p12 c.pfx master.db master.db-wal x.sqlite3 x.db \
            t.mp3 t.m4a t.flac t.wav t.aiff t.ogg t.opus CLAUDE.local.md .claude/agents/x.md .crew/crew; do
     hit sensitive-file "$f" "x" "sensitive path $f"
   done
   miss rbx-sdk.env.example 'A=1' "an .env.example file"
+  miss .env.example 'A=1' "a .env.example file"
+  miss .env.sample 'A=1' "a .env.sample file"
+  hit manifest-source .cargo/config '[patch."https://host.test/x.git"]' "legacy cargo config"
+  hit home-path docs/a.md "cd $H/bob" "home path without a trailing slash"
+  hit home-path docs/a.md "cd $U/bob" "macOS home path without a trailing slash"
+  miss docs/a.md "see $H/<name> and $H/\$USER and ${H}x" "home placeholders without a slash"
+  good_tree; : >"$r/untracked.env"; out="$(python3 "$g" --repo "$r" 2>&1)"; rc=$?
+  eq "$rc" 0 "an untracked file is not checked"
   miss docs/keyboard.md 'text about a key' "a doc with key in the text"
 
   # licence

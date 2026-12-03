@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Keep private-setup details out of the files a commit would contain.
 
-Offline, standard library only. It checks the tracked files plus the
-untracked ones git does not ignore (`git ls-files --cached --others
---exclude-standard`), so it sees what the next commit would hold.
+Offline, standard library only. It checks the tracked files only
+(`git ls-files`): an untracked scratch file never fails it. Add a file to the
+index to have it checked.
 
     public-check.py [--repo <dir>] [--allowlist <file>]
 
@@ -45,8 +45,8 @@ SENSITIVE_GLOBS = [
 
 HOME_RES = [
     # Split so that this file does not match its own rule.
-    re.compile(r"(?<![\w.\-~])/ho" r"me/[A-Za-z0-9_][\w.\-]*/"),
-    re.compile(r"(?<![\w.\-~])/Us" r"ers/[A-Za-z0-9_][\w.\-]*/"),
+    re.compile(r"(?<![\w.\-~])/ho" r"me/[A-Za-z0-9_][\w.\-]*(?![\w.\-])"),
+    re.compile(r"(?<![\w.\-~])/Us" r"ers/[A-Za-z0-9_][\w.\-]*(?![\w.\-])"),
     re.compile(r"(?<![\w.\-~])/ro" r"ot/"),
     re.compile(r"[A-Za-z]:\\Us" r"ers\\[A-Za-z0-9_][\w.\-]*\\"),
 ]
@@ -91,12 +91,11 @@ class Findings:
 def list_files(repo):
     try:
         out = subprocess.run(
-            ["git", "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            ["git", "-C", repo, "ls-files", "-z"],
             check=True, capture_output=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError) as e:
-        sys.exit_msg = f"cannot list files in {repo}: {e}"
-        raise SystemExit(f"public-check: {sys.exit_msg}") from None
+        raise SystemExit(f"public-check: cannot list files in {repo}: {e}") from None
     return sorted({p for p in out.decode("utf-8", "surrogateescape").split("\0") if p})
 
 
@@ -118,7 +117,8 @@ def check_paths(path, f):
     base = posixpath.basename(path)
     ext = base.rsplit(".", 1)[-1].lower() if "." in base else ""
     hit = None
-    if base == ".env" or base.endswith(".env"):
+    if base == ".env" or base.endswith(".env") or (
+            base.startswith(".env.") and base not in (".env.example", ".env.sample")):
         hit = "environment file"
     elif any(fnmatch.fnmatchcase(base, g) for g in SENSITIVE_GLOBS):
         hit = "key, certificate or database file"
@@ -151,8 +151,13 @@ def check_text(path, lines, f):
                 f.add("private-ip", path, n, "private IPv6 address (unique-local)")
 
 
+def is_cargo_config(path):
+    return posixpath.basename(path) in ("config", "config.toml") and \
+        posixpath.basename(posixpath.dirname(path)) == ".cargo"
+
+
 def check_manifest(path, lines, f):
-    is_cargo_cfg = path == ".cargo/config.toml" or path.endswith("/.cargo/config.toml")
+    is_cargo_cfg = is_cargo_config(path)
     here = posixpath.dirname(path)
     for n, raw in enumerate(lines, 1):
         line = strip_comment(raw)
@@ -272,7 +277,7 @@ def main(argv):
             continue
         check_text(p, lines, f)
         base = posixpath.basename(p)
-        if base == "Cargo.toml" or p == ".cargo/config.toml" or p.endswith("/.cargo/config.toml"):
+        if base == "Cargo.toml" or is_cargo_config(p):
             check_manifest(p, lines, f)
         if base == "Cargo.lock":
             check_lock(p, lines, f)
