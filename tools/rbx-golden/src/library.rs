@@ -74,15 +74,79 @@ fn source_of(master: &Path) -> Result<Source, String> {
     })
 }
 
-/// A smart playlist keeps its node but no member ids, and its count is not
-/// compared (it depends on today's date); its count is zeroed for the file.
-fn tidy(mut nodes: Vec<PlaylistNode>) -> Vec<PlaylistNode> {
-    for n in &mut nodes {
+/// What a smart playlist's rule admits depends on today's date, so nothing
+/// derived from a smart playlist is compared. The node itself stays (name,
+/// kind, place in the tree); its member ids are dropped; its `track_count` is
+/// stored as read and ignored at compare. A folder's members are rebuilt from
+/// its plain-playlist descendants only (each track once, first seen first), and
+/// its count follows; and a track's `playlists` lose the smart ones.
+fn settle(
+    info: LibraryInfo,
+    mut tracks: BTreeMap<String, TrackDetails>,
+    mut playlists: Vec<PlaylistNode>,
+    histories: Vec<PlaylistNode>,
+) -> Capture {
+    let smart: BTreeSet<String> = playlists
+        .iter()
+        .filter(|n| n.kind == PlaylistKind::Smart)
+        .map(|n| n.id.clone())
+        .collect();
+    for d in tracks.values_mut() {
+        d.playlists.retain(|p| !smart.contains(&p.id));
+    }
+    let parents: BTreeMap<String, Option<String>> = playlists
+        .iter()
+        .map(|n| (n.id.clone(), n.parent_id.clone()))
+        .collect();
+    let under = |node: &PlaylistNode, folder: &str| -> bool {
+        let mut at = node.parent_id.clone();
+        let mut hops = 0;
+        while let Some(id) = at {
+            if id == folder {
+                return true;
+            }
+            hops += 1;
+            if hops > parents.len() {
+                break;
+            }
+            at = parents.get(&id).cloned().flatten();
+        }
+        false
+    };
+    let rebuilt: Vec<Option<Vec<String>>> = playlists
+        .iter()
+        .map(|f| {
+            (f.kind == PlaylistKind::Folder && f.track_ids.is_some()).then(|| {
+                let mut seen = BTreeSet::new();
+                let mut ids = Vec::new();
+                for n in &playlists {
+                    if n.kind == PlaylistKind::Playlist && under(n, &f.id) {
+                        for id in n.track_ids.iter().flatten() {
+                            if seen.insert(id.clone()) {
+                                ids.push(id.clone());
+                            }
+                        }
+                    }
+                }
+                ids
+            })
+        })
+        .collect();
+    for (n, ids) in playlists.iter_mut().zip(rebuilt) {
+        if let Some(ids) = ids {
+            n.track_count = ids.len();
+            n.track_ids = Some(ids);
+        }
         if n.kind == PlaylistKind::Smart {
             n.track_ids = None;
         }
     }
-    nodes
+    Capture {
+        info,
+        tracks,
+        playlists,
+        histories,
+    }
 }
 
 /// Reads the whole library from a private copy of `master`.
@@ -114,12 +178,12 @@ pub fn capture(
             .map_err(|e| format!("cannot read track {}: {e}", row.id))?;
         tracks.insert(row.id.clone(), details);
     }
-    Ok(Capture {
-        info: copy.info(),
+    Ok(settle(
+        copy.info(),
         tracks,
-        playlists: tidy(copy.playlists(true)),
-        histories: tidy(copy.histories(true)),
-    })
+        copy.playlists(true),
+        copy.histories(true),
+    ))
 }
 
 fn document(capture: Capture, source: Source, map: &PathMap) -> LibraryBaseline {
@@ -310,35 +374,23 @@ fn compare_tree(
 /// are not compared.
 pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     let mut out = Vec::new();
-    let mut info = Vec::new();
-    for (name, a, b) in [
-        (
-            "schema_version",
-            u64::from(base.info.schema_version),
-            u64::from(now.info.schema_version),
-        ),
-        ("tracks", base.info.tracks as u64, now.info.tracks as u64),
-        (
-            "playlists",
-            base.info.playlists as u64,
-            now.info.playlists as u64,
-        ),
-        ("folders", base.info.folders as u64, now.info.folders as u64),
-        (
-            "smart_playlists",
-            base.info.smart_playlists as u64,
-            now.info.smart_playlists as u64,
-        ),
-        (
-            "histories",
-            base.info.histories as u64,
-            now.info.histories as u64,
-        ),
-    ] {
-        if a != b {
-            info.push((name.to_string(), format!("{a} -> {b}")));
+    // Everything in `info` but what produced the read (`source`, `provenance`),
+    // so a field added to `LibraryInfo` is compared without an edit here.
+    let info_value = |i: &LibraryInfo| {
+        let mut v = to_value(i);
+        if let Some(o) = v.as_object_mut() {
+            o.remove("source");
+            o.remove("provenance");
         }
-    }
+        v
+    };
+    let mut info = Vec::new();
+    value_diffs(
+        "",
+        &info_value(&base.info),
+        &info_value(&now.info),
+        &mut info,
+    );
     if !info.is_empty() {
         out.push(change("info".into(), "info", info));
     }
@@ -558,6 +610,145 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<LibraryBaseline>(&text).unwrap(),
             base
+        );
+    }
+
+    fn plain_info() -> LibraryInfo {
+        LibraryInfo {
+            schema_version: 1,
+            source: "a/master.db".into(),
+            tracks: 3,
+            playlists: 1,
+            folders: 1,
+            smart_playlists: 1,
+            histories: 0,
+            provenance: rbx_sdk::library::LibraryProvenance::current(),
+        }
+    }
+
+    fn day(smart_members: &[&str]) -> Capture {
+        // Folder F holds plain P (a, b) and smart S; upstream lists the smart
+        // list's members in the folder too, and in the tracks' playlists.
+        let mut f = node("F", PlaylistKind::Folder, 0, None);
+        let mut p = node("P", PlaylistKind::Playlist, 2, Some(&["a", "b"]));
+        let mut s = node(
+            "S",
+            PlaylistKind::Smart,
+            smart_members.len(),
+            Some(smart_members),
+        );
+        p.parent_id = Some("F".into());
+        s.parent_id = Some("F".into());
+        let mut all: Vec<String> = vec!["a".into(), "b".into()];
+        all.extend(smart_members.iter().map(ToString::to_string));
+        f.track_count = all.len();
+        f.track_ids = Some(all);
+        let mut tracks = BTreeMap::new();
+        for id in ["a", "b", "c"] {
+            let mut d = track_details(id);
+            if id != "c" {
+                d.playlists.push(playref("P"));
+            }
+            if smart_members.contains(&id) {
+                d.playlists.push(playref("S"));
+            }
+            tracks.insert(id.to_string(), d);
+        }
+        settle(plain_info(), tracks, vec![f, p, s], Vec::new())
+    }
+
+    fn playref(id: &str) -> rbx_sdk::library::PlaylistRef {
+        rbx_sdk::library::PlaylistRef {
+            id: id.into(),
+            name: id.into(),
+            path: vec![id.into()],
+        }
+    }
+
+    fn track_details(id: &str) -> TrackDetails {
+        let text = r#"{
+            "schema_version": 1, "id": "@@", "position": 1, "title": "@@", "artist": null,
+            "album": null, "genre": null, "label": null, "key": null, "bpm": null,
+            "bpm_x100": null, "duration_sec": 1, "rating": 0, "color": null,
+            "date_added": null, "file_type": null, "file_size": 1, "file_name": "x",
+            "library_path": "/x", "local_path": "/x",
+            "analysis": {"analyzed": false, "locked": false, "has_analysis_file": false},
+            "album_artist": null, "original_artist": null, "composer": null,
+            "remixer": null, "lyricist": null, "mix_name": null, "comment": null,
+            "message": null, "year": null, "release_date": null, "track_number": null,
+            "disc_number": null, "bitrate_kbps": 0, "sample_rate": 0, "bit_depth": 0,
+            "play_count": 0, "date_created": null,
+            "cues": {"hot_cues": 0, "hot_letters": "", "memory_cues": 0, "loops": 0,
+                     "active_loop": false},
+            "playlists": []
+        }"#
+        .replace("@@", id);
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn src() -> Source {
+        Source {
+            size: 1,
+            mtime_ns: 1,
+            wal: None,
+        }
+    }
+
+    #[test]
+    fn a_date_dependent_smart_playlist_is_no_change() {
+        // Today the rule admits `c`; after a date boundary it admits `a`.
+        let before = day(&["c"]);
+        let after = day(&["a"]);
+        // The smart members left the folder and the tracks' playlists.
+        let folder = before.playlists.iter().find(|n| n.id == "F").unwrap();
+        assert_eq!(folder.track_ids.as_deref().unwrap(), ["a", "b"]);
+        assert_eq!(folder.track_count, 2);
+        assert_eq!(before.tracks["c"].playlists.len(), 0);
+        let smart = before.playlists.iter().find(|n| n.id == "S").unwrap();
+        assert_eq!(smart.track_ids, None);
+        let base = document(before, src(), &PathMap::default());
+        assert!(diff(&base, &after).is_empty(), "{:?}", diff(&base, &after));
+        // A real change to a plain playlist is still one.
+        let mut changed = day(&["a"]);
+        changed
+            .playlists
+            .iter_mut()
+            .find(|n| n.id == "P")
+            .unwrap()
+            .track_ids = Some(vec!["a".into()]);
+        assert!(!diff(&base, &changed).is_empty());
+    }
+
+    #[test]
+    fn info_is_compared_whole_except_source_and_provenance() {
+        let base = document(day(&[]), src(), &PathMap::default());
+        let mut now = day(&[]);
+        now.info.source = "elsewhere/master.db".into();
+        now.info.provenance.sdk_version = "other".into();
+        assert!(diff(&base, &now).is_empty());
+        now.info.folders += 1;
+        now.info.histories += 2;
+        let changes = diff(&base, &now);
+        let fields: Vec<_> = changes[0].diffs.iter().map(|d| d.field.as_str()).collect();
+        assert_eq!(fields, ["info.folders", "info.histories"]);
+        // The serialised fields of `LibraryInfo`: a new one is compared by
+        // the generic walk above; this list makes the addition visible.
+        let v = serde_json::to_value(plain_info()).unwrap();
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "folders",
+                "histories",
+                "playlists",
+                "provenance",
+                "schema_version",
+                "smart_playlists",
+                "source",
+                "tracks"
+            ]
         );
     }
 

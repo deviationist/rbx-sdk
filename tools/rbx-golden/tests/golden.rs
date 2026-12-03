@@ -912,3 +912,49 @@ fn library_baseline_leaves_the_given_copy_alone() {
     assert_eq!(fs::read(&master).unwrap(), before);
     assert_eq!(fs::metadata(&master).unwrap().modified().unwrap(), mtime);
 }
+
+#[test]
+fn baseline_will_not_silently_drop_an_existing_library_baseline() {
+    let env = Env::new();
+    env.run(&["corpus"]);
+    // A library baseline for an older pin.
+    let old = env.golden.join("baselines/v0.0.1-old");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("library.json"), b"{}").unwrap();
+    let r = env.run(&["baseline"]);
+    assert_eq!(r.code, 30, "{}{}", r.out, r.err);
+    assert!(
+        r.err.contains("RBX_GOLDEN_MASTER_DB is not set"),
+        "{}",
+        r.err
+    );
+    assert!(r.err.contains("is a library baseline"), "{}", r.err);
+    assert!(
+        !env.baseline_file("default").exists(),
+        "nothing was written"
+    );
+    // Naming the analysis sets leaves the library out on purpose.
+    assert_eq!(env.run(&["baseline", "--set", "default"]).code, 0);
+    assert_eq!(env.run(&["baseline", "--set", "rbxport"]).code, 0);
+}
+
+#[test]
+fn a_wal_beside_the_copy_that_the_baseline_did_not_have_is_exit_30() {
+    need_library!();
+    let env = Env::new();
+    let master = fixture_master(&env);
+    let made = env.run_lib(&master, None, &["baseline", "--set", "library"]);
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    let mut wal = master.clone().into_os_string();
+    wal.push("-wal");
+    fs::write(&wal, b"").unwrap();
+    let r = env.run_lib(&master, None, &["compare", "--set", "library"]);
+    assert_eq!(r.code, 30, "{}{}", r.out, r.err);
+    assert!(
+        r.out
+            .contains("the master.db copy changed since the baseline"),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("no wal"), "{}", r.out);
+}

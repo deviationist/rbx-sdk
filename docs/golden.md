@@ -183,9 +183,18 @@ who runs the tool and where).
 ```
 
 `wal` is `null` when no `-wal` file sits beside the copy. Every non-smart node
-carries `track_ids` (folders: their descendants' tracks, as the SDK gives
-them). A smart playlist keeps its node but has no `track_ids`, and its
-`track_count` is not compared: it depends on today's date.
+carries `track_ids`. A smart playlist's rule is evaluated against today's
+date, so **nothing derived from a smart playlist is compared**:
+
+- a smart playlist keeps its node (id, name, kind, place in the tree) but has
+  no `track_ids`; its `track_count` is stored as read and ignored at compare;
+- a folder's `track_ids` and `track_count` are rebuilt from its plain-playlist
+  descendants only (each track once, in tree order), so a smart member the SDK
+  lists in the folder is left out of the baseline and of the comparison;
+- a track's `playlists` (in `tracks`) leave out the smart playlists.
+
+A frozen library with a "added in the last N days" rule therefore does not
+report CHANGED when a date boundary passes.
 
 **The fingerprint rule.** `compare` first checks that the copy is the one the
 baseline was read from: the size and mtime of the `master.db` (and of its
@@ -195,10 +204,9 @@ for the copy, "the master.db copy changed since the baseline: re-baseline the
 library set". Keep a **frozen** copy for the golden only.
 
 **Tolerance: exact.** This is a database read with no numeric noise, so every
-value must be equal. `info` is compared on its counts (`tracks`, `playlists`,
-`folders`, `smart_playlists`, `histories`) and `schema_version`; its `source`
-and `provenance` say what produced the read, not what it read, and are not
-compared. Every track's details are compared field by field; ids missing or
+value must be equal. `info` is compared whole (every field, so a field added to
+`LibraryInfo` is covered) except `source` and `provenance`, which say what
+produced the read, not what it read. Every track's details are compared field by field; ids missing or
 extra on either side are changes; the playlist and history trees are compared
 node by node (members, parent, position, name, kind, path) and for order. The
 report names the field and the id: `track 10003 (Title): track.title: "A" ->
@@ -206,7 +214,7 @@ report names the field and the id: `track 10003 (Title): track.title: "A" ->
 
 `--results-out` and `--baseline-file` work for this set in this file format
 (the canary's cause detection uses them). `--results-out` is written when the
-exit code is 10, not when it is 30.
+exit code is 0 or 10, not when it is 30 (nothing was read).
 
 ## `reference`: a library copy
 
@@ -268,7 +276,14 @@ unless the configuration is missing (30).
    field moved, 30 means something is missing.
 4. For the library comparison: set `RBX_GOLDEN_MASTER_DB` (a copy) and
    `RBX_GOLDEN_PATH_MAP`, then `make golden-reference` and `make golden-agree`.
-5. For the `library` set, once per pin and after each deliberate change of
+5. Once a library baseline exists, the pin bump (`scripts/bump-upstream.sh`,
+   which re-baselines) and the nightly canary need `RBX_GOLDEN_MASTER_DB` and
+   `RBX_GOLDEN_PATH_MAP` in their environment. `baseline` without `--set`
+   **refuses** (exit 30) when `RBX_GOLDEN_MASTER_DB` is unset and any
+   `baselines/*/library.json` exists, so a bump cannot drop the library
+   baseline by accident; `--set default` and `--set rbxport` (run separately)
+   leave the library out on purpose.
+6. For the `library` set, once per pin and after each deliberate change of
    the copy or the map: with a **frozen** `master.db` copy kept for the golden
    only (never the one rekordbox or a sync touches), `make golden-baseline
    ARGS="--set library"`. It needs no corpus and no audio folder. `make

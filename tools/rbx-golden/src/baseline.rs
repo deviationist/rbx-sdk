@@ -35,6 +35,18 @@ pub fn load(path: &Path) -> Result<Baseline, String> {
     Ok(b)
 }
 
+/// A `library.json` under any tag of `baselines/`, if there is one.
+fn library_baseline_exists(golden: &Path) -> Option<PathBuf> {
+    let tags = std::fs::read_dir(golden.join("baselines")).ok()?;
+    let mut found: Vec<PathBuf> = tags
+        .filter_map(Result::ok)
+        .map(|t| t.path().join(format!("{}.json", library::SET)))
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
 pub fn run(args: &Args) -> Result<u8, String> {
     let golden = args::golden_dir();
     let chosen = sets::select(args.set.as_deref())?;
@@ -45,6 +57,18 @@ pub fn run(args: &Args) -> Result<u8, String> {
         None => {
             let set = pathmap::master_db_set();
             if !set {
+                // A pin that had a library baseline must not lose it quietly.
+                if let Some(existing) = library_baseline_exists(&golden) {
+                    return Err(format!(
+                        "{} is not set, but {} is a library baseline: set {} (and {}) \
+                         to refresh it, or name the sets (--set default, --set rbxport) \
+                         to leave the library set out on purpose",
+                        pathmap::MASTER_DB,
+                        existing.display(),
+                        pathmap::MASTER_DB,
+                        pathmap::PATH_MAP
+                    ));
+                }
                 println!("library: skipped, {} not set", pathmap::MASTER_DB);
             }
             set
