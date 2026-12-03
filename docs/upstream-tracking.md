@@ -143,10 +143,34 @@ both are merged and a baseline exists:
 2. `scripts/canary.sh --only <older tag>` against the pinned baseline must
    report CHANGED. Use the real corpus when one is configured, otherwise a
    generated one in a temporary `RBX_GOLDEN_DIR`.
-3. If no older tag both builds and differs: use a local `file://` clone of the
-   mirror with one extra commit that changes a tempo default (never pushed),
-   and run the canary against that with `RBX_UPSTREAM_URL` and
-   `RBX_MIRROR_URL` pointed at it.
-4. Record here which of the two was used and the date.
+3. If no older tag both builds and differs: change upstream's analysis on
+   purpose in a throwaway copy and run the same `compare` the canary runs.
+   `pin_rewrite` changes only the tag or rev, never the repository URL, so
+   pointing `RBX_MIRROR_URL` at a local clone does not make cargo build it.
+   Instead:
+   1. `git archive <pin> crates Cargo.toml | tar -x` from the upstream clone
+      into a temporary folder; in its `Cargo.toml` set
+      `members = ["crates/*"]` and drop the `[patch.*]` tables (they belong to
+      the desktop app).
+   2. Make one deliberate change, e.g. in `crates/rbl-analysis/src/lib.rs`
+      `if grid.half_beat_off {` → `if !grid.half_beat_off {` (every grid moves
+      half a beat).
+   3. In a detached worktree of this repo, build the golden tool with every
+      `rbl-*` crate from that copy:
+      `cargo build --release -p rbx-golden --config 'patch."<mirror URL>".rbl-analysis.path="<copy>/crates/rbl-analysis"'`,
+      repeated for each `rbl-*` crate in `Cargo.lock` (check that no
+      `rbxport-mirror` source is left in the lockfile).
+   4. `rbx-golden compare --set default --baseline <pin> --label positive-control`
+      must exit 10. Remove the worktree and the copy afterwards.
+4. Record here which was used and the date.
 
-Result: not yet run.
+Result, 2026-12-03, pin v1.11.0, real corpus of 10 tracks:
+- `canary.sh --only v1.10.0`: CLEAN. It built `rbl-analysis` at v1.10.0
+  (`d0ff75b`), all SDK tests passed, 0 of 10 files outside tolerance in both
+  sets: that release's beat-phase change does not move these tracks.
+- `canary.sh --only v1.9.0`: BROKEN (`cargo test failed`: the SDK's
+  `analyse_grid_with`, `wave_creator` and `MonoStream::next_frames` do not
+  exist there). The BROKEN path works.
+- Step 3 with the half-beat flip: `compare` exit 10, CHANGED on 10 of 10
+  files, on exactly `bpm.first_beat_ms`, `bpm.segment.first_beat_ms` and
+  `bpm.beats.match`; BPM unchanged. The CHANGED path works.
