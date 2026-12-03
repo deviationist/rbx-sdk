@@ -17,6 +17,15 @@ use rbx_sdk::{
 
 const MESSAGE: &str = "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
 
+/// Restores a folder's mode on drop, so a failed assertion cannot leave an
+/// undeletable folder behind.
+struct Restore(PathBuf);
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
 fn granted() -> WriteOptions {
     WriteOptions {
         access: AccessMode::ReadWrite,
@@ -79,12 +88,6 @@ fn the_answer_comes_before_any_look_at_the_path() {
     audio_fixture(&locked, Fixture::Mp3, "in.mp3").unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     // Restores the mode even when an assertion fails, so the temp folder can go.
-    struct Restore(PathBuf);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
-        }
-    }
     let _restore = Restore(locked.clone());
     let folder = dir.path().join("folder");
     fs::create_dir(&folder).unwrap();
