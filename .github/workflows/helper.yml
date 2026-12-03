@@ -27,11 +27,8 @@ jobs:
   build:
     runs-on: macos-15 # Apple Silicon
     timeout-minutes: 45
-    env:
-      # The private mirror holding the pinned upstream crates (read-only deploy key).
-      MIRROR_KEY: ${{ secrets.RBXPORT_MIRROR_SSH_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Toolchain from rust-toolchain.toml
         run: |
@@ -39,6 +36,10 @@ jobs:
           rustc -vV
 
       - name: SSH for the private mirror
+        env:
+          # The private mirror holding the pinned upstream crates (read-only
+          # deploy key). Visible to this step only.
+          MIRROR_KEY: ${{ secrets.RBXPORT_MIRROR_SSH_KEY }}
         run: |
           if [ -z "$MIRROR_KEY" ]; then
             echo "secret RBXPORT_MIRROR_SSH_KEY is empty (forks and the missing setup get no secrets): see docs/helper.md" >&2
@@ -61,7 +62,7 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/mirror_key"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rbx-analyze-aarch64-apple-darwin
           path: dist/

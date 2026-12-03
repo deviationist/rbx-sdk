@@ -72,8 +72,9 @@ lockfile, the toolchain pin or the workflow. It installs the toolchain from
 `rust-toolchain.toml`, sets up SSH for the private mirror, runs
 `scripts/build-helper.sh --target aarch64-apple-darwin --out dist` and uploads
 `dist/` as the artifact `rbx-analyze-aarch64-apple-darwin`. The two actions
-used are `actions/checkout@v4` and `actions/upload-artifact@v4` (vetted with
-`dep-vet.py`; pinned by tag, not commit).
+used are `actions/checkout` (v4.4.0) and `actions/upload-artifact` (v4.6.2), vetted
+with `dep-vet.py` and pinned by full commit SHA, with the version in a
+comment.
 
 ### What the operator sets up (once)
 

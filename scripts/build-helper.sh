@@ -20,7 +20,7 @@ FIXTURE_SECS=24
 TOLERANCE=1.0
 
 die() { echo "build-helper: $*" >&2; exit 1; }
-usage() { echo "usage: scripts/build-helper.sh [--target <triple>] [--out <dir>]" >&2; exit 2; }
+usage() { echo "usage: scripts/build-helper.sh [--target <triple>] [--out <dir>]" >&2; exit "${1:-2}"; }
 
 target=""
 out="dist"
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --target) [ $# -ge 2 ] || usage; target="$2"; shift 2 ;;
         --out) [ $# -ge 2 ] || usage; out="$2"; shift 2 ;;
-        -h|--help) usage ;;
+        -h|--help) usage 0 ;;
         *) echo "build-helper: unknown argument '$1'" >&2; usage ;;
     esac
 done

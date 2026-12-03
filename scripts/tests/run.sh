@@ -1224,6 +1224,8 @@ case_build_helper_args() {
   out=$("$SCRIPTS/build-helper.sh" --out 2>&1); rc=$?
   eq "$rc" 2 "--out without a value exits 2"
   has "$out" "usage:" "usage is printed"
+  "$SCRIPTS/build-helper.sh" --help >/dev/null 2>&1; rc=$?
+  eq "$rc" 0 "--help exits 0"
   # A target other than the host cannot be verified: refused before building.
   out=$("$SCRIPTS/build-helper.sh" --target not-the-host-triple --out "$T/dist" 2>&1); rc=$?
   eq "$rc" 1 "a foreign target exits 1"
