@@ -1,4 +1,6 @@
-//! Generated audio and a WAV writer for tests (feature `test-support`).
+//! Generated audio, committed untagged fixtures, and a WAV writer for tests
+//! (feature `test-support`). With the feature `rekordbox` it also has tagged
+//! fixtures, a raw ID3 builder and fixture libraries.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -8,7 +10,64 @@
 
 use std::f32::consts::TAU;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[cfg(feature = "rekordbox")]
+pub mod id3_raw;
+#[cfg(feature = "rekordbox")]
+mod library;
+#[cfg(feature = "rekordbox")]
+mod tagged;
+
+#[cfg(feature = "rekordbox")]
+pub use library::{
+    fixture_library, ids, installed_options_json, CueSpec, LibrarySpec, TrackSpec,
+    FIXTURE_PASSPHRASE,
+};
+#[cfg(feature = "rekordbox")]
+pub use tagged::{tag_with_lofty, tiny_jpeg, tiny_png};
+
+/// The committed audio fixtures: one second of a 440 Hz sine, mono, 44.1 kHz,
+/// **no tags** (`tests/fixtures/audio/README.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fixture {
+    Mp3,
+    Aiff,
+    Flac,
+    Wav,
+    /// AAC in an M4A container.
+    M4aAac,
+    /// ALAC in an M4A container.
+    M4aAlac,
+}
+
+impl Fixture {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Mp3 => include_bytes!("../tests/fixtures/audio/tone.mp3"),
+            Self::Aiff => include_bytes!("../tests/fixtures/audio/tone.aiff"),
+            Self::Flac => include_bytes!("../tests/fixtures/audio/tone.flac"),
+            Self::Wav => include_bytes!("../tests/fixtures/audio/tone.wav"),
+            Self::M4aAac => include_bytes!("../tests/fixtures/audio/tone-aac.m4a"),
+            Self::M4aAlac => include_bytes!("../tests/fixtures/audio/tone-alac.m4a"),
+        }
+    }
+}
+
+/// The fixture's bytes.
+#[must_use]
+pub fn audio_fixture_bytes(which: Fixture) -> &'static [u8] {
+    which.bytes()
+}
+
+/// Writes the fixture's committed bytes to `dir/name` and returns the path.
+/// The bytes are embedded, so a crate that depends on the SDK by git can use
+/// them.
+pub fn audio_fixture(dir: &Path, which: Fixture, name: &str) -> io::Result<PathBuf> {
+    let path = dir.join(name);
+    std::fs::write(&path, which.bytes())?;
+    Ok(path)
+}
 
 /// A mono click track: a short decaying 60 Hz thump on every beat, silence
 /// between. `bpm` beats per minute, `secs` long, at `rate` Hz.
