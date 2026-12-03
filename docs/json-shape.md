@@ -144,7 +144,10 @@ fixture edit in the same PR, and each fixture test asserts that every
 `schema_version` in its fixture equals its surface's constant.
 
 `error.kind` gained `refused` with the tag and library surfaces (an additive
-value, so the analysis version stays 1).
+value, so the analysis version stays 1). `refused` means the call was
+understood and declined on purpose: a write the SDK will not risk, the
+installed library, or a lookup by local path it will not guess (several
+tracks match, or the one that does has an id that cannot be addressed).
 
 ## Tags
 
@@ -216,13 +219,14 @@ may grow (the Rust enum is `#[non_exhaustive]`).
 ## Library
 
 Feature `rekordbox`. `schema_version` is `LIBRARY_SCHEMA_VERSION`. The rules
-(copy, queries, path map) are in `library.md`.
+(copy, queries, path map, lookup by local path, path check) are in
+`library.md`.
 
 | Type | Fields |
 |---|---|
 | library info | `schema_version`, `source` (the path given), `tracks`, `playlists`, `folders`, `smart_playlists`, `histories`, `provenance` |
 | track page | `total` (before offset and limit), `tracks` (track summaries) |
-| track summary | `schema_version`, `id`, `position` (the list's `#` column), `title`, `artist`, `album`, `genre`, `label`, `key`, `bpm`, `bpm_x100`, `duration_sec`, `rating`, `color` (name), `date_added`, `file_type` (a tag `format`), `file_size`, `file_name` (as stored), `library_path` (as the library resolves it on this machine), `local_path` (`library_path` through the path map), `analysis` |
+| track summary | `schema_version`, `id`, `position` (the list's `#` column), `title`, `artist`, `album`, `genre`, `label`, `key`, `bpm`, `bpm_x100`, `duration_sec`, `rating`, `color` (name), `date_added`, `file_type` (a tag `format`), `file_size`, `file_name` (as stored), `library_path` (as the library resolves it on this machine), `local_path` (`library_path` through the path map), `mapped` (boolean, **absent** unless a path map is set: whether a pair matched `library_path`; also absent for a track whose library path is empty), `analysis` |
 | `analysis` | `analyzed`, `locked`, `has_analysis_file` (booleans) |
 | track details | every summary field, flattened in, then `album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`, `mix_name`, `comment`, `message`, `year`, `release_date`, `track_number`, `disc_number`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `play_count`, `date_created`, `cues`, `playlists` |
 | `cues` | `hot_cues`, `hot_letters` (`ABD`), `memory_cues`, `loops`, `active_loop` |
@@ -231,17 +235,117 @@ Feature `rekordbox`. `schema_version` is `LIBRARY_SCHEMA_VERSION`. The rules
 | track outcome | `status` `found` (the track details) or `failed` (`schema_version`, `id`, `error`) |
 
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
-absent, except `track_ids`. Smart-playlist members depend on today's date.
+absent, with two exceptions: `track_ids` (there only when asked for) and
+`mapped` (there only when a path map is set, and the track has a path).
+`mapped` is absent rather than `null` so that output without a path map is
+exactly what SDK `0.2.0` wrote. Both are optional fields, so the version
+stays 1. Smart-playlist members depend on today's date.
 
 ```json
 { "status": "found", "schema_version": 1, "id": "10000", "position": 1,
   "title": "Sunrise Groove", "artist": "Alpha", "key": "Am", "bpm": 128.0,
   "bpm_x100": 12800, "file_type": "mp3",
   "library_path": "/library-prefix/music/a.mp3", "local_path": "/music/a.mp3",
+  "mapped": true,
   "analysis": { "analyzed": true, "locked": false, "has_analysis_file": true },
   "cues": { "hot_cues": 3, "hot_letters": "ABD", "memory_cues": 1, "loops": 1,
             "active_loop": true },
   "playlists": [{ "id": "900002", "name": "Warm-up", "path": ["Sets", "Warm-up"] }] }
 ```
 
-(Abridged: a real outcome carries every field in the table.)
+(Abridged: a real outcome carries every field in the table. Read without a
+path map, the same track has no `mapped` key.)
+
+### Lookup by local path
+
+`tracks_by_local_path` gives one outcome per path, in input order. `status`
+is `found` (the track details, the same object as a track outcome's `found`)
+or `failed`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `local_path` | string | as given, lossy UTF-8 |
+| `error` | object | `kind` and `message`, below |
+| `candidates` | array of strings | the library paths that were tried: the path map backwards (`PathMap::reverse`). Empty when there is none |
+| `ids` | array of strings | the ids that matched: every one when the lookup is ambiguous, the one row's (as the index reads it) when it is unaddressable; empty otherwise |
+
+| `error.kind` | When | `message` |
+|---|---|---|
+| `not_found` | no track is at that local path | ``no track at local path `<path>` ``, plus ` (no path-map pair covers it)` when a map is set and no pair's local prefix covers the path |
+| `refused` | several tracks are at that local path | ``local path `<path>` matches N tracks (ids a, b): not guessed`` |
+| `refused` | the one track there has an id that is not a number | ``the track at local path `<path>` has an id that is not a number, so it cannot be read`` |
+
+```json
+{ "status": "failed", "schema_version": 1, "local_path": "/m/same.mp3",
+  "error": { "kind": "refused",
+             "message": "local path `/m/same.mp3` matches 2 tracks (ids 10012, 10013): not guessed" },
+  "candidates": ["/library-prefix/music/alpha/same.mp3",
+                 "/library-prefix/music/bravo/same.mp3", "/m/same.mp3"],
+  "ids": ["10012", "10013"] }
+```
+
+(The last candidate is the local path itself: no pair's `from` covers it, so
+a library path written that way would have this local path too.)
+
+### Path check
+
+`check_paths` gives one path report. Every field is always present; one that
+has nothing to say is `null` or an empty array.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `source` | string | the `master.db` given |
+| `path_map` | string | the map's spec (`from=to;from=to`), `""` when empty |
+| `complete` | bool | no unmapped track, and, when files were checked, no `missing`, `wrong_kind` or `error` file in any pair. Information only |
+| `tracks` | integer | `without_path + mapped + unmapped` |
+| `without_path` | integer | tracks whose library path is empty |
+| `mapped`, `unmapped` | integer | tracks a pair covers, and tracks none does |
+| `files_checked` | bool | `false` when the check was asked to stat nothing |
+| `stat_calls` | integer | stat calls the check made |
+| `pairs` | array | one per pair of the map, in map order, also those with 0 tracks; below |
+| `unmapped_prefixes` | array | `{ prefix, tracks, examples: [{ id, library_path }] }`, most tracks first, then by prefix. `prefix` is the leading folders of the paths' parent folder, in normal form; `""` for a path with no folder |
+| `shared_local_paths` | integer | local paths that two or more mapped tracks land on |
+| `shared_examples` | array | `{ local_path, ids }`, by local path |
+| `provenance` | object | `sdk_version`, `upstream_tag` |
+
+A pair:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `from`, `to` | string | as stored in the map |
+| `tracks` | integer | tracks this pair maps |
+| `root` | path state or `null` | the pair's local folder; `null` when files were not checked |
+| `root_error` | string or `null` | the stat's message when `root` is `error` |
+| `mount_point` | bool or `null` | whether the root's device differs from its parent folder's; `null` unless the root is present |
+| `files` | object or `null` | `{ present, missing, wrong_kind, error, examples }`; `null` when files were not checked |
+
+A file example is `{ id, library_path, local_path, state, error }`: up to the
+asked number per state, in collection order; `error` is the stat's message
+(or `not checked: ...`) when `state` is `error`, else `null`.
+
+A path state is `present`, `missing`, `wrong_kind` or `error`. For a file,
+`wrong_kind` means it exists and is not a regular file. For a pair's root it
+means it exists and is not a folder; its tracks then count `missing`.
+
+```json
+{ "schema_version": 1, "source": "master-copy.db",
+  "path_map": "/library-prefix/music=/local/music", "complete": false,
+  "tracks": 12, "without_path": 0, "mapped": 11, "unmapped": 1,
+  "files_checked": true, "stat_calls": 22,
+  "pairs": [{ "from": "/library-prefix/music", "to": "/local/music", "tracks": 11,
+              "root": "present", "root_error": null, "mount_point": false,
+              "files": { "present": 10, "missing": 1, "wrong_kind": 0, "error": 0,
+                         "examples": [{ "id": "10002",
+                                        "library_path": "/library-prefix/music/bravo/b.flac",
+                                        "local_path": "/local/music/bravo/b.flac",
+                                        "state": "missing", "error": null }] } }],
+  "unmapped_prefixes": [{ "prefix": "C:/Music", "tracks": 1,
+                          "examples": [{ "id": "10011",
+                                         "library_path": "C:\\Music\\Juliet\\b.wav" }] }],
+  "shared_local_paths": 0, "shared_examples": [],
+  "provenance": { "sdk_version": "0.3.0", "upstream_tag": "v1.11.0" } }
+```
+
+(Abridged: only one example is shown for the pair.)

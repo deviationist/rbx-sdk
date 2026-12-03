@@ -212,6 +212,15 @@ node by node (members, parent, position, name, kind, path) and for order. The
 report names the field and the id: `track 10003 (Title): track.title: "A" ->
 "B"`.
 
+**`mapped` is not compared.** A track's `mapped` (whether a pair of the path
+map matched its path, SDK `0.3.0`) is dropped on both sides before the
+comparison. It says nothing the comparison does not already hold: it follows
+from `library_path`, which is compared, and from the path map, which the
+fingerprint rule pins. Leaving it out is also what lets a baseline written
+by SDK `0.2.0`, which has no such key, compare clean against a newer SDK's
+read of the same copy; the baseline file stays `version: 1`. A mapped
+`local_path` is compared as always.
+
 `--results-out` and `--baseline-file` work for this set in this file format
 (the canary's cause detection uses them). `--results-out` is written when the
 exit code is 0 or 10, not when it is 30 (nothing was read).
