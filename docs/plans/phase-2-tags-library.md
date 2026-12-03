@@ -677,6 +677,24 @@ Proof: `make check`.
 
 ### S2: tag writing (verified rewrite), gated
 
+> **Parked (operator, 2026-12-03)** [when: a concrete job needs tag writing].
+> Not built in phase 2. The S0 probe ran read-only on the operator's library
+> (2026-12-03; no file changed, checked by a size/mtime/ctime/inode manifest
+> before and after) and its report stays with the operator, outside the repo.
+> Aggregate result: 41% of checked files rewrite byte-identically at the same
+> ID3 version; most of the rest differ only in encoding (text terminators,
+> rating play-counter width, URL terminators, picture MIME spelling); a few
+> ID3v2.3 files would lose or rewrite frames. The decisions below stay open
+> until writing is needed: fidelity rule (strict bytes vs parsed equality),
+> ID3v2.3 policy (refuse / upgrade / keep), `user.*` xattrs such as Samba's
+> `user.DOSATTRIB` (copy / refuse / drop), and a ZFS snapshot before each real
+> batch (automatic / manual / none). `write_tags` stays a stub that reports
+> tag writing as not available. Safety rules already decided for when it is
+> built: dry run by default with an explicit apply flag, a batch-size guard,
+> an undo journal of original tag bytes, post-write verification that the
+> audio is byte-identical, and rollout copies -> one file -> small batches.
+
+
 Branch `feat/phase-2-tags-library-tags-write`. Agent: **`builder-deep`**.
 
 **Gate.** S2 starts only after S0 is merged, the operator has run
