@@ -51,8 +51,12 @@ Only tags that look like `v<digit>...` or `triode-v<digit>...` are considered.
 
 Each candidate is built in a temp tree from `git archive HEAD` (the checkout
 is never touched): `pin_rewrite` with a `rev`, `cargo update -p rbl-analysis`,
-`cargo test --locked -p rbx-sdk`, then `rbx-golden compare` for both option
-sets. Verdicts:
+`cargo fetch --locked` (the SDK's `pins` test runs `cargo metadata --offline`,
+so every crate must be in the cache first; a failed fetch is infrastructure:
+CONFIG, not cached, retried next run; the control and the cause-detection
+tree fetch the same way), then two test runs, `cargo test --locked -p rbx-sdk` and
+`cargo test --locked -p rbx-sdk --features rekordbox,test-support`, then
+`rbx-golden compare` for every golden set that has a baseline. Verdicts:
 
 | Verdict | Meaning |
 |---|---|
@@ -60,6 +64,34 @@ sets. Verdicts:
 | CHANGED | golden compare exit 10 |
 | BROKEN | resolve, build or test failed, or compare crashed |
 | configuration | compare exit 30: exit 30, nothing cached, nothing mailed |
+
+**What the second test run covers.** The `rekordbox` build runs the tag-read
+tests (values written by an independent tagger, so an upstream change to what
+`read_tags` returns fails them), the library tests and the `lofty` `pins`
+test. A failure there, or an API rename that stops the build, is BROKEN with
+the cause `cargo test (rekordbox) failed`; the mail lists the failing test
+names above the log tail.
+
+**Golden sets.** `default`, `rbxport` and `library`, each compared when
+`$RBX_GOLDEN_DIR/baselines/<pin>/<set>.json` exists. `default.json` and
+`rbxport.json` are required: without either the run exits 30. The control, the
+candidate and the cause detection all use the same sets. The baseline hash
+covers every `*.json` there, so adding `library.json` invalidates the cached
+verdicts once.
+
+**The frozen-copy rule.** `library.json` is made from `RBX_GOLDEN_MASTER_DB`,
+and `baseline --force` (and `make bump`'s) writes it only when that variable is
+set. The nightly's `RBX_GOLDEN_MASTER_DB` must be the same frozen copy the
+baseline was made from; a fresh copy of a live library changes the results
+without any upstream change, and the control then fails (exit 30).
+
+**The nightly env needs it once `library.json` exists.** `rbx-golden compare
+--set library` exits 30 (a configuration error) when `RBX_GOLDEN_MASTER_DB` is
+unset, when the file's identity differs from the baseline's, or when
+`RBX_GOLDEN_PATH_MAP` differs. The canary's control would then fail with exit
+30 and no candidate gets a verdict. So `~/.config/rbx-sdk/env` must set
+`RBX_GOLDEN_MASTER_DB` (and `RBX_GOLDEN_PATH_MAP` if the baseline used one)
+before the library baseline lands.
 
 On CHANGED with a different toolchain than the pin's, the cause is found by
 building the pin with the candidate's toolchain: clean means `code`; changed
@@ -86,8 +118,22 @@ configuration or infrastructure (the worst non-advisory verdict wins).
 
 Mail: sent only for a **new** CHANGED or BROKEN verdict (one computed this
 run), as one message per run, advisory ones labelled. CLEAN, configuration
-errors and cached verdicts send nothing. Mail uses `RBX_SENDMAIL -t -i` and
-`RBX_MAILTO`; with no recipient the text is printed instead.
+errors and cached verdicts send nothing.
+
+**Exception, `dev` HEAD** (advisory, as a nightly candidate; `--only dev`
+follows the rules above and leaves the state alone). It moves daily, so a new
+sha with the same verdict as the last dev verdict sends nothing. Mail goes out
+when the verdict changes (CLEAN to CHANGED, CHANGED to BROKEN, BROKEN to CLEAN,
+...), or for a first-ever CHANGED or BROKEN; a first-ever CLEAN sends nothing.
+The decision is made on every run from the current dev verdict against
+`$RBX_STATE_DIR/canary/dev-last`, cache hit or not, and `dev-last` is written
+only after the mail went out: a failed mail is retried on the next run, and a
+revert to an earlier sha is seen. Every dev result still goes in the report.
+When `dev-last` is absent it is seeded from the newest `dev` line in
+`verdicts.tsv`; once present it wins over that file.
+
+Mail uses `RBX_SENDMAIL -t -i` and `RBX_MAILTO`; with no recipient the text is
+printed instead.
 
 Target dirs: `$RBX_CACHE_DIR/canary/target-<toolchain>`, the newest
 `RBX_CANARY_KEEP_TARGETS` kept. Temp trees are removed on every exit path,
@@ -129,6 +175,26 @@ against bare repos in a temp dir and stubbed `cargo`, `rustup`, `make` and
 sendmail. With `RBX_TEST=1` the scripts refuse any URL that is not `file://`
 and any `RBX_SENDMAIL` outside `RBX_TEST_ROOT`, so a test cannot reach GitHub,
 the real mirror or a mailbox. `shellcheck` runs too when it is installed.
+
+## Positive control for tags and library (phase 2; not yet run)
+
+The control below proves the analysis path. The tag and library surfaces need
+their own, run once after the tag-read, library and golden library-set work
+has merged and a library baseline exists:
+
+1. In the upstream clone find an older tag pair where
+   `crates/rbl-db/src/import.rs` or `crates/rbl-index/src` changed
+   (`git log vA..vB -- crates/rbl-db/src/import.rs crates/rbl-index/src`) and
+   the older tag still builds.
+2. `scripts/canary.sh --only <older tag>` must report BROKEN naming a tag-read
+   test (an `import.rs` change) or CHANGED on the library set (an index
+   change).
+3. If no such pair builds, use a `file://` clone of the mirror with one local
+   commit, never pushed, that changes the title fallback in `read_tags`, as
+   the analysis control did.
+4. Record here which was used and the date.
+
+Result: not run yet.
 
 ## Positive control (acceptance, after the engine and the golden tool merge)
 
