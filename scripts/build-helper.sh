@@ -4,8 +4,10 @@
 #
 #   scripts/build-helper.sh [--target <triple>] [--out <dir>]
 #
-# 1. builds the helper in release for the target (default: the host's),
-# 2. generates a click track at a known BPM (python3 standard library, in a temp dir),
+# 1. builds the helper in release for the target (default: the host's). Besides
+#    the host, one cross target is accepted: x86_64-apple-darwin on an Apple
+#    Silicon Mac, whose binary the self-check runs under Rosetta 2,
+# 2. generates a click track at a known BPM (Python standard library, in a temp dir),
 # 3. runs the BUILT binary on it and checks the BPM (tolerance below) and the
 #    JSON shape, and that an undecodable file exits 1 with one stderr line,
 # 4. writes <out>/rbx-analyze-<version>-<target>[.exe] and a .sha256 beside it.
@@ -34,7 +36,14 @@ while [ $# -gt 0 ]; do
 done
 
 command -v cargo >/dev/null || die "cargo not found"
-command -v python3 >/dev/null || die "python3 not found (needed to check the JSON)"
+# python3 on Linux and macOS; python in a Windows runner's bash.
+if python3 -c '' >/dev/null 2>&1; then
+    py=python3
+elif python -c '' >/dev/null 2>&1; then
+    py=python
+else
+    die "python3 (or python) not found (needed to check the JSON)"
+fi
 if command -v sha256sum >/dev/null; then
     sha() { sha256sum "$1" | cut -d' ' -f1; }
 elif command -v shasum >/dev/null; then
@@ -46,7 +55,20 @@ fi
 host=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$host" ] || die "cannot read the host triple from rustc -vV"
 [ -n "$target" ] || target="$host"
-[ "$target" = "$host" ] || die "target $target is not the host $host: the built binary could not be run to verify it (build it on a $target machine)"
+# How the built binary is run: directly, or (Intel Mac target on Apple Silicon)
+# through Rosetta 2. A check that cannot run is a failure, never a skip.
+run_prefix=""
+if [ "$target" != "$host" ]; then
+    if [ "$host" = "aarch64-apple-darwin" ] && [ "$target" = "x86_64-apple-darwin" ]; then
+        arch -x86_64 /usr/bin/true >/dev/null 2>&1 \
+            || die "Rosetta 2 is not installed, so the $target binary cannot be run to verify it (softwareupdate --install-rosetta --agree-to-license)"
+        run_prefix="arch -x86_64"
+    else
+        die "target $target is not the host $host: the built binary could not be run to verify it (build it on a $target machine)"
+    fi
+fi
+# shellcheck disable=SC2086  # run_prefix is a fixed, word-split command prefix
+run() { $run_prefix "$@"; }
 
 ext=""
 case "$target" in *windows*) ext=".exe" ;; esac
@@ -61,12 +83,12 @@ bin="$target_dir/$target/release/rbx-analyze$ext"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/rbx-helper.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-version_line=$("$bin" --version) || die "'$bin --version' failed"
+version_line=$(run "$bin" --version) || die "'$bin --version' failed"
 version=$(sed -n 's/^rbx-analyze \([^ ]*\) (rbx-sdk .*, upstream .*)$/\1/p' <<<"$version_line")
 [ -n "$version" ] || die "unexpected --version output: $version_line"
 
 # The click track: a decaying 60 Hz thump on every beat, mono 16-bit, 22.05 kHz.
-python3 -I - "$tmp/click.wav" "$EXPECTED_BPM" "$FIXTURE_SECS" <<'PY' || die "the fixture generator failed"
+"$py" -I - "$tmp/click.wav" "$EXPECTED_BPM" "$FIXTURE_SECS" <<'PY' || die "the fixture generator failed"
 import math, struct, sys, wave
 path, bpm, secs = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
 rate = 22050
@@ -88,9 +110,9 @@ with wave.open(path, "wb") as w:
     w.setframerate(rate)
     w.writeframes(b"".join(struct.pack("<h", max(-32768, min(32767, int(s * 32768)))) for s in samples))
 PY
-"$bin" "$tmp/click.wav" >"$tmp/out.jsonl" 2>"$tmp/err.txt" || die "the helper failed on the click track: $(head -c 300 "$tmp/err.txt")"
+run "$bin" "$tmp/click.wav" >"$tmp/out.jsonl" 2>"$tmp/err.txt" || die "the helper failed on the click track: $(head -c 300 "$tmp/err.txt")"
 
-python3 -I - "$tmp/out.jsonl" "$tmp/click.wav" "$EXPECTED_BPM" "$TOLERANCE" <<'PY' || die "the JSON check failed (see above)"
+"$py" -I - "$tmp/out.jsonl" "$tmp/click.wav" "$EXPECTED_BPM" "$TOLERANCE" <<'PY' || die "the JSON check failed (see above)"
 import json, sys
 path, wav, want, tol = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
 lines = [l for l in open(path, encoding="utf-8").read().splitlines() if l]
@@ -117,7 +139,7 @@ PY
 # A file that cannot be decoded: exit 1, one reason line on stderr, a failed JSON line.
 echo "not audio" >"$tmp/bad.wav"
 rc=0
-"$bin" "$tmp/bad.wav" >"$tmp/bad.jsonl" 2>"$tmp/bad.err" || rc=$?
+run "$bin" "$tmp/bad.wav" >"$tmp/bad.jsonl" 2>"$tmp/bad.err" || rc=$?
 [ "$rc" -eq 1 ] || die "an undecodable file must exit 1, got $rc"
 [ "$(wc -l <"$tmp/bad.err" | tr -d ' ')" -eq 1 ] || die "an undecodable file must give one stderr line: $(cat "$tmp/bad.err")"
 grep -q '"status":"failed"' "$tmp/bad.jsonl" || die "an undecodable file must give a failed JSON line"
