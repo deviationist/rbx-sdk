@@ -1,0 +1,1224 @@
+//! `add_track` (feature `write`): one local file into a library copy, with
+//! its analysis, the stored path from the caller's map, and the read-back.
+//!
+//! The steps are `docs/library-edits.md` (*Adding a track*), numbered as
+//! there. The library does not change before step 8, and every refusal is
+//! made before it; from step 8 on a failure is `failed` with
+//! `library_changed: true`.
+//!
+//! The SQL writes here are the reviewed ones of *The stored path* and
+//! *Keys from tags*: one `UPDATE` of `FolderPath`, the key fix by id, and
+//! the transaction around them. Each names its rows by id and must change
+//! exactly one row. Everything else is upstream's `Writer`.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::anlz_write;
+use super::model::{
+    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions, Added, KeyNote,
+    KeyNoteReason, PairUsed, WrittenFile,
+};
+use super::names::{self, Key, LibraryKeys};
+use super::read::text_rows;
+use super::summary;
+use crate::access::AccessMode;
+use crate::analyze::analyze_for_files;
+use crate::error::{ErrorInfo, ErrorKind, LibraryError, TagError};
+use crate::library::copy::LibraryCopy;
+use crate::library::model::LibraryOptions;
+use crate::library::open::{self, guard};
+use crate::model::{Mode, StepOutcome};
+use crate::path_map::{LibraryPathFor, PathMap};
+use crate::sha256::sha256_hex;
+use crate::version::EDIT_SCHEMA_VERSION;
+
+/// The refusal message of a read-only call (`docs/access.md`).
+const READ_ONLY_MESSAGE: &str =
+    "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
+
+/// Files rekordbox keeps beside its own `master.db` (compared ignoring
+/// case): its playlist selections (`masterPlaylists6.xml`,
+/// `automixPlaylist6.xml`) and its other databases. Beside a target they
+/// mean a library in use, not a copy. Its rotating backups
+/// (`master.backup*.db`) are matched by pattern.
+const LIBRARY_FILES: [&str; 4] = [
+    "masterplaylists6.xml",
+    "automixplaylist6.xml",
+    "networkanalyze6.db",
+    "networkrecommend.db",
+];
+
+/// Why the add stopped.
+enum Stop {
+    Refused {
+        reason: AddRefusalReason,
+        message: String,
+        ids: Vec<String>,
+    },
+    Failed {
+        error: ErrorInfo,
+        library_changed: bool,
+    },
+}
+
+fn refuse(reason: AddRefusalReason, message: impl Into<String>) -> Stop {
+    Stop::Refused {
+        reason,
+        message: message.into(),
+        ids: Vec::new(),
+    }
+}
+
+fn fail(kind: ErrorKind, message: impl Into<String>, library_changed: bool) -> Stop {
+    Stop::Failed {
+        error: ErrorInfo {
+            kind,
+            message: message.into(),
+        },
+        library_changed,
+    }
+}
+
+fn fail_library(e: &LibraryError, library_changed: bool) -> Stop {
+    Stop::Failed {
+        error: e.info(),
+        library_changed,
+    }
+}
+
+/// An upstream database error as a failure.
+fn fail_db(what: &str, e: &rbl_db::DbError, library_changed: bool) -> Stop {
+    let kind = match e {
+        rbl_db::DbError::Io(io) if io.kind() == io::ErrorKind::NotFound => ErrorKind::NotFound,
+        rbl_db::DbError::Io(_) | rbl_db::DbError::Open(_) | rbl_db::DbError::KeyDerivation(_) => {
+            ErrorKind::Unreadable
+        }
+        _ => ErrorKind::Internal,
+    };
+    fail(kind, format!("{what}: {e}"), library_changed)
+}
+
+fn fail_io(what: &str, e: &io::Error, library_changed: bool) -> Stop {
+    let kind = if e.kind() == io::ErrorKind::NotFound {
+        ErrorKind::NotFound
+    } else {
+        ErrorKind::Unreadable
+    };
+    fail(kind, format!("{what}: {e}"), library_changed)
+}
+
+/// The library-changed failure of a step after the import.
+fn broken(message: impl Into<String>) -> Stop {
+    fail(ErrorKind::Internal, message, true)
+}
+
+/// Adds the audio file at `local_path` to the library copy `master_db`: the
+/// row through upstream's own import, the stored path from the optional map,
+/// and (unless `analysis_files` is off) the analysis (BPM grid, key,
+/// waveforms) as files in `<folder of master_db>/share` and as the row's
+/// analysis columns. Read back through a fresh private copy before it
+/// answers.
+///
+/// The target is a copy the caller owns, never the installed library or a
+/// library in use; the caller makes its `share` folder. With
+/// `options.access` read-only (the default) the answer is `refused`
+/// (`read_only_mode`) before anything is looked at. Every other refusal is
+/// made before anything is written. See `docs/library-edits.md`.
+#[must_use]
+pub fn add_track(master_db: &Path, local_path: &Path, options: &AddTrackOptions) -> AddOutcome {
+    if options.access == AccessMode::ReadOnly {
+        return outcome(
+            local_path,
+            Err(refuse(AddRefusalReason::ReadOnlyMode, READ_ONLY_MESSAGE)),
+        );
+    }
+    let installed = match open::detect_installed() {
+        Ok(found) => found,
+        Err(e) => return outcome(local_path, Err(fail_library(&e, false))),
+    };
+    add_with(master_db, local_path, options, &installed)
+}
+
+/// [`add_track`] past the access check, with the installed library's paths
+/// given (a test names one without touching the environment).
+pub(crate) fn add_with(
+    master_db: &Path,
+    local_path: &Path,
+    options: &AddTrackOptions,
+    installed: &[PathBuf],
+) -> AddOutcome {
+    outcome(local_path, run(master_db, local_path, options, installed))
+}
+
+fn outcome(local_path: &Path, result: Result<Added, Stop>) -> AddOutcome {
+    let local_path = local_path.to_string_lossy().into_owned();
+    match result {
+        Ok(added) => AddOutcome::Added(added),
+        Err(Stop::Refused {
+            reason,
+            message,
+            ids,
+        }) => AddOutcome::Refused(AddRefusal {
+            schema_version: EDIT_SCHEMA_VERSION,
+            local_path,
+            reason,
+            message,
+            ids,
+        }),
+        Err(Stop::Failed {
+            error,
+            library_changed,
+        }) => AddOutcome::Failed(AddFailure {
+            schema_version: EDIT_SCHEMA_VERSION,
+            local_path,
+            error,
+            library_changed,
+        }),
+    }
+}
+
+/// The folder a `master.db` sits in.
+fn folder_of(master_db: &Path) -> PathBuf {
+    match master_db.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// A file name that says the folder's library is in use: an SQLite
+/// companion of any database, or one of rekordbox's own library files.
+fn in_use_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    ["-wal", "-shm", "-journal"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+        || LIBRARY_FILES.contains(&lower.as_str())
+        || matches!(lower.rsplit_once('.'), Some((stem, "db")) if stem.starts_with("master.backup"))
+}
+
+/// The names in `folder` that say its library is in use, sorted. A listing,
+/// not a stat: a network file system can answer a stat from a stale cache.
+fn in_use_names(folder: &Path) -> io::Result<Vec<String>> {
+    let mut found: Vec<String> = fs::read_dir(folder)?
+        .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|name| in_use_name(name))
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+/// Step 2: the target is a plain copy at rest, and its share folder is
+/// there. Gives the share folder.
+fn check_target(master_db: &Path, installed: &[PathBuf]) -> Result<PathBuf, Stop> {
+    let folder = folder_of(master_db);
+    let shown = master_db.display();
+    let busy = in_use_names(&folder).map_err(|e| {
+        refuse(
+            AddRefusalReason::TargetUnsafe,
+            format!("cannot list the folder of {shown}: {e}"),
+        )
+    })?;
+    if !busy.is_empty() {
+        return Err(refuse(
+            AddRefusalReason::NotAtRest,
+            format!(
+                "the folder of {shown} holds {}: a library in use, not a copy at rest",
+                busy.join(", ")
+            ),
+        ));
+    }
+    let meta = fs::symlink_metadata(master_db).map_err(|e| {
+        refuse(
+            AddRefusalReason::TargetUnsafe,
+            format!("{shown} cannot be read: {e}"),
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(refuse(
+            AddRefusalReason::TargetUnsafe,
+            format!("{shown} is a symlink: pass the copy itself"),
+        ));
+    }
+    if !meta.is_file() {
+        return Err(refuse(
+            AddRefusalReason::TargetUnsafe,
+            format!("{shown} is not a regular file"),
+        ));
+    }
+    one_link(&meta, master_db)?;
+    open::refuse_installed(master_db, installed)
+        .map_err(|e| refuse(AddRefusalReason::TargetUnsafe, e.to_string()))?;
+    let share = folder.join("share");
+    match fs::symlink_metadata(&share) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(share),
+        _ => Err(refuse(
+            AddRefusalReason::ShareMissing,
+            format!(
+                "{} is not a folder: make the library's share folder first",
+                share.display()
+            ),
+        )),
+    }
+}
+
+/// The target has one hard link: a write through it would otherwise change
+/// the file under its other names too.
+#[cfg(unix)]
+fn one_link(meta: &fs::Metadata, master_db: &Path) -> Result<(), Stop> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.nlink() == 1 {
+        return Ok(());
+    }
+    Err(refuse(
+        AddRefusalReason::TargetUnsafe,
+        format!(
+            "{} has {} hard links: a write would change the other names too",
+            master_db.display(),
+            meta.nlink()
+        ),
+    ))
+}
+
+/// Where hard links cannot be counted, every target is refused.
+#[cfg(not(unix))]
+fn one_link(_meta: &fs::Metadata, _master_db: &Path) -> Result<(), Stop> {
+    Err(refuse(
+        AddRefusalReason::TargetUnsafe,
+        "hard links cannot be checked on this platform",
+    ))
+}
+
+/// The last name of a `/`-separated path.
+fn file_name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Step 3: the stored path.
+fn stored_path(local_path: &Path, map: Option<&PathMap>) -> Result<LibraryPathFor, Stop> {
+    if !local_path.is_absolute() {
+        return Err(refuse(
+            AddRefusalReason::NotAbsolute,
+            format!(
+                "{} is not absolute: join the working directory first",
+                local_path.display()
+            ),
+        ));
+    }
+    let Some(text) = local_path.to_str() else {
+        return Err(refuse(
+            AddRefusalReason::Unreadable,
+            format!("{} is not UTF-8", local_path.display()),
+        ));
+    };
+    let empty = PathMap::default();
+    let stored = map.unwrap_or(&empty).library_path_for(text);
+    let local_name = file_name_of(&crate::path_map::normalize(text)).to_string();
+    if file_name_of(&stored.path) != local_name {
+        return Err(fail(
+            ErrorKind::InvalidOptions,
+            format!(
+                "the path map turns the file name `{local_name}` into `{}`: a pair must map \
+                 folders",
+                file_name_of(&stored.path)
+            ),
+            false,
+        ));
+    }
+    Ok(stored)
+}
+
+/// Step 4: the local file and its key tag.
+fn check_local(local_path: &Path) -> Result<Option<Key>, Stop> {
+    let shown = local_path.display();
+    match fs::metadata(local_path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(refuse(
+                AddRefusalReason::UnsupportedFormat,
+                format!("{shown} is not a regular file"),
+            ))
+        }
+        Err(e) => {
+            return Err(refuse(
+                AddRefusalReason::Unreadable,
+                format!("{shown} cannot be read: {e}"),
+            ))
+        }
+    }
+    if !rbl_db::import::is_audio(local_path) {
+        return Err(refuse(
+            AddRefusalReason::UnsupportedFormat,
+            format!("{shown} is not a format rekordbox imports"),
+        ));
+    }
+    let tags = crate::tags::read_tags(local_path).map_err(|e| match e {
+        TagError::Unsupported(m) => refuse(AddRefusalReason::UnsupportedFormat, m),
+        other => refuse(
+            AddRefusalReason::Unreadable,
+            format!("the tags of {shown} cannot be read: {other}"),
+        ),
+    })?;
+    match tags.fields.key {
+        None => Ok(None),
+        Some(text) => match names::parse_key(&text) {
+            Some((key, _)) => Ok(Some(key)),
+            None => Err(refuse(
+                AddRefusalReason::UnreadableTagKey,
+                format!(
+                    "the key tag `{text}` of {shown} is not a key (classic, Camelot or Open Key)"
+                ),
+            )),
+        },
+    }
+}
+
+/// What step 5 read from the library.
+struct LibraryRead {
+    keys: LibraryKeys,
+    spelling: Option<super::model::SpellingNote>,
+}
+
+/// Step 5: the library, through a private copy.
+fn read_library(
+    master_db: &Path,
+    passphrase: Option<&String>,
+    stored: &str,
+) -> Result<LibraryRead, Stop> {
+    let options = LibraryOptions {
+        passphrase: passphrase.cloned(),
+        ..LibraryOptions::default()
+    };
+    let copy = LibraryCopy::open(master_db, &options).map_err(|e| match e {
+        LibraryError::InstalledLibrary(m) => refuse(AddRefusalReason::TargetUnsafe, m),
+        other => fail_library(&other, false),
+    })?;
+    let (base, current) = copy.stored_drives().map_err(|e| fail_library(&e, false))?;
+    if let (Some(base), Some(current)) = (&base, &current) {
+        if base != current {
+            return Err(refuse(
+                AddRefusalReason::DriveSubstitution,
+                format!(
+                    "the library uses drive substitution (BaseDBDrive `{base}`, CurrentDBDrive \
+                     `{current}`): not supported"
+                ),
+            ));
+        }
+    }
+    let rows = copy
+        .live_folder_paths()
+        .map_err(|e| fail_library(&e, false))?;
+    let ids = names::duplicates(stored, &rows);
+    if !ids.is_empty() {
+        return Err(Stop::Refused {
+            reason: AddRefusalReason::AlreadyInLibrary,
+            message: format!(
+                "`{stored}` is already in the library (ids {}), compared in normal form, NFC \
+                 and ignoring case",
+                ids.join(", ")
+            ),
+            ids,
+        });
+    }
+    Ok(LibraryRead {
+        keys: copy.key_rows().map_err(|e| fail_library(&e, false))?,
+        spelling: names::spelling_note(stored, &rows),
+    })
+}
+
+/// What step 6 gives for the files and the analysis columns.
+struct Analysed {
+    bpm: f64,
+    bpm_x100: u32,
+    beats: Vec<rbl_anlz::Beat>,
+    waves: rbl_anlz::RekordboxWaves,
+    length_sec: u32,
+    /// The `djmdKey` name `set_analysis` is given, if any.
+    key_name: Option<String>,
+    /// The table is empty: `ensure_detected_key` makes the row first.
+    make_key_row: bool,
+    key_note: Option<KeyNote>,
+}
+
+/// Step 6: the analysis, before anything is written.
+fn analyse(
+    local_path: &Path,
+    options: &AddTrackOptions,
+    keys: &LibraryKeys,
+) -> Result<Analysed, Stop> {
+    let done = analyze_for_files(local_path, &options.analyze).map_err(|e| Stop::Failed {
+        error: e.info(),
+        library_changed: false,
+    })?;
+    let analysis = done.analysis;
+    let grid = match analysis.bpm {
+        Some(StepOutcome::Ok(grid)) => grid,
+        Some(StepOutcome::NotFound { reason }) => {
+            return Err(fail(
+                ErrorKind::Unsupported,
+                format!("no beat grid: {reason}"),
+                false,
+            ))
+        }
+        Some(StepOutcome::Failed { message }) => {
+            return Err(fail(
+                ErrorKind::Internal,
+                format!("the beat grid failed: {message}"),
+                false,
+            ))
+        }
+        None => {
+            return Err(fail(
+                ErrorKind::Internal,
+                "the beat grid was not run",
+                false,
+            ))
+        }
+    };
+    let beats: Vec<rbl_anlz::Beat> = grid
+        .beats
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|b| rbl_anlz::Beat {
+            beat_number: u16::from(b.number),
+            tempo_x100: b.bpm_x100,
+            time_ms: b.time_ms,
+        })
+        .collect();
+    if beats.is_empty() {
+        return Err(fail(
+            ErrorKind::Unsupported,
+            "no beat grid: the grid has no beats",
+            false,
+        ));
+    }
+    let Some(w) = done.waves else {
+        let why = match analysis.waveform {
+            Some(StepOutcome::Failed { message }) => message,
+            _ => "not run".to_string(),
+        };
+        return Err(fail(
+            ErrorKind::Internal,
+            format!("the waveform failed: {why}"),
+            false,
+        ));
+    };
+    let waves = rbl_anlz::RekordboxWaves {
+        pwav: w.pwav,
+        pwv2: w.pwv2,
+        pwvc: w.pwvc,
+        pwv3: w.pwv3,
+        pwv4: w.pwv4,
+        pwv5: w.pwv5,
+        pwv6: w.pwv6,
+        pwv7: w.pwv7,
+    };
+    let (key_name, make_key_row, key_note) = analysed_key(analysis.key, keys)?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let length_sec = done.duration_secs.round().clamp(0.0, f64::from(u32::MAX)) as u32;
+    Ok(Analysed {
+        bpm: grid.bpm,
+        bpm_x100: grid.bpm_x100,
+        beats,
+        waves,
+        length_sec,
+        key_name,
+        make_key_row,
+        key_note,
+    })
+}
+
+/// The analysed key in the library's own terms: the name `set_analysis` is
+/// given (a row with the same tonic and mode; the analysis's own name when
+/// the table is empty), whether the row must be made first, and why no key
+/// is written when none is.
+fn analysed_key(
+    outcome: Option<StepOutcome<crate::model::KeyResult>>,
+    keys: &LibraryKeys,
+) -> Result<(Option<String>, bool, Option<KeyNote>), Stop> {
+    Ok(match outcome {
+        Some(StepOutcome::Ok(found)) => {
+            let key = Key {
+                pitch: found.tonic % 12,
+                minor: found.mode == Mode::Minor,
+            };
+            if keys.is_empty() {
+                (Some(found.name), true, None)
+            } else if let Some(row) = keys.row_for(key) {
+                (Some(row.name.clone()), false, None)
+            } else {
+                let note = KeyNote {
+                    reason: KeyNoteReason::NoMatchingRow,
+                    message: format!(
+                        "the analysis found {} ({}), and the library has no key row for it in \
+                         any notation: no key written",
+                        found.name, found.camelot
+                    ),
+                    detected: Some(found.name),
+                };
+                (None, false, Some(note))
+            }
+        }
+        Some(StepOutcome::NotFound { reason }) => (
+            None,
+            false,
+            Some(KeyNote {
+                reason: KeyNoteReason::NotDetected,
+                detected: None,
+                message: format!("the analysis found no key: {reason}"),
+            }),
+        ),
+        Some(StepOutcome::Failed { message }) => {
+            return Err(fail(
+                ErrorKind::Internal,
+                format!("the key detection failed: {message}"),
+                false,
+            ))
+        }
+        None => return Err(fail(ErrorKind::Internal, "the key was not run", false)),
+    })
+}
+
+/// One text value of the first row, or `None`.
+fn first(rows: &[Vec<Option<String>>], at: usize) -> Option<String> {
+    rows.first().and_then(|row| row.get(at).cloned().flatten())
+}
+
+/// The live `djmdKey` row named exactly `name` that most tracks use, other
+/// than `except`.
+fn key_row_named(lib: &rbl_db::Library, name: &str, except: &str) -> Result<Option<String>, Stop> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(k.ID AS TEXT) FROM djmdKey k \
+         LEFT JOIN djmdContent c ON c.KeyID = k.ID AND c.rb_local_deleted = 0 \
+         WHERE k.ScaleName = ?1 AND k.rb_local_deleted = 0 AND k.ID <> ?2 \
+         GROUP BY k.ID ORDER BY COUNT(c.ID) DESC, k.ID LIMIT 1",
+        [name, except],
+        1
+    )
+    .map_err(|e| fail_library(&e, true))?;
+    Ok(first(&found, 0))
+}
+
+/// Every `djmdKey` id, live or not: the snapshot of step 7.
+fn key_ids(lib: &rbl_db::Library) -> Result<HashSet<String>, Stop> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT) FROM djmdKey",
+        (),
+        1
+    )
+    .map_err(|e| fail_library(&e, false))?;
+    Ok(found
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .collect())
+}
+
+/// The new row's `FileNameL` and `KeyID`, read by id.
+fn imported_row(lib: &rbl_db::Library, id: &str) -> Result<(Option<String>, Option<String>), Stop> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(FileNameL AS TEXT), CAST(KeyID AS TEXT) FROM djmdContent \
+         WHERE ID = ?1 AND rb_local_deleted = 0",
+        [id],
+        2
+    )
+    .map_err(|e| fail_library(&e, true))?;
+    if found.len() != 1 {
+        return Err(broken(format!(
+            "the imported track {id} reads back as {} rows",
+            found.len()
+        )));
+    }
+    Ok((first(&found, 0), first(&found, 1).filter(|k| !k.is_empty())))
+}
+
+/// A `djmdKey` row's name by id.
+fn key_name_of(lib: &rbl_db::Library, id: &str) -> Result<Option<String>, Stop> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ScaleName AS TEXT) FROM djmdKey WHERE ID = ?1",
+        [id],
+        1
+    )
+    .map_err(|e| fail_library(&e, true))?;
+    Ok(first(&found, 0))
+}
+
+/// A statement that must change exactly one row.
+fn one_row(what: &str, changed: Result<usize, impl std::fmt::Display>) -> Result<(), Stop> {
+    match changed {
+        Ok(1) => Ok(()),
+        Ok(n) => Err(broken(format!("{what} changed {n} rows, not one"))),
+        Err(e) => Err(broken(format!("{what}: {e}"))),
+    }
+}
+
+/// Step 9, inside the transaction: the stored path and the tag key's row.
+/// Gives whether `FolderPath` was rewritten.
+fn fix_row(
+    writer: &mut rbl_db::write::Writer,
+    id: &str,
+    stored: &str,
+    tag_key: Option<(Key, String)>,
+    known_keys: &HashSet<String>,
+) -> Result<bool, Stop> {
+    let read_back = writer
+        .library()
+        .stored_path(id)
+        .map_err(|e| fail_db("reading the imported path back", &e, true))?
+        .ok_or_else(|| broken(format!("the imported track {id} is not there")))?
+        .folder_path;
+    let rewritten = read_back != stored;
+    if rewritten {
+        let changed = writer.library().connection().execute(
+            "UPDATE djmdContent SET FolderPath = ?1 \
+             WHERE ID = ?2 AND FolderPath = ?3 AND rb_local_deleted = 0",
+            (stored, id, read_back.as_str()),
+        );
+        one_row("storing the mapped path", changed)?;
+    }
+    let Some((_, wanted)) = tag_key else {
+        return Ok(rewritten);
+    };
+    let (_, imported_key) = imported_row(writer.library(), id)?;
+    let Some(k) = imported_key else {
+        return Ok(rewritten);
+    };
+    let k_name = key_name_of(writer.library(), &k)?.unwrap_or_default();
+    if k_name == wanted {
+        return Ok(rewritten);
+    }
+    let made_by_import = !known_keys.contains(&k);
+    let target = match key_row_named(writer.library(), &wanted, &k)? {
+        Some(existing) => Some(existing),
+        None if made_by_import => {
+            let changed = writer.library().connection().execute(
+                "UPDATE djmdKey SET ScaleName = ?1 WHERE ID = ?2 AND ScaleName = ?3",
+                (wanted.as_str(), k.as_str(), k_name.as_str()),
+            );
+            one_row(
+                "naming the tag's key row in the library's notation",
+                changed,
+            )?;
+            None
+        }
+        None => {
+            writer
+                .ensure_detected_key(&wanted)
+                .map_err(|e| fail_db("making the tag's key row", &e, true))?;
+            Some(
+                key_row_named(writer.library(), &wanted, &k)?.ok_or_else(|| {
+                    broken(format!("no key row named `{wanted}` after making it"))
+                })?,
+            )
+        }
+    };
+    if let Some(target) = target {
+        let changed = writer.library().connection().execute(
+            "UPDATE djmdContent SET KeyID = ?1 \
+             WHERE ID = ?2 AND KeyID = ?3 AND rb_local_deleted = 0",
+            (target.as_str(), id, k.as_str()),
+        );
+        one_row("pointing the track at the key row", changed)?;
+        if made_by_import {
+            let changed = writer.library().connection().execute(
+                "DELETE FROM djmdKey WHERE ID = ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM djmdContent WHERE KeyID = ?1)",
+                [k.as_str()],
+            );
+            one_row("removing the key row the import made", changed)?;
+        }
+    }
+    Ok(rewritten)
+}
+
+/// The analysis files of step 10, authored and parsed back.
+struct Authored {
+    relative: String,
+    ppth: String,
+    files: [(&'static str, Vec<u8>, Vec<String>); 3],
+}
+
+/// Step 10, before any file is written: where the files go, their bytes,
+/// and each parsed back.
+fn author(
+    writer: &rbl_db::write::Writer,
+    share: &Path,
+    id: &str,
+    stored: &str,
+    analysed: &Analysed,
+) -> Result<(Authored, PathBuf), Stop> {
+    let relative = writer
+        .analysis_data_path_for(id)
+        .map_err(|e| fail_db("finding the analysis path", &e, true))?;
+    let dat = summary::under_share(share, &relative).map_err(|e| fail_library(&e, true))?;
+    let ppth = rbl_anlz::share_tree_ppth(stored);
+    let files = guard("authoring the analysis files", || {
+        rbl_anlz::author_with_rekordbox_waves(
+            &ppth,
+            &analysed.beats,
+            &analysed.waves,
+            rbl_anlz::Existing::default(),
+        )
+    })
+    .map_err(|e| fail_library(&e, true))?;
+    let mut out: Vec<(&'static str, Vec<u8>, Vec<String>)> = Vec::with_capacity(3);
+    for (extension, bytes) in [
+        ("DAT", files.dat),
+        ("EXT", files.ext),
+        ("2EX", files.two_ex),
+    ] {
+        let parsed = summary::parse(&bytes, extension).map_err(|e| fail_library(&e, true))?;
+        if parsed.path().as_deref() != Some(ppth.as_str()) {
+            return Err(broken(format!(
+                "the authored .{extension} names another file"
+            )));
+        }
+        let sections = parsed
+            .sections
+            .iter()
+            .map(|s| String::from_utf8_lossy(&s.tag.0).into_owned())
+            .collect();
+        out.push((extension, bytes, sections));
+    }
+    let Ok(files) = <[_; 3]>::try_from(out) else {
+        return Err(broken("three analysis files were not authored"));
+    };
+    Ok((
+        Authored {
+            relative,
+            ppth,
+            files,
+        },
+        dat,
+    ))
+}
+
+/// Step 10: the files on disk, then the key row an empty table needs, then
+/// the analysis columns.
+fn write_analysis(
+    writer: &mut rbl_db::write::Writer,
+    share: &Path,
+    id: &str,
+    authored: &Authored,
+    dat: &Path,
+    analysed: &Analysed,
+) -> Result<(), Stop> {
+    let folder = dat
+        .parent()
+        .ok_or_else(|| broken("the analysis path has no folder"))?;
+    match fs::symlink_metadata(folder) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(broken(format!(
+                "the analysis folder {} is already there",
+                folder.display()
+            )))
+        }
+        Err(e) => return Err(fail_io("checking the analysis folder", &e, true)),
+    }
+    anlz_write::make_folder(share, folder)
+        .map_err(|e| fail_io("making the analysis folder", &e, true))?;
+    for (extension, bytes, _) in &authored.files {
+        let path = rbl_anlz::sibling(dat, extension);
+        anlz_write::write_new(&path, bytes)
+            .map_err(|e| fail_io(&format!("writing the .{extension}"), &e, true))?;
+    }
+    if analysed.make_key_row {
+        if let Some(name) = &analysed.key_name {
+            writer
+                .ensure_detected_key(name)
+                .map_err(|e| fail_db("making the analysed key's row", &e, true))?;
+        }
+    }
+    let changed = writer
+        .set_analysis(
+            id,
+            &rbl_db::write::AnalysisWrite {
+                bpm_x100: analysed.bpm_x100,
+                key: analysed.key_name.as_deref(),
+                analysis_path: &authored.relative,
+                length_sec: Some(analysed.length_sec),
+            },
+        )
+        .map_err(|e| fail_db("registering the analysis", &e, true))?;
+    if changed.rows != 1 {
+        return Err(broken(format!(
+            "registering the analysis changed {} rows, not one",
+            changed.rows
+        )));
+    }
+    Ok(())
+}
+
+/// The step-7 guard: upstream computes the drive substitution from where
+/// the copy sits on this machine (`Library::drive_mapping`), and an import
+/// would store the path through it. Any mapping is refused, so the stored
+/// path never goes through one.
+fn no_computed_mapping(mapping: Option<rbl_db::DriveMapping>) -> Result<(), Stop> {
+    match mapping {
+        None => Ok(()),
+        Some(mapping) => Err(refuse(
+            AddRefusalReason::DriveSubstitution,
+            format!(
+                "where this copy sits, upstream computes a drive substitution ({mapping:?}): \
+                 not supported"
+            ),
+        )),
+    }
+}
+
+/// Steps 7 to 10: everything that writes. Gives the new id, whether
+/// `FolderPath` was rewritten, and the authored files.
+#[allow(clippy::too_many_arguments)]
+fn write(
+    master_db: &Path,
+    share: &Path,
+    local_path: &Path,
+    stored: &str,
+    passphrase: Option<&String>,
+    tag_key: Option<(Key, String)>,
+    analysed: Option<&Analysed>,
+) -> Result<(String, bool, Option<Authored>), Stop> {
+    // Step 7.
+    let passphrase = match passphrase {
+        Some(p) => p.clone(),
+        None => guard("deriving the passphrase", || {
+            rbl_db::key::derive_password(rbl_db::key::REKORDBOX_DP)
+        })
+        .map_err(|e| fail_library(&e, false))?
+        .map_err(|e| fail_db("deriving the library passphrase", &e, false))?,
+    };
+    let location = rbl_db::LibraryLocation {
+        master_db: master_db.to_path_buf(),
+        share_root: share.to_path_buf(),
+        passphrase,
+        // A copy the caller owns: refused above when it is the installed one.
+        is_real_install: false,
+    };
+    // Never made: automatic backups are off before the first write (the
+    // working copy is the backup).
+    let backups = folder_of(master_db).join("rbx-sdk-backups-off");
+    let mut writer = guard("opening the library copy for writing", || {
+        rbl_db::write::Writer::open(location, backups)
+    })
+    .map_err(|e| fail_library(&e, false))?
+    .map_err(|e| fail_db("opening the library copy for writing", &e, false))?;
+    writer.disable_automatic_backups();
+    no_computed_mapping(
+        guard("reading the drive mapping", || {
+            writer.library().drive_mapping()
+        })
+        .map_err(|e| fail_library(&e, false))?,
+    )?;
+    for path in [Path::new(stored), local_path] {
+        if let Some(existing) = writer
+            .track_id_at(path)
+            .map_err(|e| fail_db("looking the path up", &e, false))?
+        {
+            return Err(Stop::Refused {
+                reason: AddRefusalReason::AlreadyInLibrary,
+                message: format!(
+                    "`{}` is already in the library (id {existing})",
+                    path.display()
+                ),
+                ids: vec![existing],
+            });
+        }
+    }
+    let known_keys = key_ids(writer.library())?;
+
+    // Step 8. From here on the library may have changed.
+    let id = writer
+        .import_file(local_path)
+        .map_err(|e| fail_db("importing the file", &e, true))?;
+
+    // Step 9, in one transaction.
+    writer
+        .library()
+        .connection()
+        .execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| broken(format!("starting the transaction: {e}")))?;
+    match fix_row(&mut writer, &id, stored, tag_key, &known_keys) {
+        Ok(rewritten) => {
+            writer
+                .library()
+                .connection()
+                .execute_batch("COMMIT")
+                .map_err(|e| broken(format!("committing the stored path: {e}")))?;
+            // Step 10.
+            let authored = match analysed {
+                Some(analysed) => {
+                    let (authored, dat) = author(&writer, share, &id, stored, analysed)?;
+                    write_analysis(&mut writer, share, &id, &authored, &dat, analysed)?;
+                    Some(authored)
+                }
+                None => None,
+            };
+            drop(writer);
+            Ok((id, rewritten, authored))
+        }
+        Err(stop) => {
+            let _ = writer.library().connection().execute_batch("ROLLBACK");
+            Err(stop)
+        }
+    }
+}
+
+/// Step 11: the read-back, through a fresh private copy.
+#[allow(clippy::too_many_lines)]
+fn read_back(
+    master_db: &Path,
+    share: &Path,
+    passphrase: Option<&String>,
+    id: &str,
+    stored: &str,
+    authored: Option<&Authored>,
+    analysed: Option<&Analysed>,
+) -> Result<(super::model::RowSnapshot, u32, Vec<WrittenFile>), Stop> {
+    let busy = in_use_names(&folder_of(master_db))
+        .map_err(|e| fail_io("listing the library's folder", &e, true))?;
+    if !busy.is_empty() {
+        return Err(broken(format!(
+            "after the add the library's folder holds {}",
+            busy.join(", ")
+        )));
+    }
+    let options = LibraryOptions {
+        passphrase: passphrase.cloned(),
+        ..LibraryOptions::default()
+    };
+    let copy = LibraryCopy::open(master_db, &options).map_err(|e| fail_library(&e, true))?;
+    let check = copy.quick_check().map_err(|e| fail_library(&e, true))?;
+    if check != ["ok"] {
+        return Err(broken(format!(
+            "the library fails quick_check: {}",
+            check.join("; ")
+        )));
+    }
+    let details = copy.track(id).map_err(|e| fail_library(&e, true))?;
+    let row = copy.row_snapshot(id).map_err(|e| fail_library(&e, true))?;
+    let mismatch = |what: &str| broken(format!("the read-back of {id} has {what}"));
+    if row.folder_path.as_deref() != Some(stored) {
+        return Err(mismatch("another FolderPath"));
+    }
+    if row.file_name_l.as_deref() != Some(file_name_of(stored)) {
+        return Err(mismatch("another FileNameL"));
+    }
+    let mut written = Vec::new();
+    match (authored, analysed) {
+        (Some(authored), Some(analysed)) => {
+            if row.analysed != Some(rbl_db::write::ANALYSED_FULL) {
+                return Err(mismatch("another Analysed"));
+            }
+            if row.analysis_data_path.as_deref() != Some(authored.relative.as_str()) {
+                return Err(mismatch("another AnalysisDataPath"));
+            }
+            if analysed.key_name.is_some() && row.key_name != analysed.key_name {
+                return Err(mismatch("another key"));
+            }
+            let summary = summary::summarize_analysis(share, &authored.relative)
+                .map_err(|e| fail_library(&e, true))?;
+            for (file, (extension, bytes, sections)) in summary.files.iter().zip(&authored.files) {
+                if !file.present
+                    || &file.sections != sections
+                    || file.ppth.as_deref() != Some(authored.ppth.as_str())
+                {
+                    return Err(mismatch(&format!("a different .{extension}")));
+                }
+                let dat = summary::under_share(share, &authored.relative)
+                    .map_err(|e| fail_library(&e, true))?;
+                let on_disk = fs::read(rbl_anlz::sibling(&dat, extension))
+                    .map_err(|e| fail_io("reading a written file back", &e, true))?;
+                let sha256 = sha256_hex(&on_disk);
+                if sha256 != sha256_hex(bytes) {
+                    return Err(mismatch(&format!("a .{extension} with other bytes")));
+                }
+                written.push(WrittenFile {
+                    path: file.path.clone(),
+                    size: on_disk.len() as u64,
+                    sha256,
+                });
+            }
+            if summary.beats != u32::try_from(analysed.beats.len()).ok() {
+                return Err(mismatch("another beat count"));
+            }
+        }
+        _ => {
+            if row.analysed.is_some_and(|a| a != 0) || row.analysis_data_path.is_some() {
+                return Err(mismatch("analysis on the row alone"));
+            }
+        }
+    }
+    Ok((row, details.summary.duration_sec, written))
+}
+
+/// The whole add, steps 2 to 12.
+fn run(
+    master_db: &Path,
+    local_path: &Path,
+    options: &AddTrackOptions,
+    installed: &[PathBuf],
+) -> Result<Added, Stop> {
+    let share = check_target(master_db, installed)?;
+    let stored = stored_path(local_path, options.path_map.as_ref())?;
+    let tag_key = check_local(local_path)?;
+    let library = read_library(master_db, options.passphrase.as_ref(), &stored.path)?;
+    let analysed = if options.analysis_files {
+        Some(analyse(local_path, options, &library.keys)?)
+    } else {
+        None
+    };
+    let tag_key = tag_key.map(|key| (key, library.keys.name_for(key)));
+    let (id, path_rewritten, authored) = write(
+        master_db,
+        &share,
+        local_path,
+        &stored.path,
+        options.passphrase.as_ref(),
+        tag_key,
+        analysed.as_ref(),
+    )?;
+    let (row, length_sec, files) = read_back(
+        master_db,
+        &share,
+        options.passphrase.as_ref(),
+        &id,
+        &stored.path,
+        authored.as_ref(),
+        analysed.as_ref(),
+    )?;
+    let pair = stored.pair_index.and_then(|index| {
+        let map = options.path_map.as_ref()?;
+        let (from, to) = map.pairs().nth(index)?;
+        Some(PairUsed {
+            index,
+            from: from.to_string(),
+            to: to.to_string(),
+        })
+    });
+    Ok(Added {
+        schema_version: EDIT_SCHEMA_VERSION,
+        local_path: local_path.to_string_lossy().into_owned(),
+        stored_path: stored.path,
+        pair,
+        path_rewritten,
+        id,
+        uuid: row.uuid.unwrap_or_default(),
+        row_only: analysed.is_none(),
+        analysis_path: authored.map(|a| a.relative),
+        files,
+        bpm: analysed.as_ref().map(|a| a.bpm),
+        bpm_x100: analysed.as_ref().map(|a| a.bpm_x100),
+        key: row.key_name,
+        key_note: analysed.as_ref().and_then(|a| a.key_note.clone()),
+        spelling_note: library.spelling,
+        length_sec,
+        beats: analysed
+            .as_ref()
+            .map(|a| u32::try_from(a.beats.len()).unwrap_or(u32::MAX)),
+        first_beat_ms: analysed
+            .as_ref()
+            .and_then(|a| a.beats.first())
+            .map(|b| b.time_ms),
+        artwork_path: row.image_path.filter(|p| !p.is_empty()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{
+        click_track, fixture_library, write_wav_16, LibrarySpec, FIXTURE_PASSPHRASE,
+    };
+
+    #[test]
+    fn the_step_7_guard_refuses_any_computed_mapping() {
+        assert!(no_computed_mapping(None).is_ok());
+        let mapping = rbl_db::DriveMapping::new("/Volumes/Music/", "/Volumes/Music 1/");
+        assert!(mapping.is_some());
+        match no_computed_mapping(mapping) {
+            Err(Stop::Refused {
+                reason, message, ..
+            }) => {
+                assert_eq!(reason, AddRefusalReason::DriveSubstitution);
+                assert!(message.contains("Music 1"), "{message}");
+            }
+            _ => panic!("not refused"),
+        }
+    }
+
+    #[test]
+    fn names_that_mean_a_library_in_use() {
+        for name in [
+            "master.db-wal",
+            "master.db-shm",
+            "master.db-journal",
+            "copy.db-WAL",
+            "masterPlaylists6.xml",
+            "AUTOMIXPLAYLIST6.XML",
+            "networkAnalyze6.db",
+            "networkRecommend.db",
+            "master.backup.db",
+            "master.backup3.db",
+        ] {
+            assert!(in_use_name(name), "{name}");
+        }
+        for name in [
+            "master.db",
+            "share",
+            "copy.db",
+            "master.backup.txt",
+            "wal",
+            "notes.xml",
+        ] {
+            assert!(!in_use_name(name), "{name}");
+        }
+    }
+
+    /// The installed library is refused at step 2; a copy of the same
+    /// bytes elsewhere is not.
+    #[test]
+    fn the_installed_library_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live");
+        fs::create_dir(&live).unwrap();
+        let master = fixture_library(&live, &LibrarySpec::default()).unwrap();
+        let audio = dir.path().join("a.wav");
+        write_wav_16(&audio, 44_100, 1, &click_track(120.0, 8.0, 44_100)).unwrap();
+        let options = AddTrackOptions {
+            access: AccessMode::ReadWrite,
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            analysis_files: false,
+            ..AddTrackOptions::default()
+        };
+        let before = fs::read(&master).unwrap();
+        for given in [master.clone(), live.join(".").join("master.db")] {
+            match add_with(&given, &audio, &options, std::slice::from_ref(&master)) {
+                AddOutcome::Refused(r) => {
+                    assert_eq!(r.reason, AddRefusalReason::TargetUnsafe, "{}", r.message);
+                    assert!(r.message.contains("installed library"), "{}", r.message);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(fs::read(&master).unwrap(), before);
+        // A copy in a folder of its own is not the installed library.
+        let copy_dir = dir.path().join("copy");
+        fs::create_dir_all(copy_dir.join("share")).unwrap();
+        let copy = copy_dir.join("master.db");
+        fs::write(&copy, &before).unwrap();
+        match add_with(&copy, &audio, &options, std::slice::from_ref(&master)) {
+            AddOutcome::Added(a) => assert!(a.row_only),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(fs::read(&master).unwrap(), before);
+    }
+}

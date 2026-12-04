@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 
 use tempfile::TempDir;
 
+use super::edit::{RowSnapshot, TableDump};
 use super::model::{
     LibraryInfo, LibraryOptions, LibraryProvenance, LocalTrackOutcome, LookupFailure,
     PathCheckOptions, PathReport, PlaylistNode, TrackDetails, TrackOutcome, TrackPage,
@@ -278,6 +279,32 @@ impl LibraryCopy {
     #[must_use]
     pub fn histories(&self, with_tracks: bool) -> Vec<PlaylistNode> {
         playlists::present(self.history_nodes(), with_tracks)
+    }
+
+    /// One live track's raw columns that its details do not show
+    /// (`FolderPath`, `FileNameL`, `rb_file_id`, `UUID`, `Analysed`,
+    /// `AnalysisDataPath`, `ContentLink`, `AnalysisUpdated`,
+    /// `TrackInfoUpdated`, `KeyID` and the key's name, `ImagePath`), read
+    /// from this copy as stored: the read-back of an add
+    /// (`docs/library-edits.md`). No live track with that id is
+    /// `UnknownTrack`.
+    pub fn row_snapshot(&self, id: &str) -> Result<RowSnapshot, LibraryError> {
+        self.read_row_snapshot(id)
+    }
+
+    /// Every table of this copy (but SQLite's own) by name: its columns and
+    /// every row as text, in key order. For the acceptance tooling, which
+    /// diffs two libraries whole.
+    #[doc(hidden)]
+    pub fn tables(&self) -> Result<Vec<TableDump>, LibraryError> {
+        self.read_tables()
+    }
+
+    /// SQLite's `PRAGMA quick_check` on this copy: `["ok"]` when it finds
+    /// nothing wrong. For the acceptance tooling and the add's read-back.
+    #[doc(hidden)]
+    pub fn quick_check(&self) -> Result<Vec<String>, LibraryError> {
+        self.read_quick_check()
     }
 }
 

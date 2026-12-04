@@ -9,9 +9,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use rbx_sdk::tags::{RefusalReason, WriteOutcome};
-use rbx_sdk::testing::{audio_fixture, Fixture};
+use rbx_sdk::testing::{audio_fixture, fixture_library, Fixture, LibrarySpec};
 use rbx_sdk::{
-    write_tags, write_tags_files, AccessMode, ErrorKind, TagChanges, TagField, WriteOptions,
+    add_track, write_tags, write_tags_files, AccessMode, AddOutcome, AddRefusalReason,
+    AddTrackOptions, ErrorKind, PathMap, TagChanges, TagField, WriteOptions, EDIT_SCHEMA_VERSION,
     TAGS_SCHEMA_VERSION,
 };
 
@@ -54,6 +55,80 @@ fn refusal(outcome: WriteOutcome, path: &Path) {
 fn the_defaults_are_read_only() {
     assert_eq!(AccessMode::default(), AccessMode::ReadOnly);
     assert_eq!(WriteOptions::default().access, AccessMode::ReadOnly);
+    assert_eq!(AddTrackOptions::default().access, AccessMode::ReadOnly);
+}
+
+/// `add_track` read-only: refused before the target, the local path or the
+/// options are looked at, whatever they are; nothing changes.
+#[test]
+fn a_read_only_add_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let file = audio_fixture(dir.path(), Fixture::Wav, "a.wav").unwrap();
+    let before = fs::read(&master).unwrap();
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing();
+    let shapes = [
+        AddTrackOptions::default(),
+        AddTrackOptions {
+            analysis_files: false,
+            ..AddTrackOptions::default()
+        },
+        AddTrackOptions {
+            path_map: Some(PathMap::parse("/Volumes/Music=/x").unwrap()),
+            passphrase: Some("wrong".into()),
+            ..AddTrackOptions::default()
+        },
+    ];
+    let targets = [
+        master.clone(),
+        dir.path().join("missing.db"),
+        PathBuf::new(),
+    ];
+    let locals = [file.clone(), PathBuf::from("relative.wav"), PathBuf::new()];
+    for options in &shapes {
+        for target in &targets {
+            for local in &locals {
+                let AddOutcome::Refused(r) = add_track(target, local, options) else {
+                    panic!("not refused: {} {}", target.display(), local.display());
+                };
+                assert_eq!(r.reason, AddRefusalReason::ReadOnlyMode);
+                assert_eq!(r.message, MESSAGE);
+                assert_eq!(r.local_path, local.to_string_lossy());
+                assert_eq!(r.ids, Vec::<String>::new());
+                assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+            }
+        }
+    }
+    assert_eq!(fs::read(&master).unwrap(), before);
+    assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+#[test]
+fn the_add_refusal_json_matches_the_documented_shape() {
+    let out = add_track(
+        Path::new("master.db"),
+        Path::new("/music/a.wav"),
+        &AddTrackOptions::default(),
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "local_path": "/music/a.wav",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+            "ids": [],
+        })
+    );
 }
 
 #[test]

@@ -10,9 +10,14 @@
 //! the rules are `docs/library.md`. The module tree and the re-exports below
 //! are frozen by the contract release (path mapping, C0): slice F owns
 //! `tracks.rs` and `lookup.rs`, slice PC owns `paths.rs`.
+//!
+//! `edit` holds the one library edit, adding a track to a library copy
+//! (`add_track`, feature `write`), and its read-only read-back. The contract
+//! is `docs/library-edits.md`.
 
 mod copy;
 mod details;
+mod edit;
 mod lookup;
 mod model;
 mod open;
@@ -22,6 +27,13 @@ mod query;
 mod tracks;
 
 pub use copy::LibraryCopy;
+#[cfg(feature = "write")]
+pub use edit::add_track;
+pub use edit::{
+    summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
+    Added, AnalysisFileSummary, AnalysisFilesSummary, FolderSpelling, KeyNote, KeyNoteReason,
+    PairUsed, RowSnapshot, SpellingNote, TableDump, WrittenFile,
+};
 pub use model::{
     AnalysisState, CueSummary, FileCounts, FileExample, LibraryInfo, LibraryOptions,
     LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, PairReport,

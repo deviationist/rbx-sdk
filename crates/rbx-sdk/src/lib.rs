@@ -14,6 +14,10 @@
 //! [`path_map`] has the library-path to local-path map ([`PathMap`]), in
 //! both directions, and the lexical normaliser ([`normalize`]) every path
 //! comparison uses. It needs no feature.
+//!
+//! The one library edit, adding a track to a library copy (`add_track`),
+//! needs `write` as well; its options, outcome and read-back types need
+//! `rekordbox` only (`docs/library-edits.md`).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
@@ -29,6 +33,8 @@ mod model;
 mod options;
 pub mod path_map;
 mod run;
+#[cfg(any(test, feature = "write"))]
+mod sha256;
 #[cfg(feature = "rekordbox")]
 pub mod tags;
 #[cfg(any(test, feature = "test-support"))]
@@ -40,6 +46,14 @@ pub use analyze::{analyze_file, analyze_files, analyze_samples};
 pub use error::{AnalyzeError, ErrorInfo, ErrorKind};
 #[cfg(feature = "rekordbox")]
 pub use error::{LibraryError, TagError};
+#[cfg(feature = "write")]
+pub use library::add_track;
+#[cfg(feature = "rekordbox")]
+pub use library::{
+    summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
+    Added, AnalysisFileSummary, AnalysisFilesSummary, FolderSpelling, KeyNote, KeyNoteReason,
+    PairUsed, RowSnapshot, SpellingNote, WrittenFile,
+};
 #[cfg(feature = "rekordbox")]
 pub use library::{
     FileCounts, FileExample, LibraryCopy, LibraryInfo, LibraryOptions, LocalLookupFailure,
@@ -52,7 +66,7 @@ pub use model::{
     Provenance, StepOutcome, TempoSegment, WaveformResult,
 };
 pub use options::{AnalyzeOptions, Preset, Step, StepSet};
-pub use path_map::{is_cwd_relative, normalize, MappedPath, PathMap, PathMapError};
+pub use path_map::{is_cwd_relative, normalize, LibraryPathFor, MappedPath, PathMap, PathMapError};
 /// Re-exported so a consumer can write `T: Serialize` bounds (every result
 /// type implements it) without a `serde` dependency of its own.
 pub use serde::Serialize;
@@ -64,5 +78,6 @@ pub use tags::{
 #[cfg(feature = "write")]
 pub use tags::{write_tags, write_tags_files};
 pub use version::{
-    LIBRARY_SCHEMA_VERSION, SCHEMA_VERSION, SDK_VERSION, TAGS_SCHEMA_VERSION, UPSTREAM_TAG,
+    EDIT_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION, SCHEMA_VERSION, SDK_VERSION, TAGS_SCHEMA_VERSION,
+    UPSTREAM_TAG,
 };

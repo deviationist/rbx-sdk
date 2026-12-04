@@ -1,0 +1,363 @@
+//! Read-only SQL on a library copy for the edit surface: the read-back
+//! (`row_snapshot`, `tables`, `quick_check`) and what an add reads before it
+//! writes (live paths, key rows, the stored drives). Every query runs on the
+//! copy's own read-only connection and only selects; nothing here writes.
+
+use super::model::{RowSnapshot, TableDump};
+use super::names::{KeyRow, LibraryKeys};
+use crate::error::LibraryError;
+use crate::library::copy::LibraryCopy;
+use crate::version::EDIT_SCHEMA_VERSION;
+
+pub(super) fn unreadable(e: impl std::fmt::Display) -> LibraryError {
+    LibraryError::Unreadable(format!("cannot read the library copy: {e}"))
+}
+
+/// Runs `$sql` with `$params` (an array or a tuple of values, `()` for none)
+/// on `$conn` and gives every row as `$width` text values, NULL as `None`.
+/// Every selected column must be text (`CAST(... AS TEXT)`). A macro so the
+/// SQLite types are inferred, not named.
+macro_rules! text_rows {
+    ($conn:expr, $sql:expr, $params:expr, $width:expr) => {{
+        let width: usize = $width;
+        $crate::library::open::guard(
+            "reading the library",
+            || -> Result<Vec<Vec<Option<String>>>, $crate::error::LibraryError> {
+                use $crate::library::edit::read::unreadable;
+                let mut statement = $conn.prepare($sql).map_err(unreadable)?;
+                let found = statement
+                    .query_map($params, |r| {
+                        let mut values = Vec::with_capacity(width);
+                        for at in 0..width {
+                            values.push(r.get::<_, Option<String>>(at)?);
+                        }
+                        Ok(values)
+                    })
+                    .map_err(unreadable)?;
+                let mut out = Vec::new();
+                for values in found {
+                    out.push(values.map_err(unreadable)?);
+                }
+                Ok(out)
+            },
+        )
+        .and_then(|inner| inner)
+    }};
+}
+#[cfg(feature = "write")]
+pub(crate) use text_rows;
+
+/// A number column read as its text: an integer, or a real with no
+/// fraction; anything else (NULL, other text) is `None`.
+fn number(text: Option<&String>) -> Option<i64> {
+    let text = text?.trim();
+    text.parse::<i64>().ok().or_else(|| {
+        let real: f64 = text.parse().ok()?;
+        #[allow(clippy::cast_possible_truncation)]
+        let whole = real as i64;
+        // Exact on purpose: only a real with no fraction is a number here.
+        #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+        (real.is_finite() && whole as f64 == real).then_some(whole)
+    })
+}
+
+/// An SQL identifier, quoted.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The value at `at`, owned.
+fn text(values: &[Option<String>], at: usize) -> Option<String> {
+    values.get(at).cloned().flatten()
+}
+
+impl LibraryCopy {
+    /// [`LibraryCopy::row_snapshot`].
+    pub(in crate::library) fn read_row_snapshot(
+        &self,
+        id: &str,
+    ) -> Result<RowSnapshot, LibraryError> {
+        let found = text_rows!(
+            self.db.connection(),
+            "SELECT CAST(c.FolderPath AS TEXT), CAST(c.FileNameL AS TEXT), \
+                    CAST(c.rb_file_id AS TEXT), CAST(c.UUID AS TEXT), \
+                    CAST(c.Analysed AS TEXT), CAST(c.AnalysisDataPath AS TEXT), \
+                    CAST(c.ContentLink AS TEXT), CAST(c.AnalysisUpdated AS TEXT), \
+                    CAST(c.TrackInfoUpdated AS TEXT), CAST(c.KeyID AS TEXT), \
+                    CAST(k.ScaleName AS TEXT), CAST(c.ImagePath AS TEXT) \
+             FROM djmdContent c \
+             LEFT JOIN djmdKey k ON k.ID = c.KeyID AND k.rb_local_deleted = 0 \
+             WHERE c.ID = ?1 AND c.rb_local_deleted = 0",
+            [id],
+            12
+        )?;
+        let [row] = found.as_slice() else {
+            return Err(if found.is_empty() {
+                LibraryError::UnknownTrack(id.to_string())
+            } else {
+                LibraryError::Internal(format!("{} live rows have the id `{id}`", found.len()))
+            });
+        };
+        Ok(RowSnapshot {
+            schema_version: EDIT_SCHEMA_VERSION,
+            id: id.to_string(),
+            folder_path: text(row, 0),
+            file_name_l: text(row, 1),
+            rb_file_id: text(row, 2),
+            uuid: text(row, 3),
+            analysed: number(row[4].as_ref()),
+            analysis_data_path: text(row, 5),
+            content_link: number(row[6].as_ref()),
+            analysis_updated: number(row[7].as_ref()),
+            track_info_updated: number(row[8].as_ref()),
+            key_id: text(row, 9),
+            key_name: text(row, 10),
+            image_path: text(row, 11),
+        })
+    }
+
+    /// [`LibraryCopy::tables`].
+    pub(in crate::library) fn read_tables(&self) -> Result<Vec<TableDump>, LibraryError> {
+        let conn = self.db.connection();
+        let names = text_rows!(
+            conn,
+            "SELECT CAST(name AS TEXT) FROM sqlite_master \
+             WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            (),
+            1
+        )?;
+        let mut out = Vec::with_capacity(names.len());
+        for name in names.into_iter().filter_map(|row| text(&row, 0)) {
+            // cid, name, pk: the columns in table order, the key's columns
+            // in key order.
+            let info = text_rows!(
+                conn,
+                &format!(
+                    "SELECT CAST(cid AS TEXT), CAST(name AS TEXT), CAST(pk AS TEXT) \
+                     FROM pragma_table_info({})",
+                    quote_literal(&name)
+                ),
+                (),
+                3
+            )?;
+            let columns: Vec<String> = info.iter().filter_map(|row| text(row, 1)).collect();
+            let mut key: Vec<(i64, String)> = info
+                .iter()
+                .filter_map(|row| Some((number(row[2].as_ref())?, text(row, 1)?)))
+                .filter(|(pk, _)| *pk > 0)
+                .collect();
+            key.sort();
+            let order = if key.is_empty() {
+                "rowid".to_string()
+            } else {
+                key.iter()
+                    .map(|(_, column)| quoted(column))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let select = columns
+                .iter()
+                .map(|column| {
+                    let c = quoted(column);
+                    format!(
+                        "CASE typeof({c}) WHEN 'blob' THEN 'x''' || hex({c}) || '''' \
+                         ELSE CAST({c} AS TEXT) END"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let rows = if columns.is_empty() {
+                Vec::new()
+            } else {
+                text_rows!(
+                    conn,
+                    &format!("SELECT {select} FROM {} ORDER BY {order}", quoted(&name)),
+                    (),
+                    columns.len()
+                )?
+            };
+            out.push(TableDump {
+                name,
+                columns,
+                rows,
+            });
+        }
+        Ok(out)
+    }
+
+    /// [`LibraryCopy::quick_check`].
+    pub(in crate::library) fn read_quick_check(&self) -> Result<Vec<String>, LibraryError> {
+        let found = text_rows!(
+            self.db.connection(),
+            "SELECT CAST(quick_check AS TEXT) FROM pragma_quick_check",
+            (),
+            1
+        )?;
+        Ok(found.into_iter().filter_map(|row| text(&row, 0)).collect())
+    }
+
+    /// Every live row's id and `FolderPath` (NULL as empty), in collection
+    /// order.
+    #[cfg_attr(not(feature = "write"), allow(dead_code))]
+    pub(in crate::library) fn live_folder_paths(
+        &self,
+    ) -> Result<Vec<(String, String)>, LibraryError> {
+        let found = text_rows!(
+            self.db.connection(),
+            "SELECT CAST(ID AS TEXT), CAST(FolderPath AS TEXT) FROM djmdContent \
+             WHERE rb_local_deleted = 0 ORDER BY rowid",
+            (),
+            2
+        )?;
+        Ok(found
+            .into_iter()
+            .filter_map(|row| Some((text(&row, 0)?, text(&row, 1).unwrap_or_default())))
+            .collect())
+    }
+
+    /// The live `djmdKey` rows with how many live tracks use each.
+    #[cfg_attr(not(feature = "write"), allow(dead_code))]
+    pub(in crate::library) fn key_rows(&self) -> Result<LibraryKeys, LibraryError> {
+        let found = text_rows!(
+            self.db.connection(),
+            "SELECT CAST(k.ID AS TEXT), CAST(k.ScaleName AS TEXT), CAST(COUNT(c.ID) AS TEXT) \
+             FROM djmdKey k \
+             LEFT JOIN djmdContent c ON c.KeyID = k.ID AND c.rb_local_deleted = 0 \
+             WHERE k.rb_local_deleted = 0 GROUP BY k.ID ORDER BY k.ID",
+            (),
+            3
+        )?;
+        Ok(LibraryKeys {
+            rows: found
+                .into_iter()
+                .filter_map(|row| {
+                    Some(KeyRow {
+                        id: text(&row, 0)?,
+                        name: text(&row, 1).unwrap_or_default(),
+                        tracks: number(row[2].as_ref())
+                            .and_then(|n| u64::try_from(n).ok())
+                            .unwrap_or(0),
+                    })
+                })
+                .collect(),
+        })
+    }
+
+    /// `djmdProperty`'s `BaseDBDrive` and `CurrentDBDrive` as stored (the
+    /// first row; empty values are `None`).
+    #[cfg_attr(not(feature = "write"), allow(dead_code))]
+    pub(in crate::library) fn stored_drives(
+        &self,
+    ) -> Result<(Option<String>, Option<String>), LibraryError> {
+        let found = text_rows!(
+            self.db.connection(),
+            "SELECT CAST(BaseDBDrive AS TEXT), CAST(CurrentDBDrive AS TEXT) \
+             FROM djmdProperty LIMIT 1",
+            (),
+            2
+        )?;
+        let non_empty = |v: Option<String>| v.filter(|s| !s.is_empty());
+        Ok(found.first().map_or((None, None), |row| {
+            (non_empty(text(row, 0)), non_empty(text(row, 1)))
+        }))
+    }
+}
+
+/// An SQL string literal, quoted.
+fn quote_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::LibraryOptions;
+    use crate::testing::{fixture_library, LibrarySpec, FIXTURE_PASSPHRASE};
+
+    fn open() -> (tempfile::TempDir, LibraryCopy) {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        (dir, LibraryCopy::open(&master, &options).unwrap())
+    }
+
+    #[test]
+    fn numbers_are_read_from_their_text() {
+        assert_eq!(number(Some(&"105".to_string())), Some(105));
+        assert_eq!(number(Some(&" -3 ".to_string())), Some(-3));
+        assert_eq!(number(Some(&"2.0".to_string())), Some(2));
+        assert_eq!(number(Some(&"2.5".to_string())), None);
+        assert_eq!(number(Some(&"x".to_string())), None);
+        assert_eq!(number(None), None);
+        assert_eq!(quoted("a\"b"), "\"a\"\"b\"");
+        assert_eq!(quote_literal("it's"), "'it''s'");
+    }
+
+    #[test]
+    fn a_fixture_row_reads_back_raw() {
+        let (_dir, copy) = open();
+        let s = copy.read_row_snapshot("10000").unwrap();
+        assert_eq!(
+            s.folder_path.as_deref(),
+            Some("/library-prefix/music/alpha/sunrise-groove.mp3")
+        );
+        assert_eq!(s.file_name_l.as_deref(), Some("sunrise-groove.mp3"));
+        assert_eq!(s.analysed, Some(105));
+        assert_eq!(s.key_name.as_deref(), Some("Am"));
+        assert_eq!(
+            s.analysis_data_path.as_deref(),
+            Some("/PIONEER/USBANLZ/fix00/ANLZ0000.DAT")
+        );
+        assert_eq!(s.content_link, None);
+        assert!(matches!(
+            copy.read_row_snapshot("424242"),
+            Err(LibraryError::UnknownTrack(_))
+        ));
+    }
+
+    #[test]
+    fn the_tables_come_back_whole_in_key_order() {
+        let (_dir, copy) = open();
+        let tables = copy.read_tables().unwrap();
+        let names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted);
+        for want in ["djmdContent", "djmdKey", "djmdProperty", "agentRegistry"] {
+            assert!(names.contains(&want), "{want} in {names:?}");
+        }
+        let content = tables.iter().find(|t| t.name == "djmdContent").unwrap();
+        assert_eq!(content.rows.len(), 12);
+        let id = content.columns.iter().position(|c| c == "ID").unwrap();
+        let ids: Vec<&str> = content
+            .rows
+            .iter()
+            .map(|r| r[id].as_deref().unwrap())
+            .collect();
+        let mut in_order = ids.clone();
+        in_order.sort_unstable();
+        assert_eq!(ids, in_order);
+        assert!(content
+            .rows
+            .iter()
+            .all(|r| r.len() == content.columns.len()));
+        assert_eq!(copy.read_quick_check().unwrap(), ["ok"]);
+    }
+
+    #[test]
+    fn keys_paths_and_drives_as_an_add_reads_them() {
+        let (_dir, copy) = open();
+        let keys = copy.key_rows().unwrap();
+        let am = keys.rows.iter().find(|r| r.name == "Am").unwrap();
+        assert_eq!(am.tracks, 1);
+        let eight_a = keys.rows.iter().find(|r| r.name == "8A").unwrap();
+        assert_eq!(eight_a.tracks, 2);
+        let paths = copy.live_folder_paths().unwrap();
+        assert_eq!(paths.len(), 12);
+        assert_eq!(paths[11].1, "C:\\Music\\Juliet\\windows-track.wav");
+        assert_eq!(copy.stored_drives().unwrap(), (None, None));
+    }
+}

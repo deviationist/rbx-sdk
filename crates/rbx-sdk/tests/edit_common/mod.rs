@@ -1,0 +1,261 @@
+//! Shared by the edit tests (`edit_*.rs`): a fixture library laid out as an
+//! add expects it, generated audio, and the checks every test makes. Only
+//! temp folders are touched.
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation
+)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rbx_sdk::testing::{
+    click_track, fixture_library, write_wav_16, LibrarySpec, FIXTURE_PASSPHRASE,
+};
+use rbx_sdk::{
+    AccessMode, AddFailure, AddOutcome, AddRefusal, AddTrackOptions, Added, LibraryCopy,
+    LibraryOptions, PathMap,
+};
+
+/// A fixture library as an add takes it: `<root>/library/master.db` with
+/// `<root>/library/share/PIONEER/USBANLZ`, and an audio folder beside it.
+pub struct Lib {
+    pub root: tempfile::TempDir,
+    pub master: PathBuf,
+    pub share: PathBuf,
+    pub audio: PathBuf,
+}
+
+pub fn library(spec: &LibrarySpec) -> Lib {
+    library_in(tempfile::tempdir().unwrap(), spec)
+}
+
+pub fn library_in(root: tempfile::TempDir, spec: &LibrarySpec) -> Lib {
+    let folder = root.path().join("library");
+    fs::create_dir(&folder).unwrap();
+    let master = fixture_library(&folder, spec).unwrap();
+    let share = folder.join("share");
+    fs::create_dir_all(share.join("PIONEER/USBANLZ")).unwrap();
+    let audio = root.path().join("audio");
+    fs::create_dir(&audio).unwrap();
+    Lib {
+        root,
+        master,
+        share,
+        audio,
+    }
+}
+
+impl Lib {
+    pub fn folder(&self) -> PathBuf {
+        self.master.parent().unwrap().to_path_buf()
+    }
+
+    /// A fresh private copy of the library, as the read-back opens it.
+    pub fn copy(&self) -> LibraryCopy {
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        LibraryCopy::open(&self.master, &options).unwrap()
+    }
+
+    /// Every file under the library's folder, with its bytes.
+    pub fn state(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        files_under(&self.folder())
+    }
+}
+
+/// Every file under `dir` (recursively) with its bytes; folders as empty
+/// entries ending in `/`.
+pub fn files_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for entry in fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                out.insert(path.join(""), Vec::new());
+                stack.push(path);
+            } else {
+                out.insert(path.clone(), fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+/// Granted options with the fixture passphrase and an optional map.
+pub fn granted(map: Option<&str>) -> AddTrackOptions {
+    AddTrackOptions {
+        access: AccessMode::ReadWrite,
+        path_map: map.map(|spec| PathMap::parse(spec).unwrap()),
+        passphrase: Some(FIXTURE_PASSPHRASE.into()),
+        ..AddTrackOptions::default()
+    }
+}
+
+/// The same, adding the row alone.
+pub fn row_only(map: Option<&str>) -> AddTrackOptions {
+    AddTrackOptions {
+        analysis_files: false,
+        ..granted(map)
+    }
+}
+
+/// A mono 16-bit WAV of `samples` at 44.1 kHz; parent folders made.
+pub fn wav(path: &Path, samples: &[f32]) -> PathBuf {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_wav_16(path, 44_100, 1, samples).unwrap();
+    path.to_path_buf()
+}
+
+/// A click track at `bpm`, `secs` long.
+pub fn click_wav(path: &Path, bpm: f64, secs: f64) -> PathBuf {
+    wav(path, &click_track(bpm, secs, 44_100))
+}
+
+/// A click track with an A minor chord under it (A, C, E with harmonics):
+/// a grid and a key.
+pub fn click_a_minor_wav(path: &Path, bpm: f64, secs: f64) -> PathBuf {
+    wav(path, &click_a_minor_samples(bpm, secs))
+}
+
+/// A 16-bit mono AIFF at 44.1 kHz (`FORM`/`AIFF`, `COMM`, `SSND`).
+pub fn aiff_bytes(samples: &[f32]) -> Vec<u8> {
+    let frames = u32::try_from(samples.len()).unwrap();
+    let mut ssnd = Vec::with_capacity(8 + samples.len() * 2);
+    ssnd.extend_from_slice(&0_u32.to_be_bytes()); // offset
+    ssnd.extend_from_slice(&0_u32.to_be_bytes()); // block size
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32768.0).clamp(-32768.0, 32767.0) as i16;
+        ssnd.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut comm = Vec::with_capacity(18);
+    comm.extend_from_slice(&1_u16.to_be_bytes()); // channels
+    comm.extend_from_slice(&frames.to_be_bytes());
+    comm.extend_from_slice(&16_u16.to_be_bytes()); // bits
+                                                   // 44,100 as an 80-bit IEEE extended float.
+    comm.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
+    let mut body = b"AIFF".to_vec();
+    for (id, chunk) in [(b"COMM", &comm), (b"SSND", &ssnd)] {
+        body.extend_from_slice(id);
+        body.extend_from_slice(&u32::try_from(chunk.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(chunk);
+    }
+    let mut out = b"FORM".to_vec();
+    out.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// The samples of [`click_a_minor_wav`].
+pub fn click_a_minor_samples(bpm: f64, secs: f64) -> Vec<f32> {
+    let rate = 44_100_u32;
+    let clicks = click_track(bpm, secs, rate);
+    let freqs = [220.0_f32, 261.63, 329.63];
+    let partials: Vec<(f32, f32)> = freqs
+        .iter()
+        .flat_map(|f| (1..=4_u8).map(move |h| (f * f32::from(h), 1.0 / f32::from(h))))
+        .collect();
+    let gain = 0.3 / partials.iter().map(|p| p.1).sum::<f32>();
+    clicks
+        .iter()
+        .enumerate()
+        .map(|(i, click)| {
+            let t = i as f32 / rate as f32;
+            let chord: f32 = partials
+                .iter()
+                .map(|(f, w)| w * (std::f32::consts::TAU * f * t).sin())
+                .sum();
+            0.6 * click + chord * gain
+        })
+        .collect()
+}
+
+pub fn added(outcome: AddOutcome) -> Added {
+    match outcome {
+        AddOutcome::Added(a) => a,
+        other => panic!("expected added, got {other:#?}"),
+    }
+}
+
+pub fn refused(outcome: AddOutcome) -> AddRefusal {
+    match outcome {
+        AddOutcome::Refused(r) => r,
+        other => panic!("expected refused, got {other:#?}"),
+    }
+}
+
+pub fn failed(outcome: AddOutcome) -> AddFailure {
+    match outcome {
+        AddOutcome::Failed(f) => f,
+        other => panic!("expected failed, got {other:#?}"),
+    }
+}
+
+/// `djmdKey` names of the live rows, sorted (a name may repeat).
+pub fn key_names(copy: &LibraryCopy) -> Vec<String> {
+    let tables = copy.tables().unwrap();
+    let keys = tables.iter().find(|t| t.name == "djmdKey").unwrap();
+    let name = keys.columns.iter().position(|c| c == "ScaleName").unwrap();
+    let deleted = keys
+        .columns
+        .iter()
+        .position(|c| c == "rb_local_deleted")
+        .unwrap();
+    let mut names: Vec<String> = keys
+        .rows
+        .iter()
+        .filter(|r| r[deleted].as_deref() != Some("1"))
+        .map(|r| r[name].clone().unwrap_or_default())
+        .collect();
+    names.sort();
+    names
+}
+
+/// One table's rows as column-name maps, by `ID`.
+pub fn rows_by_id(
+    copy: &LibraryCopy,
+    table: &str,
+) -> BTreeMap<String, BTreeMap<String, Option<String>>> {
+    let tables = copy.tables().unwrap();
+    let t = tables.iter().find(|t| t.name == table).unwrap();
+    let id = t.columns.iter().position(|c| c == "ID").unwrap();
+    t.rows
+        .iter()
+        .map(|r| {
+            (
+                r[id].clone().unwrap(),
+                t.columns.iter().cloned().zip(r.iter().cloned()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The file names in the analysis folder tree under the share (none for a
+/// row-only add).
+pub fn analysis_files(lib: &Lib) -> Vec<PathBuf> {
+    files_under(&lib.share.join("PIONEER/USBANLZ"))
+        .into_keys()
+        .filter(|p| !p.to_string_lossy().ends_with('/'))
+        .collect()
+}
+
+/// A 1x1 PNG with valid checksums, 70 bytes: an image upstream's import
+/// decodes and files (the `testing` one is for sniffing only).
+pub fn decodable_png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x64,
+        0x60, 0xF8, 0x5F, 0x0F, 0x00, 0x02, 0x87, 0x01, 0x80, 0xEB, 0x47, 0xBA, 0x92, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+}
