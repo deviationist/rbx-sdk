@@ -202,7 +202,8 @@ including SIGTERM.
 
 ### Bump
 
-`bump-upstream.sh <tag>` refuses a dirty tree and a tag the mirror lacks or
+`bump-upstream.sh <tag>` refuses a dirty tree (or one `git status` fails on:
+exit 30, with git's first error line) and a tag the mirror lacks or
 holds at a different object than upstream. On branch `chore/upstream-<tag>`
 it runs `pin_rewrite`, `cargo update -p rbl-analysis`, `make check`, builds
 `rbx-golden --features reference`, and (when `$RBX_GOLDEN_DIR/corpus.json`

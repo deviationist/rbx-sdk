@@ -825,8 +825,7 @@ case_uncommitted_inputs_are_refused() {
   eq "$RC" 0 "an untracked file elsewhere is fine"
 }
 
-case_failing_git_status_is_refused() {
-  # git, except that `status` fails, as in a broken checkout
+git_status_fails() { # a git on PATH whose `status` fails, as in a broken checkout
   cat >"$T/bin/git" <<EOF
 #!/usr/bin/env bash
 args=("\$@")
@@ -838,6 +837,10 @@ fi
 exec "$(command -v git)" "\${args[@]}"
 EOF
   chmod +x "$T/bin/git"
+}
+
+case_failing_git_status_is_refused() {
+  git_status_fails
   canary --only v1.12.0
   eq "$RC" 30 "a failing git status exits 30"
   has "$OUT" "ERROR: cannot check the canary's inputs .*git status failed .*(fatal: status stub fails)" "message, with git's reason"
@@ -1084,6 +1087,20 @@ case_bump() {
   eq "$(calls 'compare')" 0 "no compare without a corpus"
   has "$OUT" "make release-tag" "the closing line names the next step"
   has "$OUT" "docs/releasing.md" "the closing line points at the procedure"
+}
+
+case_bump_failing_git_status_is_refused() {
+  git_status_fails
+  run "$T/sdk/scripts/bump-upstream.sh" v1.12.0
+  eq "$RC" 30 "a failing git status exits 30"
+  has "$OUT" "ERROR: cannot check that the working tree is clean: git status failed .*(fatal: status stub fails)" "message, with git's reason"
+  eq "$(grep -c "ERROR" <<<"$OUT")" 1 "one error line"
+  hasnt "$OUT" "is not clean" "not reported as a dirty tree"
+  eq "$(wc -l <"$T/ctl/calls.log")" 0 "nothing ran (no cargo, no make)"
+  eq "$(git -C "$T/mirror.git" for-each-ref | wc -l)" 0 "no mirror sync"
+  eq "$(git -C "$T/sdk" rev-parse --abbrev-ref HEAD)" main "still on main"
+  eq "$(git -C "$T/sdk" branch --list 'chore/*' | wc -l)" 0 "no bump branch"
+  eq "$(git -C "$T/sdk" status --porcelain | wc -l)" 0 "tree untouched"
 }
 
 case_bump_changed() {
