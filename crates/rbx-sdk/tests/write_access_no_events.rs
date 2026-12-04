@@ -12,7 +12,10 @@ use std::mem::MaybeUninit;
 use std::path::PathBuf;
 
 use rbx_sdk::testing::{audio_fixture, Fixture};
-use rbx_sdk::{write_tags, write_tags_files, AccessMode, TagChanges, TagField, WriteOptions};
+use rbx_sdk::{
+    add_track, write_tags, write_tags_files, AccessMode, AddTrackOptions, TagChanges, TagField,
+    WriteOptions,
+};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 fn drain(fd: &rustix::fd::OwnedFd) -> Vec<(ReadFlags, String)> {
@@ -82,6 +85,19 @@ fn write_calls_raise_no_event() {
             let _ = write_tags(file, &changes, options);
         }
         let _ = write_tags_files(&files, &changes, options).count();
+    }
+    // A read-only add, pointed at the folder as a library and at each file.
+    for options in [
+        AddTrackOptions::default(),
+        AddTrackOptions {
+            analysis_files: false,
+            ..AddTrackOptions::default()
+        },
+    ] {
+        for file in &files {
+            let _ = add_track(&dir.path().join("master.db"), file, &options);
+            let _ = add_track(file, file, &options);
+        }
     }
     let after = drain(&fd);
     assert!(after.is_empty(), "write calls raised events: {after:?}");

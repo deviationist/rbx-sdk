@@ -5,7 +5,8 @@
 #      expected errors (one E0432 per imported item, one E0425 per full-path
 #      call) and no other error.
 #   2. With `write` it compiles (the control: the probe is not blind).
-# And no workspace tool turns `write` on.
+# And no workspace tool turns `write` on (the add-track dev tool, when it is in
+# the workspace, is the one that may).
 # PROBE_FEATURES=probe,write turns step 1 into the negative case: the check
 # must then fail.
 set -euo pipefail
@@ -13,8 +14,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 features="${PROBE_FEATURES:-probe}"
-expected_e0432=2   # write_tags, write_tags_files in the `use`
-expected_e0425=2   # the two full-path calls
+expected_e0432=3   # write_tags, write_tags_files, add_track in the `use`
+expected_e0425=3   # the three full-path calls
 status=0
 
 out=$(cargo check --locked -p write-api-probe --features "$features" --message-format short 2>&1) && built=1 || built=0
@@ -32,7 +33,7 @@ else
         status=1
     else
         # The right items: each E0432 names one entry point, each E0425 a call.
-        for name in write_tags write_tags_files; do
+        for name in write_tags write_tags_files add_track; do
             if ! grep -q "error\[E0432\]: unresolved import \`rbx_sdk::${name}\`" <<<"$out" \
                 || ! grep -q "error\[E0425\]: cannot find function \`${name}\` in crate \`rbx_sdk\`" <<<"$out"; then
                 echo "check-write-api: the probe's errors do not name ${name} as expected" >&2

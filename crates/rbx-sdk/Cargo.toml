@@ -12,12 +12,20 @@ name = "rbx_sdk"
 default = []
 # Tags and library reads. Builds SQLCipher (vendored OpenSSL) through `rbl-db`,
 # which upstream gives no feature for; the default build has none of it.
-rekordbox = ["dep:rbl-db", "dep:rbl-index", "dep:lofty", "dep:tempfile", "dep:rustix"]
+rekordbox = [
+    "dep:rbl-db",
+    "dep:rbl-index",
+    "dep:rbl-anlz",
+    "dep:lofty",
+    "dep:tempfile",
+    "dep:rustix",
+    "dep:unicode-normalization",
+]
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
 test-support = []
-# The write API (`write_tags`, `write_tags_files`, later library edits). Off by
-# default and not implied by `rekordbox`; see `docs/access.md`.
+# The write API (`write_tags`, `write_tags_files`, `add_track`). Off by default
+# and not implied by `rekordbox`; see `docs/access.md`.
 write = ["rekordbox"]
 
 [dependencies]
@@ -28,6 +36,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 rbl-db = { workspace = true, optional = true }
 rbl-index = { workspace = true, optional = true }
+# The analysis files an add writes (already in the tree through rbl-db).
+rbl-anlz = { workspace = true, optional = true }
+# NFC for the duplicate and spelling checks of an add (already in the tree).
+unicode-normalization = { workspace = true, optional = true }
 lofty = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 

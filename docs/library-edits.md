@@ -1,0 +1,241 @@
+# Library edits
+
+The SDK's one library edit: **adding a track to a library copy**
+(`add_track`), with its analysis, and the read-only read-back that checks
+it. The plan is `docs/plans/add-track.md`; the JSON shape is
+`json-shape.md` (*Edits*).
+
+This round proves the edit on test copies only. Whether rekordbox accepts a
+track added this way, on another machine, at a mapped path, is for the
+operator's check on the rekordbox machine to answer; nothing here installs
+into a live library.
+
+## Access
+
+`add_track` exists only with the cargo feature `write`, and its options
+carry `access` (`AddTrackOptions.access`, default `ReadOnly`). Read-only is
+refused first, before the target, the local path or anything else is looked
+at: `refused`, reason `read_only_mode`, the message of `access.md`. The
+options, outcome and read-back types need `rekordbox` only, as the tag
+write types do.
+
+## The target
+
+`add_track(master_db, local_path, options)`. `master_db` is a **copy the
+caller owns**, in a folder of its own, with the library's share folder
+beside it: `<folder of master_db>/share`, which the caller makes. The
+analysis and artwork files go there, at the share-relative paths the
+library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`).
+
+Refused before anything is written:
+
+| Reason | When |
+|---|---|
+| `not_at_rest` | a listing of the folder (taken before any stat: a network file system can answer a stat from a stale cache) holds any `-wal`, `-shm` or `-journal`, of any size and of any database, or rekordbox's own library files: `masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, `master.backup*.db` (names compared ignoring case). Those mean a library in use, not a copy |
+| `target_unsafe` | `master_db` is not there, is a symlink, is not a regular file, has more than one hard link (a write would change the file under its other names), or is the installed library (by path, symlink or hard link, as the library reads refuse it) |
+| `share_missing` | `<folder of master_db>/share` is not a folder (a symlink is not taken) |
+| `target_unsafe` | `share/PIONEER`, `share/PIONEER/Artwork` or `share/PIONEER/USBANLZ` exists and is not a plain folder (a link, which the import's artwork would be written through, or a file). One that does not exist is made later, under the share |
+
+Upstream's `Writer` is opened on the copy with automatic backups off (the
+copy is the backup) and `is_real_install: false`; nothing renames over a
+`master.db`.
+
+Besides the target and its share folder, an add writes only **private
+temporary copies** of the library: the library reads open a copy of
+`master.db` (with any companions) in a mode-0700 folder under the system's
+temp directory, at step 5 and again for the read-back at step 11, and
+remove it when they are done (`library.md`, *The copy rule*). Nothing else
+is written; the local audio file is only read.
+
+## The stored path
+
+The path stored in `FolderPath` comes from the caller's optional map
+(`AddTrackOptions.path_map`), through `PathMap::library_path_for`:
+
+- the local path is taken in normal form (`library.md`, *The normal form*);
+- **no map**, or an empty one: the local path itself (the same-machine
+  case);
+- with a map, the lookup rule backwards: of the pairs whose `to` covers the
+  local path on a folder boundary, each gives a candidate (its `from` plus
+  the rest), kept when the map sends it back to the local path through that
+  same pair; the pair with the **longest `to` wins**, the later of equals;
+- a path no pair covers is stored as it is.
+
+Mapping correctly is the caller's job: the SDK assumes the file exists at
+the stored path and checks nothing there. A pair maps folders, so the file
+name never changes; a map that would rename the file (a pair whose `to` is
+the file itself) fails before anything is written (`invalid_options`).
+
+The row goes in through upstream's own import, which reads the file at the
+local path and stores that path. Right after it, the imported `FolderPath`
+is **read back by id** (`Library::stored_path`), never recomputed, and when
+the stored path differs from it, one statement runs:
+
+```sql
+UPDATE djmdContent SET FolderPath = ?stored_path
+ WHERE ID = ?id AND FolderPath = ?read_back AND rb_local_deleted = 0
+```
+
+It must change exactly one row. With no map, or when the map leaves the path
+as it is, nothing runs (`path_rewritten: false`). `rb_file_id` stays as the
+import computed it from the file it read; `FileNameL` is the same name;
+`rb_local_usn` and `updated_at` stay as the import set them.
+
+## Adding a track
+
+The steps, in order. The library does not change before step 8; every
+refusal is made before it. From step 8 on, a failure is `failed` with
+`library_changed: true`: discard the copy.
+
+1. `access` is read-only: refused (`read_only_mode`). Nothing is looked at.
+2. The target (*The target*).
+3. The stored path. The local path must be absolute (`not_absolute`; a head
+   joins its working directory first), UTF-8, and, off Windows, free of `\`
+   (the library and the path map read it as a folder separator, so the
+   path would be stored as another than the file's): both `unreadable`.
+4. The local file: a regular file of a format upstream imports
+   (`unsupported_format`), its tags readable (`unreadable`), and its key tag,
+   if any, a key (`unreadable_tag_key`; *Keys*).
+5. The library, through a private copy (`LibraryCopy`): drive substitution
+   as stored (`BaseDBDrive` and `CurrentDBDrive` both set and different) is
+   refused (`drive_substitution`); a live row at the stored path
+   (*Duplicates and spelling*) is refused (`already_in_library`, with its
+   ids); folders spelled another way are noted; the key rows are read.
+6. Unless the row goes in alone (`analysis_files: false`, the control
+   track): the analysis, from one decode of the whole file. The beat grid
+   with every beat (carried to the file's end), the key, every waveform
+   payload, with every step and `include_beats` forced on; the preset and
+   tempo range are the caller's (`AddTrackOptions.analyze`). No grid, a
+   failed step, or a decode failure is `failed` with nothing written.
+7. Upstream's `Writer` on the copy. Upstream's drive substitution, as it
+   computes it from where the copy sits on this machine, must be none
+   (`drive_substitution`); the stored path and the local path must not be in
+   the library by upstream's own lookup (`already_in_library`). The
+   `djmdKey` ids are noted.
+8. The import (`Writer::import_file` of the local path): the row, its
+   artist, album, genre, label and key rows, the embedded artwork into the
+   share folder.
+9. In one transaction: the stored path (*The stored path*) and the tag key's
+   row (*Keys*).
+10. With analysis: the analysis path (`analysis_data_path_for`: from the
+    row's UUID), whose folder must not exist; the three files authored by
+    upstream (`author_with_rekordbox_waves`, `PPTH` from
+    `share_tree_ppth(stored path)`) and parsed back; the folders made (mode
+    0700, never through a link) and the files written `.DAT`, `.EXT`,
+    `.2EX`, each created new (never over a file), mode 0600, synced; the
+    analysed key's row when the table was empty (`ensure_detected_key`);
+    then `set_analysis` (BPM, key, analysis path, length, `Analysed` 105,
+    `ContentLink`, `AnalysisUpdated`). The files come before the columns, as
+    upstream's own app saves an analysis: a row never names files that are
+    not there.
+11. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain. The
+    read-back, through a fresh private copy: `quick_check`, the track's
+    details, its row (`row_snapshot`: stored path, file name, `Analysed`,
+    analysis path, key) and the files (`summarize_analysis`: sections as
+    authored, `PPTH`, beat count, each file's bytes as written).
+12. `added`, with what was read back.
+
+Every upstream call is guarded: a panic in one is `failed` (`internal`),
+with `library_changed` as that step knows it. A panic anywhere else is
+caught too, as `failed` with `library_changed: true`. Nothing unwinds out of
+`add_track`.
+
+## Keys
+
+**The library's notation** is classic (`Am`, `F#`) or Camelot (`8A`): the one
+whose `djmdKey` names more live tracks use (the rows count when no track
+uses either), classic on a tie and for an empty table. In classic, the
+library's own spelling of a pitch (`A#` or `Bb`, from its names in either
+mode) is kept where it has one; otherwise rekordbox's (flats, except `F#`).
+Key names are parsed in classic (sharps or flats), Camelot and Open Key
+(`1m`, `1d`); Open Key is read, never written.
+
+**The analysed key** goes to the row with the same tonic and mode, whatever
+notation its name uses (the one most tracks use when there are several,
+then the library's notation). The library has no such row: the analysed key
+is not written, and `key_note` says so (`no_matching_row`; `not_detected`
+when the analysis found no key). The note is worded against the key the
+track ends on: "no key is written", or, when the tag gave the track a key,
+that the track keeps it. No `djmdKey` row is made for an analysed key,
+except in a library whose table is empty, which gets the analysis's own
+name.
+
+**A key tag** whose key the library has in no notation gets one row, as
+rekordbox's own import does, named in the library's notation (`N`). A key
+the library has, in any notation, gets no new row. Upstream's import uses
+the row named exactly as the tag writes it, or makes one. After it, with
+`K` the track's `KeyID` read back by id and `R` the live row that held the
+tag's key before the import, in any notation (the one named in the
+library's notation first, then the one most tracks use):
+
+- `R` is `K`: nothing to do;
+- `R` is another row: the track is pointed at it
+  (`UPDATE djmdContent SET KeyID ... WHERE ID = ?id AND KeyID = ?K`), and
+  `K`, if the import made it, is deleted (`DELETE FROM djmdKey WHERE ID = ?K`,
+  only when no row refers to it);
+- there is no `R`: `K`, made by the import, is the new row, renamed when its
+  name is not `N` (`UPDATE djmdKey SET ScaleName = ?N WHERE ID = ?K`). This
+  is the only case in which a row is made.
+
+So a tag `Am` in a library whose `8A` most tracks use, beside an `Am` on
+one track, ends on `8A` (Camelot being the library's notation), and both
+rows stay.
+
+Each statement names its rows by id and must change exactly one row; no
+other `djmdKey` row is touched. A tag that does not parse is refused before
+anything is written. With analysis, `set_analysis` then points the track at
+the analysed key's row when there is one.
+
+## Duplicates and spelling
+
+Paths are compared the way macOS and Windows file systems usually compare
+names: in normal form, then **NFC, then each character's lowercase mapping**
+(`char::to_lowercase`). Characters whose full case folding differs (`ß` and
+`ss`) are not equated.
+
+- **Duplicates**: a live row whose `FolderPath` compares equal to the stored
+  path is refused (`already_in_library`, with the ids).
+- **Spelling**: a folder of the stored path that the library knows only by
+  another spelling (letter case, Unicode form) is reported in
+  `spelling_note`, the shallowest differing folder of each branch, with the
+  library's spellings. The path is stored as the map gives it, never
+  respelled: the file is assumed to be at the stored path as spelled.
+
+## Read-back
+
+Read-only, always through private copies:
+
+- `LibraryCopy::row_snapshot(id)`: the raw columns the details do not show
+  (`FolderPath`, `FileNameL`, `rb_file_id`, `UUID`, `Analysed`,
+  `AnalysisDataPath`, `ContentLink`, `AnalysisUpdated`, `TrackInfoUpdated`,
+  `KeyID` and the key's name, `ImagePath`).
+- `summarize_analysis(share, analysis_data_path)`: each of `.DAT`, `.EXT`,
+  `.2EX` (present, size, sections in order, `PPTH`), the grid (beats, first
+  beat, its tempo), the entries of each waveform section, and whether
+  rekordbox's `.3EX` is there. An analysis path with `..`, `.` or a
+  backslash is refused.
+- `LibraryCopy::track(id)`: the details, as for any track.
+- Doc-hidden, for the acceptance tooling: `LibraryCopy::tables()` (every
+  table's columns and rows as text, in key order) and
+  `LibraryCopy::quick_check()`.
+
+## Write sites
+
+Every write of the edit surface to the target is in two files built only
+with `write`: `library/edit/add.rs` (upstream's `Writer` and the reviewed
+statements above) and `library/edit/anlz_write.rs` (the analysis folders
+and files). The private temporary copies are the library reads' own
+(`library/open.rs`, allowlisted with them).
+Each site is a `[write]` entry of `scripts/write-surface-allowlist.txt`; the
+check fails if either file could be built without the feature (README,
+*Merge gate*). Upstream's `durable` helpers are not used for the files, so
+the guard sees each write.
+
+## Not in this round
+
+Playlists, cues (no first-beat memory cue), My Tags, colour and rating;
+libraries with drive substitution; re-analysing or relocating a track
+already in the library; creating a `djmdKey` row for an analysed key in a
+library that has any; checking that the stored path is reachable on the
+rekordbox machine; installing into a live library. The dev tool and the
+scripts that drive the operator's check come with the tooling slice.

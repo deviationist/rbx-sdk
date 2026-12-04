@@ -17,6 +17,10 @@ by local path and the path check are the path mapping round
 and `tests/library_lookup.rs`; the path check's in `tests/library_paths.rs`,
 `tests/library_paths_no_open.rs` and `src/library/paths.rs`.
 
+The one library edit, adding a track to a library copy (`add_track`, feature
+`write`), and its read-back (`LibraryCopy::row_snapshot`,
+`summarize_analysis`) are in `library-edits.md`.
+
 ## The copy rule
 
 `LibraryCopy::open(source, &options)` **never opens the file it is given.** It
@@ -214,6 +218,10 @@ three pairs, in every order) and paths, in `src/path_map.rs`.
 `PathMap::covers_local(local_path)` says whether the path lies under some
 pair's `to`. It is about where the path lies, not whether a library path
 maps onto it; a failed lookup uses it to say that no pair covers the path.
+
+`PathMap::library_path_for(local_path)` picks the one library path a write
+stores: the candidate of the pair with the longest `to`, or the local path
+itself when no pair gives one (`library-edits.md`, *The stored path*).
 
 ### The mapped flag
 

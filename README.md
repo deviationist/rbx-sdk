@@ -22,7 +22,10 @@ map covers and which mapped files exist. **Tag writing is not available in this
 release**: `write_tags` and `write_tags_files` exist only with the `write`
 feature, are refused in read-only mode (the default), and otherwise return an
 `unsupported` failure ("tag writing is not available in this release") and
-touch nothing. See `docs/access.md` and `docs/plans/`.
+touch nothing. See `docs/access.md` and `docs/plans/`. Unreleased on `main`:
+the first library edit, `add_track` (feature `write`), which adds a track
+and its analysis to a library copy the caller owns, for the prove-first
+round of `docs/plans/add-track.md` (`docs/library-edits.md`).
 
 ## Scope, in order
 
@@ -39,6 +42,9 @@ touch nothing. See `docs/access.md` and `docs/plans/`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.
+   The first is adding a track from a local path, with its analysis and a
+   library path from an optional map (`add_track`, feature `write`), proved
+   on test copies first. See `docs/library-edits.md`.
 
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as
@@ -76,7 +82,8 @@ over all targets, on the library, the golden tool and the tag probe with
 `rekordbox`; clippy again with `write`; `scripts/check-write-api.sh` (the write API is absent
 without `write`, and no tool turns it on); `scripts/check-default-tree.sh`;
 `scripts/check-write-surface.py`; `cargo test` on the default build and with
-`rekordbox` (under `RBXPORT_TEST=1`), and the access tests with `write`; and
+`rekordbox` (under `RBXPORT_TEST=1`), and the access and edit tests with
+`write`; and
 the script tests; and `make public-check`, last) and puts the result in the PR. The
 reviewer reruns it before approving.
 
@@ -89,8 +96,9 @@ GPL-2.0-or-later. Reviewed exceptions go in `scripts/publish/allowlist.txt`
 (`path glob | rule | reason`); an entry that matches nothing fails too. The
 rules are in the header of `scripts/publish/public-check.py`.
 
-**The write-surface rule: no code writes audio files or a master.db; any new
-write site needs a reviewed allowlist entry.** `scripts/check-write-surface.py`
+**The write-surface rule: no code writes audio files or a master.db, except
+the reviewed `[write]` sites that exist only behind the `write` feature; any
+new write site needs a reviewed allowlist entry.** `scripts/check-write-surface.py`
 fails when non-test Rust source contains a pattern that can write, create,
 rename, truncate, remove or change the permissions of a file: `OpenOptions` and
 `File::options`, write flags, `File::create`, `fs::write`, `fs::copy`,
@@ -101,7 +109,9 @@ and any `use ... as ...` or `fs::*` import of such items. Each permitted site
 is a line in `scripts/write-surface-allowlist.txt`: `path | rule | count |
 reason`. The count must match exactly, so a new write site in a listed file
 fails until the list is changed in a reviewed PR; an entry that matches
-nothing fails too.
+nothing fails too. An entry whose reason starts with `[write]` (the library
+edit's sites) also fails unless its file compiles only with `write`: its
+`mod` line, or an ancestor's, carries `#[cfg(feature = "write")]`.
 
 **The guard is a tripwire, not a proof.** It is best-effort pattern matching on
 the source text (comments and string contents are ignored); it does not
@@ -165,6 +175,9 @@ read a dependency's `.cargo/config.toml`.
 - `docs/tags.md`: tag reads and writes, the owner and xattr rules, refusals
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path check
+- `docs/library-edits.md`: adding a track to a library copy (`add_track`):
+  the target, the stored path, the steps, keys, duplicates and spelling,
+  the read-back
 - `docs/tag-probe.md`: the read-only probe of real files (placeholder)
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows

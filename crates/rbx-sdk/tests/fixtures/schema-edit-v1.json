@@ -1,0 +1,244 @@
+{
+  "edit": {
+    "added_full": {
+      "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+      "artwork_path": "/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png",
+      "beats": 180,
+      "bpm": 120.0,
+      "bpm_x100": 12000,
+      "files": [
+        {
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1932
+        },
+        {
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.EXT",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "size": 25000
+        },
+        {
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.2EX",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "size": 30000
+        }
+      ],
+      "first_beat_ms": 3,
+      "id": "123456789",
+      "key": "Am",
+      "key_note": null,
+      "length_sec": 90,
+      "local_path": "/local/music/Café/click 120.wav",
+      "pair": {
+        "from": "/Volumes/Music",
+        "index": 0,
+        "to": "/local/music"
+      },
+      "path_rewritten": true,
+      "row_only": false,
+      "schema_version": 1,
+      "spelling_note": {
+        "folders": [
+          {
+            "folder": "/Volumes/Music/Café",
+            "letter_case": false,
+            "library": [
+              "/Volumes/Music/Café"
+            ],
+            "unicode_form": true
+          }
+        ],
+        "message": "the library spells /Volumes/Music/Café another way (letter case or Unicode form); the path is stored as given"
+      },
+      "status": "added",
+      "stored_path": "/Volumes/Music/Café/click 120.wav",
+      "uuid": "1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d"
+    },
+    "added_key_note": {
+      "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+      "artwork_path": "/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png",
+      "beats": 180,
+      "bpm": 120.0,
+      "bpm_x100": 12000,
+      "files": [
+        {
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1932
+        },
+        {
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.EXT",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "size": 25000
+        },
+        {
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.2EX",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "size": 30000
+        }
+      ],
+      "first_beat_ms": 3,
+      "id": "123456789",
+      "key": null,
+      "key_note": {
+        "detected": "Am",
+        "message": "the analysis found Am (8A), and the library has no key row for it in any notation: no key is written",
+        "reason": "no_matching_row"
+      },
+      "length_sec": 90,
+      "local_path": "/local/music/Café/click 120.wav",
+      "pair": {
+        "from": "/Volumes/Music",
+        "index": 0,
+        "to": "/local/music"
+      },
+      "path_rewritten": true,
+      "row_only": false,
+      "schema_version": 1,
+      "spelling_note": null,
+      "status": "added",
+      "stored_path": "/Volumes/Music/Café/click 120.wav",
+      "uuid": "1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d"
+    },
+    "added_row_only": {
+      "analysis_path": null,
+      "artwork_path": null,
+      "beats": null,
+      "bpm": null,
+      "bpm_x100": null,
+      "files": [],
+      "first_beat_ms": null,
+      "id": "987654321",
+      "key": null,
+      "key_note": null,
+      "length_sec": 60,
+      "local_path": "/local/music/control.wav",
+      "pair": null,
+      "path_rewritten": false,
+      "row_only": true,
+      "schema_version": 1,
+      "spelling_note": null,
+      "status": "added",
+      "stored_path": "/local/music/control.wav",
+      "uuid": "0f0e0d0c-0b0a-4908-8706-050403020100"
+    },
+    "analysis_files_summary": {
+      "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+      "beats": 180,
+      "files": [
+        {
+          "extension": "DAT",
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+          "ppth": "?/a.wav",
+          "present": true,
+          "sections": [
+            "PPTH",
+            "PVBR",
+            "PQTZ",
+            "PWAV",
+            "PWV2",
+            "PCOB",
+            "PCOB"
+          ],
+          "size": 1932
+        },
+        {
+          "extension": "EXT",
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.EXT",
+          "ppth": "?/a.wav",
+          "present": true,
+          "sections": [
+            "PPTH",
+            "PWV3",
+            "PCOB",
+            "PCOB",
+            "PCO2",
+            "PCO2",
+            "PWV5",
+            "PWV4"
+          ],
+          "size": 25000
+        },
+        {
+          "extension": "2EX",
+          "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.2EX",
+          "ppth": null,
+          "present": false,
+          "sections": [],
+          "size": null
+        }
+      ],
+      "first_beat_ms": 3,
+      "grid_bpm_x100": 12000,
+      "has_3ex": true,
+      "schema_version": 1,
+      "waveforms": {
+        "PWAV": 400,
+        "PWV2": 100,
+        "PWV3": 13500,
+        "PWV4": 1200,
+        "PWV5": 13500
+      }
+    },
+    "failed_after_the_import": {
+      "error": {
+        "kind": "unreadable",
+        "message": "making the analysis folder: Not a directory (os error 20)"
+      },
+      "library_changed": true,
+      "local_path": "/local/music/a.wav",
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "key_note_reasons": [
+      "no_matching_row",
+      "not_detected"
+    ],
+    "library_path_for_mapped": {
+      "pair_index": 1,
+      "path": "/Volumes/Music/a.wav"
+    },
+    "library_path_for_unmapped": {
+      "pair_index": null,
+      "path": "/local/music/a.wav"
+    },
+    "refusal_reasons": [
+      "read_only_mode",
+      "target_unsafe",
+      "not_at_rest",
+      "share_missing",
+      "not_absolute",
+      "unsupported_format",
+      "unreadable",
+      "unreadable_tag_key",
+      "drive_substitution",
+      "already_in_library"
+    ],
+    "refused_already_in_library": {
+      "ids": [
+        "10003"
+      ],
+      "local_path": "/local/music/a.wav",
+      "message": "`/Volumes/Music/a.wav` is already in the library (ids 10003), compared in normal form, NFC and ignoring case",
+      "reason": "already_in_library",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "row_snapshot": {
+      "analysed": 105,
+      "analysis_data_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+      "analysis_updated": 1,
+      "content_link": 2885120,
+      "file_name_l": "a.wav",
+      "folder_path": "/Volumes/Music/a.wav",
+      "id": "123456789",
+      "image_path": null,
+      "key_id": "7",
+      "key_name": "Am",
+      "rb_file_id": "4251371",
+      "schema_version": 1,
+      "track_info_updated": null,
+      "uuid": "1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d"
+    }
+  }
+}

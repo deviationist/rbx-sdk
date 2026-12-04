@@ -10,8 +10,12 @@
 //!   longest normalised `from` that covers it (the later of equals).
 //! - [`PathMap::reverse`] is the preimage of [`PathMap::apply`]: every
 //!   library path that `apply` sends to a given local path.
+//! - [`PathMap::library_path_for`] picks the one library path a write stores
+//!   for a local path: the lookup rule backwards, the longest `to` winning.
 
 use std::fmt;
+
+use serde::{Deserialize, Serialize};
 
 /// Why a path map spec did not parse. The messages read `path map: ...`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -68,6 +72,18 @@ impl fmt::Debug for PathMap {
         let pairs: Vec<(&str, &str)> = self.pairs().collect();
         f.debug_tuple("PathMap").field(&pairs).finish()
     }
+}
+
+/// The library path to store for a local path ([`PathMap::library_path_for`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct LibraryPathFor {
+    /// The library path, in normal form.
+    pub path: String,
+    /// The pair that maps `path` back to the local path, in map order (as
+    /// [`PathMap::pairs`] counts); `None` when the local path is stored as
+    /// it is.
+    pub pair_index: Option<usize>,
 }
 
 /// The pair a library path went through and where it lands.
@@ -337,6 +353,53 @@ impl PathMap {
         self.0
             .iter()
             .any(|pair| pair.is_live() && below(&pair.to_normal, &local).is_some())
+    }
+
+    /// The library path a write stores for `local_path`: the lookup rule
+    /// backwards.
+    ///
+    /// The local path is taken in normal form ([`normalize`]). Of the pairs
+    /// whose normalised `to` covers it, each gives a candidate (its
+    /// normalised `from` plus the rest), kept only when [`Self::map_path`]
+    /// sends the candidate back to the local path through that same pair;
+    /// the candidate of the pair with the longest normalised `to` wins, the
+    /// later pair of equals. No candidate (the empty map included): the
+    /// local path itself, with `pair_index: None`.
+    ///
+    /// Pairs map prefixes on folder boundaries, so a pair whose `to` is a
+    /// folder never changes the file name. Mapping correctly is the
+    /// caller's job: nothing here looks at a file.
+    ///
+    /// The result is always in [`Self::reverse`] of the local path when that
+    /// is not empty, so `apply(result) == normalize(local_path)`; when
+    /// `reverse` is empty (some pair's `from` covers the local path but no
+    /// pair maps anything onto it) the local path itself is stored.
+    #[must_use]
+    pub fn library_path_for(&self, local_path: &str) -> LibraryPathFor {
+        let local = normalize(local_path);
+        let best = self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, pair)| pair.is_live())
+            .filter_map(|(at, pair)| {
+                let rest = below(&pair.to_normal, &local)?;
+                let candidate = join(&pair.from_normal, rest);
+                let back = self.map_normal(&candidate)?;
+                (back.pair == at && back.path == local).then_some((at, pair, candidate))
+            })
+            // The longest `to`; `max_by_key` keeps the last of equals.
+            .max_by_key(|(_, pair, _)| pair.to_normal.len());
+        match best {
+            Some((at, _, path)) => LibraryPathFor {
+                path,
+                pair_index: Some(at),
+            },
+            None => LibraryPathFor {
+                path: local,
+                pair_index: None,
+            },
+        }
     }
 }
 
@@ -998,6 +1061,137 @@ mod tests {
                     "map `{m}`: {q:?} maps to {local:?}, whose reverse is {:?}",
                     m.reverse(&local)
                 );
+            }
+        }
+    }
+
+    // -------------------------------------------- the path a write stores
+
+    fn stored(m: &PathMap, local: &str) -> (String, Option<usize>) {
+        let got = m.library_path_for(local);
+        (got.path, got.pair_index)
+    }
+
+    #[test]
+    fn library_path_for_table() {
+        let none = PathMap::default();
+        // No map: the local path itself, in normal form.
+        assert_eq!(
+            stored(&none, "/local/music/a.mp3"),
+            ("/local/music/a.mp3".into(), None)
+        );
+        assert_eq!(
+            stored(&none, "/local//music/./x/../a.mp3"),
+            ("/local/music/a.mp3".into(), None)
+        );
+        // A covering pair.
+        let one = map("/Volumes/Music=/local/music");
+        assert_eq!(
+            stored(&one, "/local/music/a/b.mp3"),
+            ("/Volumes/Music/a/b.mp3".into(), Some(0))
+        );
+        // A path no pair covers is stored as it is.
+        assert_eq!(
+            stored(&one, "/elsewhere/b.mp3"),
+            ("/elsewhere/b.mp3".into(), None)
+        );
+        // Not on a folder boundary of `to`.
+        assert_eq!(
+            stored(&one, "/local/musicbox/b.mp3"),
+            ("/local/musicbox/b.mp3".into(), None)
+        );
+        // Two pairs: the longest `to` wins, in either order.
+        for spec in ["/A=/local;/B=/local/music", "/B=/local/music;/A=/local"] {
+            let m = map(spec);
+            let want_pair = m.pairs().position(|(from, _)| from == "/B");
+            assert_eq!(
+                stored(&m, "/local/music/x.mp3"),
+                ("/B/x.mp3".into(), want_pair),
+                "{spec}"
+            );
+            let want_pair = m.pairs().position(|(from, _)| from == "/A");
+            assert_eq!(
+                stored(&m, "/local/other/x.mp3"),
+                ("/A/other/x.mp3".into(), want_pair),
+                "{spec}"
+            );
+        }
+        // Equal `to`: the later pair wins.
+        let tie = map("/A=/m;/B=/m");
+        assert_eq!(stored(&tie, "/m/1.mp3"), ("/B/1.mp3".into(), Some(1)));
+        let tie = map("/B=/m;/A=/m");
+        assert_eq!(stored(&tie, "/m/1.mp3"), ("/A/1.mp3".into(), Some(1)));
+        // A shadowed pair (an equal `from` later) maps nothing back.
+        let shadowed = map("/a=/x;/a=/y");
+        assert_eq!(stored(&shadowed, "/x/1"), ("/x/1".into(), None));
+        assert_eq!(stored(&shadowed, "/y/1"), ("/a/1".into(), Some(1)));
+        // A drive-letter library prefix, written with backslashes.
+        let win = map("C:\\Music=/w");
+        assert_eq!(
+            stored(&win, "/w/Juliet/x.wav"),
+            ("C:/Music/Juliet/x.wav".into(), Some(0))
+        );
+        // `reverse` is empty here (a `from` covers the path, no pair maps
+        // onto it): the local path is stored as it is.
+        let covered = map("/a=/x");
+        assert_eq!(covered.reverse("/a/1"), Vec::<String>::new());
+        assert_eq!(stored(&covered, "/a/1"), ("/a/1".into(), None));
+        // The file name is never changed by a folder pair.
+        assert_eq!(
+            stored(&one, "/local/music/Café Ü.flac").0,
+            "/Volumes/Music/Café Ü.flac"
+        );
+    }
+
+    /// Over every enumerated map and path: the result is in `reverse` when
+    /// `reverse` is not empty (so `apply` gives the local path back), the
+    /// local path itself otherwise; with no map it is the normal form; the
+    /// pair index names the pair `map_path` uses.
+    #[test]
+    fn library_path_for_properties() {
+        let paths = enumerated_paths();
+        for m in enumerated_maps() {
+            for p in &paths {
+                let local = normalize(p);
+                let got = m.library_path_for(p);
+                let candidates = m.reverse(p);
+                if candidates.is_empty() {
+                    assert_eq!(got.path, local, "map `{m}`: {p:?}");
+                    assert_eq!(got.pair_index, None, "map `{m}`: {p:?}");
+                    continue;
+                }
+                assert!(
+                    candidates.contains(&got.path),
+                    "map `{m}`: {p:?} stored {:?}, reverse {candidates:?}",
+                    got.path
+                );
+                assert_eq!(m.apply(&got.path), local, "map `{m}`: {p:?}");
+                if let Some(at) = got.pair_index {
+                    {
+                        let mapped = m.map_path(&got.path).unwrap();
+                        assert_eq!(mapped.pair, at, "map `{m}`: {p:?}");
+                        // No other candidate came from a pair with a longer `to`.
+                        let (_, to) = m.pairs().nth(at).unwrap();
+                        for q in &candidates {
+                            if let Some(other) = m.map_path(q) {
+                                let (_, other_to) = m.pairs().nth(other.pair).unwrap();
+                                assert!(
+                                    normalize(other_to).len() <= normalize(to).len(),
+                                    "map `{m}`: {p:?}: {q:?} has a longer `to`"
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    assert_eq!(got.path, local, "map `{m}`: {p:?}");
+                    assert!(
+                        candidates.iter().all(|q| m.map_path(q).is_none()),
+                        "map `{m}`: {p:?}: a pair candidate was passed over"
+                    );
+                }
+                if m.is_empty() {
+                    assert_eq!((got.path.as_str(), got.pair_index), (local.as_str(), None));
+                }
             }
         }
     }

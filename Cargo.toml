@@ -11,6 +11,7 @@ version = "0.4.4"
 [workspace.dependencies]
 # The upstream pin: the only place it is written in a manifest.
 rbl-analysis = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-anlz = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 rbl-audio = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 rbl-db = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 rbl-index = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
@@ -20,6 +21,7 @@ thiserror = "2"
 lofty = { version = "0.22", default-features = false }
 rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3"
+unicode-normalization = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

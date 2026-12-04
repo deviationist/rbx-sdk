@@ -1,0 +1,295 @@
+//! Shape lock for the edit surface: a hand-built value of each type
+//! serialises to exactly the fixture and round-trips. Any change here is a
+//! deliberate fixture edit in the same PR (`docs/json-shape.md`, versioning
+//! rule). Needs the feature `rekordbox` (the types exist without `write`).
+#![cfg(feature = "rekordbox")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)] // one data table
+
+use std::collections::BTreeMap;
+
+use rbx_sdk::{
+    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, Added, AnalysisFileSummary,
+    AnalysisFilesSummary, ErrorInfo, ErrorKind, FolderSpelling, KeyNote, KeyNoteReason,
+    LibraryPathFor, PairUsed, RowSnapshot, SpellingNote, WrittenFile, EDIT_SCHEMA_VERSION,
+};
+use serde_json::Value;
+
+const ANALYSIS: &str = "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT";
+
+fn written(extension: &str, size: u64, digit: char) -> WrittenFile {
+    WrittenFile {
+        path: ANALYSIS.replace("DAT", extension),
+        size,
+        sha256: std::iter::repeat_n(digit, 64).collect(),
+    }
+}
+
+fn added_full() -> Added {
+    Added {
+        schema_version: EDIT_SCHEMA_VERSION,
+        local_path: "/local/music/Caf\u{e9}/click 120.wav".into(),
+        stored_path: "/Volumes/Music/Caf\u{e9}/click 120.wav".into(),
+        pair: Some(PairUsed {
+            index: 0,
+            from: "/Volumes/Music".into(),
+            to: "/local/music".into(),
+        }),
+        path_rewritten: true,
+        id: "123456789".into(),
+        uuid: "1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d".into(),
+        row_only: false,
+        analysis_path: Some(ANALYSIS.into()),
+        files: vec![
+            written("DAT", 1932, 'a'),
+            written("EXT", 25_000, 'b'),
+            written("2EX", 30_000, 'c'),
+        ],
+        bpm: Some(120.0),
+        bpm_x100: Some(12000),
+        key: Some("Am".into()),
+        key_note: None,
+        spelling_note: Some(SpellingNote {
+            message: "the library spells /Volumes/Music/Caf\u{e9} another way (letter case \
+                      or Unicode form); the path is stored as given"
+                .into(),
+            folders: vec![FolderSpelling {
+                folder: "/Volumes/Music/Caf\u{e9}".into(),
+                library: vec!["/Volumes/Music/Cafe\u{301}".into()],
+                letter_case: false,
+                unicode_form: true,
+            }],
+        }),
+        length_sec: 90,
+        beats: Some(180),
+        first_beat_ms: Some(3),
+        artwork_path: Some("/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png".into()),
+    }
+}
+
+fn added_row_only() -> Added {
+    Added {
+        schema_version: EDIT_SCHEMA_VERSION,
+        local_path: "/local/music/control.wav".into(),
+        stored_path: "/local/music/control.wav".into(),
+        pair: None,
+        path_rewritten: false,
+        id: "987654321".into(),
+        uuid: "0f0e0d0c-0b0a-4908-8706-050403020100".into(),
+        row_only: true,
+        analysis_path: None,
+        files: Vec::new(),
+        bpm: None,
+        bpm_x100: None,
+        key: None,
+        key_note: None,
+        spelling_note: None,
+        length_sec: 60,
+        beats: None,
+        first_beat_ms: None,
+        artwork_path: None,
+    }
+}
+
+fn added_key_note() -> Added {
+    Added {
+        key: None,
+        key_note: Some(KeyNote {
+            reason: KeyNoteReason::NoMatchingRow,
+            detected: Some("Am".into()),
+            message: "the analysis found Am (8A), and the library has no key row for it in any \
+                      notation: no key is written"
+                .into(),
+        }),
+        spelling_note: None,
+        ..added_full()
+    }
+}
+
+fn built() -> Value {
+    let reasons: Vec<Value> = [
+        AddRefusalReason::ReadOnlyMode,
+        AddRefusalReason::TargetUnsafe,
+        AddRefusalReason::NotAtRest,
+        AddRefusalReason::ShareMissing,
+        AddRefusalReason::NotAbsolute,
+        AddRefusalReason::UnsupportedFormat,
+        AddRefusalReason::Unreadable,
+        AddRefusalReason::UnreadableTagKey,
+        AddRefusalReason::DriveSubstitution,
+        AddRefusalReason::AlreadyInLibrary,
+    ]
+    .iter()
+    .map(|r| {
+        assert_eq!(serde_json::to_value(r).unwrap(), Value::from(r.as_str()));
+        serde_json::to_value(r).unwrap()
+    })
+    .collect();
+    let notes: Vec<Value> = [KeyNoteReason::NoMatchingRow, KeyNoteReason::NotDetected]
+        .iter()
+        .map(|r| serde_json::to_value(r).unwrap())
+        .collect();
+    let outcomes: Vec<(&str, AddOutcome)> = vec![
+        ("added_full", AddOutcome::Added(added_full())),
+        ("added_row_only", AddOutcome::Added(added_row_only())),
+        ("added_key_note", AddOutcome::Added(added_key_note())),
+        (
+            "refused_already_in_library",
+            AddOutcome::Refused(AddRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                local_path: "/local/music/a.wav".into(),
+                reason: AddRefusalReason::AlreadyInLibrary,
+                message: "`/Volumes/Music/a.wav` is already in the library (ids 10003), compared \
+                          in normal form, NFC and ignoring case"
+                    .into(),
+                ids: vec!["10003".into()],
+            }),
+        ),
+        (
+            "failed_after_the_import",
+            AddOutcome::Failed(AddFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                local_path: "/local/music/a.wav".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Unreadable,
+                    message: "making the analysis folder: Not a directory (os error 20)".into(),
+                },
+                library_changed: true,
+            }),
+        ),
+    ];
+    let mut out = serde_json::Map::new();
+    for (name, outcome) in outcomes {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: AddOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let mapped = LibraryPathFor {
+        path: "/Volumes/Music/a.wav".into(),
+        pair_index: Some(1),
+    };
+    let unmapped = LibraryPathFor {
+        path: "/local/music/a.wav".into(),
+        pair_index: None,
+    };
+    for (name, value) in [
+        ("library_path_for_mapped", mapped),
+        ("library_path_for_unmapped", unmapped),
+    ] {
+        let json = serde_json::to_value(&value).unwrap();
+        assert_eq!(
+            serde_json::from_value::<LibraryPathFor>(json.clone()).unwrap(),
+            value
+        );
+        out.insert(name.into(), json);
+    }
+    let row = RowSnapshot {
+        schema_version: EDIT_SCHEMA_VERSION,
+        id: "123456789".into(),
+        folder_path: Some("/Volumes/Music/a.wav".into()),
+        file_name_l: Some("a.wav".into()),
+        rb_file_id: Some("4251371".into()),
+        uuid: Some("1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d".into()),
+        analysed: Some(105),
+        analysis_data_path: Some(ANALYSIS.into()),
+        content_link: Some(2_885_120),
+        analysis_updated: Some(1),
+        track_info_updated: None,
+        key_id: Some("7".into()),
+        key_name: Some("Am".into()),
+        image_path: None,
+    };
+    let json = serde_json::to_value(&row).unwrap();
+    assert_eq!(
+        serde_json::from_value::<RowSnapshot>(json.clone()).unwrap(),
+        row
+    );
+    out.insert("row_snapshot".into(), json);
+    let file = |extension: &str, sections: &[&str], size: u64| AnalysisFileSummary {
+        extension: extension.into(),
+        path: ANALYSIS.replace("DAT", extension),
+        present: true,
+        size: Some(size),
+        sections: sections.iter().map(ToString::to_string).collect(),
+        ppth: Some("?/a.wav".into()),
+    };
+    let summary = AnalysisFilesSummary {
+        schema_version: EDIT_SCHEMA_VERSION,
+        analysis_path: ANALYSIS.into(),
+        files: vec![
+            file(
+                "DAT",
+                &["PPTH", "PVBR", "PQTZ", "PWAV", "PWV2", "PCOB", "PCOB"],
+                1932,
+            ),
+            file(
+                "EXT",
+                &[
+                    "PPTH", "PWV3", "PCOB", "PCOB", "PCO2", "PCO2", "PWV5", "PWV4",
+                ],
+                25_000,
+            ),
+            AnalysisFileSummary {
+                present: false,
+                size: None,
+                sections: Vec::new(),
+                ppth: None,
+                ..file("2EX", &[], 0)
+            },
+        ],
+        beats: Some(180),
+        first_beat_ms: Some(3),
+        grid_bpm_x100: Some(12000),
+        waveforms: BTreeMap::from([
+            ("PWAV".to_string(), 400),
+            ("PWV2".to_string(), 100),
+            ("PWV3".to_string(), 13_500),
+            ("PWV4".to_string(), 1200),
+            ("PWV5".to_string(), 13_500),
+        ]),
+        has_3ex: true,
+    };
+    let json = serde_json::to_value(&summary).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AnalysisFilesSummary>(json.clone()).unwrap(),
+        summary
+    );
+    out.insert("analysis_files_summary".into(), json);
+    out.insert("refusal_reasons".into(), Value::Array(reasons));
+    out.insert("key_note_reasons".into(), Value::Array(notes));
+    serde_json::json!({ "edit": out })
+}
+
+#[test]
+fn serialises_to_the_fixture_and_round_trips() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
+    assert_eq!(built(), fixture);
+}
+
+/// Every `schema_version` in the fixture is the surface's constant, so a
+/// bump of the constant is a fixture edit too.
+#[test]
+fn every_schema_version_in_the_fixture_is_the_constant() {
+    fn walk(value: &Value, found: &mut usize) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map {
+                    if key == "schema_version" {
+                        assert_eq!(v.as_u64(), Some(u64::from(EDIT_SCHEMA_VERSION)));
+                        *found += 1;
+                    }
+                    walk(v, found);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, found)),
+            _ => {}
+        }
+    }
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
+    let mut found = 0;
+    walk(&fixture, &mut found);
+    // 5 outcomes, the row snapshot and the summary.
+    assert_eq!(found, 7);
+}
