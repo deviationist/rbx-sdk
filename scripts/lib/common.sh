@@ -48,15 +48,17 @@ test_guard() {
   done
   [ -n "${RBX_TEST_ROOT:-}" ] || die 30 "test guard: RBX_TEST_ROOT is not set"
   case ${RBX_SENDMAIL%% *} in
+    */../*) die 30 "test guard: RBX_SENDMAIL must not contain /../ (got '$RBX_SENDMAIL')" ;;
     "$RBX_TEST_ROOT"/*) ;;
     *) die 30 "test guard: RBX_SENDMAIL must be inside $RBX_TEST_ROOT (got '$RBX_SENDMAIL')" ;;
   esac
   case ${RBX_GH%% *} in
+    */../*) die 30 "test guard: RBX_GH must not contain /../ (got '$RBX_GH')" ;;
     "$RBX_TEST_ROOT"/*) ;;
     *) die 30 "test guard: RBX_GH must be inside $RBX_TEST_ROOT (got '$RBX_GH')" ;;
   esac
   if [ -f "$RBX_CONSUMERS_FILE" ]; then
-    while read -r line; do
+    while read -r line || [ -n "$line" ]; do
       case $line in '' | '#'*) continue ;; esac
       read -r _ _ url _ <<<"$line"
       case $url in

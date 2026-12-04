@@ -5,6 +5,10 @@ Variables: the table in `README.md`; placeholder values in
 `deploy/rbx-sdk.env.example`. The first half of the chain (upstream tag to a
 merged bump PR) is `docs/upstream-tracking.md`.
 
+Status: `scripts/release.sh` and `scripts/bump-consumers.sh` land in slices R
+and B of the plan; until then only section 1 (the rule and the version PR) and
+section 3 apply. B and R remove this line.
+
 ## 1. The release rule
 
 A release is an annotated tag `v<version>` on `main`, where `<version>` equals
@@ -173,6 +177,10 @@ push is `git push --force-with-lease=<ref>: origin <sha>:<ref>`, an empty
 expected value, so it succeeds only while the ref does not exist on the
 remote: a lost race is `CONFIG` and nothing is overwritten. With `DRY_RUN=1`
 it logs and pushes nothing.
+
+A moved tag in an own clone (the remote's tag differs from the local one) is a
+configuration error (exit 30), not a transient failure: nothing is forced and a
+person looks at it.
 
 A `pre-push` hook in each clone rejects the same refs (and every delete), but
 it is only a **backstop**: `git push --no-verify` or a `core.hooksPath`

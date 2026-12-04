@@ -41,6 +41,7 @@ github_slug() {
 # identifier by identifier (numeric below alphanumeric, shorter below longer
 # on an equal prefix). Not sort -V. Returns 2 for a value that is not semver.
 semver_cmp() {
+  local LC_ALL=C
   local a=${1#v} b=${2#v}
   a=${a%%+*}
   b=${b%%+*}
@@ -141,17 +142,34 @@ HOOK
 own_clone() {
   local url=$1 dir=$2 bare=${3:-} gitdir
   if [ ! -e "$dir" ]; then
+    # Atomic: build in $dir.tmp, then move; a failure leaves no folder
+    # without a marker.
+    local tmp="$dir.tmp"
+    rm -rf "$tmp"
     mkdir -p "$(dirname "$dir")" || return 1
     if [ "$bare" = --bare ]; then
-      git clone -q --bare "$url" "$dir" || return 1
+      git clone -q --bare "$url" "$tmp" || {
+        rm -rf "$tmp"
+        return 1
+      }
     else
-      git clone -q "$url" "$dir" || return 1
+      git clone -q "$url" "$tmp" || {
+        rm -rf "$tmp"
+        return 1
+      }
     fi
-    gitdir=$(git -C "$dir" rev-parse --absolute-git-dir) || return 1
-    mkdir -p "$gitdir/hooks"
-    _pre_push_hook >"$gitdir/hooks/pre-push" || return 1
-    chmod +x "$gitdir/hooks/pre-push"
-    printf '%s\n' "$url" >"$gitdir/$OWN_CLONE_MARKER"
+    gitdir=$(git -C "$tmp" rev-parse --absolute-git-dir) || {
+      rm -rf "$tmp"
+      return 1
+    }
+    { mkdir -p "$gitdir/hooks" &&
+      _pre_push_hook >"$gitdir/hooks/pre-push" &&
+      chmod +x "$gitdir/hooks/pre-push" &&
+      printf '%s\n' "$url" >"$gitdir/$OWN_CLONE_MARKER" &&
+      mv "$tmp" "$dir"; } || {
+      rm -rf "$tmp"
+      return 1
+    }
   else
     gitdir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || {
       log "own_clone: $dir exists and is not a git repository"
@@ -172,9 +190,25 @@ own_clone() {
 # push_new_ref <dir> <sha> <ref> <base>: the one push. Only
 # refs/heads/chore/rbx-sdk-v<version> or refs/tags/v<version>, never a branch
 # named <base>. The lease expects the ref to be absent, so an existing branch
-# or tag is never overwritten. With DRY_RUN=1 it logs and pushes nothing.
+# or tag is never overwritten. Only an own clone (marker file) is pushed from.
+# With DRY_RUN=1 it logs and pushes nothing; any DRY_RUN but unset, 0 or 1 is refused.
 push_new_ref() {
-  local dir=$1 sha=$2 ref=$3 base=$4
+  local dir=$1 sha=$2 ref=$3 base=$4 gitdir
+  case ${DRY_RUN-0} in
+    0 | 1) ;;
+    *)
+      log "push_new_ref: DRY_RUN must be unset, 0 or 1 (got '$DRY_RUN')"
+      return 1
+      ;;
+  esac
+  gitdir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || {
+    log "push_new_ref: $dir is not a git repository"
+    return 1
+  }
+  if [ ! -f "$gitdir/$OWN_CLONE_MARKER" ]; then
+    log "push_new_ref: $dir is not an own clone (no marker); refusing"
+    return 1
+  fi
   local branch_re="^refs/heads/chore/rbx-sdk-v${_SEMVER_RE}\$" tag_re="^refs/tags/v${_SEMVER_RE}\$"
   if ! [[ $ref =~ $branch_re || $ref =~ $tag_re ]]; then
     log "push_new_ref: refusing $ref"

@@ -1122,6 +1122,16 @@ case_guard() {
   run env RBX_CONSUMERS_FILE="$T/registry.txt" "$T/sdk/scripts/mirror-sync.sh"
   eq "$RC" 0 "a file:// registry under the test root passes"
   hasnt "$OUT" "test guard" "no guard message for a good registry"
+  printf 'rb-cli main ssh://git@github.com/deviationist/rb-cli.git' >"$T/registry.txt"
+  run env RBX_CONSUMERS_FILE="$T/registry.txt" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "an unterminated last registry line is checked too"
+  has "$OUT" "registry URL" "the unterminated line is named a bad URL"
+  run env RBX_GH="$T/bin/../bin/gh" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "RBX_GH with /../ is refused"
+  has "$OUT" "/../" "guard names the /../ rule for RBX_GH"
+  run env RBX_SENDMAIL="$T/bin/../bin/sendmail" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "RBX_SENDMAIL with /../ is refused"
+  has "$OUT" "/../" "guard names the /../ rule for RBX_SENDMAIL"
 }
 
 # ---- lib/remote.sh ----------------------------------------------------------
@@ -1182,6 +1192,8 @@ v0.5.0 v0.5.0 0
 v0.5.0+build.1 v0.5.0 0
 0.5.0 v0.5.0 0
 EOF
+  rsh "semver_cmp v1.0.0-RC.1 v1.0.0-rc.1"
+  eq "$RC.$OUT" "0.-1" "uppercase sorts before lowercase, whatever the locale"
   rsh "semver_cmp v0.6 v0.6.0"
   eq "$RC" 2 "a value that is not semver returns 2"
   rsh "semver_cmp latest v0.6.0"
@@ -1222,6 +1234,20 @@ case_remote_push_new_ref() {
   eq "$RC" 0 "dry run succeeds"
   has "$OUT" "dry run" "dry run says so"
   eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "dry run pushes nothing"
+  local dr
+  for dr in true yes 2 ""; do
+    rsh "DRY_RUN='$dr' push_new_ref '$c' $SHA refs/heads/chore/rbx-sdk-v0.7.0 main"
+    if [ "$RC" -ne 0 ]; then pass; else fail "DRY_RUN='$dr' must be refused"; fi
+  done
+  eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "a bad DRY_RUN pushes nothing"
+  git clone -q "$REMOTE" "$T/plain-clone"
+  git -C "$T/plain-clone" commit -q --allow-empty -m e
+  rsh "push_new_ref '$T/plain-clone' $(git -C "$T/plain-clone" rev-parse HEAD) refs/heads/chore/rbx-sdk-v0.7.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a folder that is not an own clone is refused"; fi
+  has "$OUT" "own clone" "it says why"
+  rsh "push_new_ref '$T/nowhere' $SHA refs/heads/chore/rbx-sdk-v0.7.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a missing folder is refused"; fi
+  eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "refused folders push nothing"
 
   rsh "push_new_ref '$c' $SHA refs/heads/chore/rbx-sdk-v0.7.0 main"
   eq "$RC" 0 "a new branch is pushed: $OUT"
@@ -1298,6 +1324,17 @@ case_remote_own_clone() {
   mkdir "$T/cache/plain"
   rsh "own_clone '$url' '$T/cache/plain'"
   if [ "$RC" -ne 0 ]; then pass; else fail "a plain folder is refused"; fi
+  # atomic: a failed clone leaves neither the folder nor the temp folder
+  rsh "own_clone 'file://$T/github.com/deviationist/missing.git' '$T/cache/consumers/z'"
+  if [ "$RC" -ne 0 ]; then pass; else fail "cloning a missing repo fails"; fi
+  if [ -e "$T/cache/consumers/z" ] || [ -e "$T/cache/consumers/z.tmp" ]; then fail "a failed clone leaves nothing behind"; else pass; fi
+  # a leftover temp folder is removed first
+  mkdir -p "$T/cache/consumers/w.tmp"
+  : >"$T/cache/consumers/w.tmp/junk"
+  rsh "own_clone '$url' '$T/cache/consumers/w'"
+  eq "$RC" 0 "clone over a leftover temp folder: $OUT"
+  if [ -e "$T/cache/consumers/w.tmp" ] || [ -e "$T/cache/consumers/w/junk" ]; then fail "the leftover was removed"; else pass; fi
+  if [ -f "$T/cache/consumers/w/.git/rbx-sdk-own-clone" ]; then pass; else fail "the finished clone has its marker"; fi
   rsh "own_clone '$url' '$T/cache/consumers/y'"
   eq "$RC" 0 "non-bare clone: $OUT"
   eq "$(git -C "$T/cache/consumers/y" rev-parse --abbrev-ref HEAD)" main "it checks out main"
@@ -1361,6 +1398,18 @@ case_make_targets() {
   rc=$?
   eq "$rc" 2 "bump-consumers without TAG exits 2"
   has "$out" "usage: make bump-consumers TAG=" "bump-consumers says how to call it"
+  if [ ! -x "$SCRIPTS/release.sh" ]; then
+    out=$(make -s -C "$SCRIPTS/.." release-tag VERSION=0.5.0 2>&1)
+    rc=$?
+    eq "$rc" 2 "release-tag without its script exits 2"
+    has "$out" "release.sh does not exist yet" "one clear line"
+  fi
+  if [ ! -x "$SCRIPTS/bump-consumers.sh" ]; then
+    out=$(make -s -C "$SCRIPTS/.." bump-consumers TAG=v0.5.0 2>&1)
+    rc=$?
+    eq "$rc" 2 "bump-consumers without its script exits 2"
+    has "$out" "bump-consumers.sh does not exist yet" "one clear line"
+  fi
   out=$(make -n -C "$SCRIPTS/.." release-tag VERSION=0.5.0 2>&1)
   has "$out" "scripts/release.sh --tag 0.5.0" "release-tag runs release.sh --tag"
   out=$(make -n -C "$SCRIPTS/.." bump-consumers TAG=v0.5.0 ARGS="--dry-run" 2>&1)
