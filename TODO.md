@@ -49,13 +49,15 @@
 
 ## Review follow-ups (noted 2026-12-03)
 
-Low-severity findings from the path-mapping and canary reviews, left open on
-purpose. None blocks anything.
+Low-severity findings from the path-mapping and canary reviews, all resolved in
+#36, together with the same failing-`git status` flaw in `bump-upstream.sh`
+(the last item).
 
 - [x] **`has_scheme` reads `Word:` relative paths as URIs**
-  (`crates/rbx-sdk/src/path_map.rs`, `has_scheme`). A relative path whose first
-  segment ends in a colon, e.g. `Artist: Live/x.mp3`, counts as URI-like, so
-  `is_cwd_relative` is false and a head does not join its working directory:
+  (`crates/rbx-sdk/src/path_map.rs`, `has_scheme`). A relative path whose
+  first folder name contains a colon, e.g. `Artist: Live/x.mp3`, counts as
+  URI-like, so `is_cwd_relative` is false and a head does not join its working
+  directory:
   `rb library track --local-path 'Artist: Live/x.mp3'` looks up the path as
   given and finds nothing. Fix: a tighter rule (a scheme only when `//`
   follows, or a known-scheme list), or a doc note on `is_cwd_relative`.
@@ -79,3 +81,7 @@ purpose. None blocks anything.
   (`scripts/canary.sh`, the refusal before `SDK_KEY`). On failure the output is
   empty and the check passes, so a broken checkout is not refused. Check the
   exit status, and exit 30 when it fails. Done in #36.
+- [x] **Bump: a failing `git status` passes the clean-tree check**
+  (`scripts/bump-upstream.sh`, the refusal before the mirror sync). The same
+  flaw as the canary's, found while fixing it: it now exits 30 with git's first
+  error line, and nothing runs. Done in #36.

@@ -58,6 +58,7 @@ descend, and `dev` HEAD, are **advisory**: tested and mailed on a new bad
 verdict, but they never set the exit code. Older `v*` tags that do not
 descend are ignored. `--only <ref>` skips selection (it exits 30 when `<ref>` is the pin itself).
 Its candidate is never advisory: its verdict sets the exit code. `--only dev`
+tests the `dev` branch, as the nightly does (never a tag named `dev`), and
 keeps dev's own mail rule and record (*Exception, `dev` HEAD*, below); any
 other `--only` ref follows the release rules.
 Only tags that look like `v<digit>...` or `triode-v<digit>...` are considered.

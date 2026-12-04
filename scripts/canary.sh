@@ -128,13 +128,16 @@ add_cand() { # <label> <git ref> <advisory 0|1>
 descends() { git -C "$UP" merge-base --is-ancestor "$PIN_COMMIT" "$1"; }
 
 if [ -n "$ONLY" ]; then
-  git -C "$UP" rev-parse -q --verify "$ONLY^{commit}" >/dev/null ||
+  # `--only dev` is the branch the nightly tests (never a tag named dev), and
+  # keeps dev's own record and mail rule (the candidate loop tells dev by its
+  # label); like every `--only` candidate it sets the exit code.
+  only_ref=$ONLY
+  [ "$ONLY" != dev ] || only_ref=refs/heads/dev
+  git -C "$UP" rev-parse -q --verify "$only_ref^{commit}" >/dev/null ||
     die 30 "--only: $ONLY is not in the upstream clone"
-  [ "$(git -C "$UP" rev-parse "$ONLY^{commit}")" != "$PIN_COMMIT" ] ||
+  [ "$(git -C "$UP" rev-parse "$only_ref^{commit}")" != "$PIN_COMMIT" ] ||
     die 30 "--only: $ONLY is the pin itself; nothing to compare"
-  # `--only dev` keeps dev's own record and mail rule (the candidate loop
-  # tells dev by its label); like every `--only` candidate it sets the exit code.
-  add_cand "$ONLY" "$ONLY" 0
+  add_cand "$ONLY" "$only_ref" 0
 else
   tags=$(git -C "$UP" for-each-ref --format='%(refname:strip=2)' refs/tags |
     grep -E '^(triode-)?v[0-9]' | sort -V || true)

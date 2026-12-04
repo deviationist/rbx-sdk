@@ -576,6 +576,17 @@ case_only_dev_follows_devs_own_rule() {
   eq "$(cat "$T/state/canary/dev-last")" CHANGED "--only dev writes dev-last"
 }
 
+case_only_dev_is_the_branch_even_with_a_tag_named_dev() {
+  local branch
+  branch=$(usha refs/heads/dev)
+  git -C "$T/up.git" tag dev "$(usha v1.12.0)"
+  setrc "compare.$branch@1.99.0" 10
+  canary --only dev
+  eq "$RC" 10 "the dev branch was tested (CHANGED), not the tag (CLEAN)"
+  has "$(report)" "^dev ${branch:0:12} CHANGED" "the report names the branch's commit"
+  eq "$(cat "$T/state/canary/dev-last")" CHANGED "dev's own record"
+}
+
 case_only_dev_reads_and_writes_dev_last_not_mailed_tsv() {
   seed_clean_mailed
   mkdir -p "$T/state/canary"
@@ -1091,8 +1102,10 @@ case_bump() {
 
 case_bump_failing_git_status_is_refused() {
   git_status_fails
-  run "$T/sdk/scripts/bump-upstream.sh" v1.12.0
+  mkdir -p "$T/tmp"
+  run env TMPDIR="$T/tmp" "$T/sdk/scripts/bump-upstream.sh" v1.12.0
   eq "$RC" 30 "a failing git status exits 30"
+  eq "$(find "$T/tmp" -mindepth 1 | wc -l)" 0 "the temp file is removed"
   has "$OUT" "ERROR: cannot check that the working tree is clean: git status failed .*(fatal: status stub fails)" "message, with git's reason"
   eq "$(grep -c "ERROR" <<<"$OUT")" 1 "one error line"
   hasnt "$OUT" "is not clean" "not reported as a dirty tree"

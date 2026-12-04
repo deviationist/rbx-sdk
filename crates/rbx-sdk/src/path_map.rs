@@ -124,7 +124,8 @@ pub fn normalize(path: &str) -> String {
 
 /// `scheme://` at the start of `path`, as a URL has it (`file://`,
 /// `https://`). A scheme counts only with `//` after its colon, so a first
-/// segment that merely ends in a colon (`Artist: Live/x.mp3`) is not one.
+/// folder whose name contains a colon (`Artist: Live/x.mp3`, `Live:/x.mp3`)
+/// is not one.
 fn has_scheme(path: &str) -> bool {
     let Some((head, rest)) = path.split_once(':') else {
         return false;
@@ -145,8 +146,8 @@ fn has_drive(path: &str) -> bool {
 /// `path` before looking it up: the path contains a `/`, does not start with
 /// one, has no `\`, and does not start with a drive (`C:/`) or a URL scheme
 /// (`file://`, `https://`: a scheme counts only when `//` follows its colon).
-/// A first segment that only ends in a colon (`Artist: Live/x.mp3`) is
-/// relative.
+/// A first folder whose name contains a colon (`Artist: Live/x.mp3`,
+/// `Live:/x.mp3`) is relative; only a drive `X:/` or a `scheme://` is not.
 ///
 /// The SDK never joins a working directory itself. A bare name (`a.mp3`) is
 /// not relative in this sense: it is matched as a library path written that
@@ -493,11 +494,13 @@ mod tests {
             "../a",
             "music/alpha/x.mp3",
             "./a:b/c.mp3",
-            // A first segment that ends in a colon is a folder name: only
-            // `scheme://` and a drive `X:/` are not relative.
+            // A first folder whose name contains a colon is relative; only a
+            // drive `X:/` or a `scheme://` is not.
             "Artist: Live/x.mp3",
+            "Live:/x.mp3",
             "a:b/c.mp3",
             "A: Live/x.mp3",
+            "C:x/y",
             "file:/x",
         ] {
             assert!(is_cwd_relative(yes), "{yes:?} is relative");
@@ -515,6 +518,7 @@ mod tests {
             "file:///x",
             "https://host/a.mp3",
             "https://h/x",
+            "HTTP://h/x",
             "",
         ] {
             assert!(!is_cwd_relative(no), "{no:?} is not relative");

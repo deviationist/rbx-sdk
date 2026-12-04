@@ -27,10 +27,11 @@ done
 acquire_lock
 cd "$RBX_ROOT"
 # A `git status` that fails says nothing about the tree: refuse that too.
-status_err=$(mktemp)
+status_err=$(mktemp) || die 30 "cannot create a temp file for git status's errors"
+# Removed on every exit until `trap undo EXIT` (below) replaces this.
+trap 'rm -f "$status_err"' EXIT
 if ! dirty=$(git status --porcelain 2>"$status_err"); then
   err=$(head -n1 "$status_err")
-  rm -f "$status_err"
   die 30 "cannot check that the working tree is clean: git status failed in $RBX_ROOT${err:+ ($err)}"
 fi
 rm -f "$status_err"
