@@ -59,20 +59,23 @@ purpose. None blocks anything.
   `rb library track --local-path 'Artist: Live/x.mp3'` looks up the path as
   given and finds nothing. Fix: a tighter rule (a scheme only when `//`
   follows, or a known-scheme list), or a doc note on `is_cwd_relative`.
+  Done in #36 (a scheme only when `//` follows).
 - [x] **Test: the full JSON key set without a map**
   (`crates/rbx-sdk/tests/library_mapped.rs`). The "byte-for-byte 0.2.0 key
   set" claim is checked only as "`mapped` is absent"; a different stray key
-  would pass. Compare the whole key list.
+  would pass. Compare the whole key list. Done in #36.
 - [x] **Test: two rows with the same library path**
   (`crates/rbx-sdk/tests/library_lookup.rs`). The ambiguous outcome for two
   library rows with one path is untested, and so are a `..` query that leads
-  above the root and a relative `../x` (handled by `normalize`).
+  above the root and a relative `../x` (handled by `normalize`). Done in #36.
 - [x] **Canary: `--only dev` follows the tag rule** (`scripts/canary.sh`,
   candidate loop). `--only` candidates are added with `adv=0`, so dev's own
   record (`dev-last`) is skipped and `--only dev` writes a `dev` line into
   `mailed.tsv` and mails by the release rule. Tested as is; decide whether
-  `--only dev` should use dev's record instead.
+  `--only dev` should use dev's record instead. Decided: it does (dev's mail
+  rule and `dev-last`, no `mailed.tsv` line; it still sets the exit code).
+  Done in #36.
 - [x] **Canary: a failing `git status` passes the dirty-input check**
   (`scripts/canary.sh`, the refusal before `SDK_KEY`). On failure the output is
   empty and the check passes, so a broken checkout is not refused. Check the
-  exit status, and exit 30 when it fails.
+  exit status, and exit 30 when it fails. Done in #36.
