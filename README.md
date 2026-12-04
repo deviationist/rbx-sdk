@@ -4,14 +4,16 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.4.2`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.4.3`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
 refuses unless the caller passes `AccessMode::ReadWrite`. Since `0.4.1` it builds
 from public sources only: the upstream crates over HTTPS, no key needed. Since
 `0.4.2` the `rbx-analyze` helper is built for Apple Silicon, Intel Mac and
-Windows x64 (`docs/helper.md`).
+Windows x64 (`docs/helper.md`). Since `0.4.3` a release is tagged with
+`make release-tag` and carried to every consumer as a PR with
+`make bump-consumers` (`docs/releasing.md`).
 Path mapping works both ways: a library path to a local one (`local_path`, with
 a per-track `mapped` flag), a local path back to its library track (lookup by
 local path), and a stat-only path check that reports which library prefixes a
@@ -29,7 +31,7 @@ touch nothing. See `docs/access.md` and `docs/plans/`.
    upstream and wait for it.)
 2. **Tags** (phase 2): read every field and the artwork. Writing, with a
    verified rewrite (new file built beside the original, audio compared, then
-   renamed), is designed but **not available in 0.4.2**. See `docs/tags.md`.
+   renamed), is designed but **not available in 0.4.3**. See `docs/tags.md`.
 3. **Library reads** (phase 2): queries against a copy of a `master.db`,
    read-only, with path mapping between library and local paths, lookup by
    local path and the path check. See `docs/library.md`.
