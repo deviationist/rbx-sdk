@@ -746,8 +746,7 @@ case_consumers_insteadof_in_global_config_is_fine() {
   local base="file://$T/github.com/$OWNER"
   printf '[url "%s/c1.git"]\n\tinsteadOf = %s/alias-c1.git\n' "$base" "$base" >"$T/gitconfig-global"
   printf 'c1 main %s/alias-c1.git\n' "$base" >"$T/consumers.txt"
-  # the variable's name is split: a repo-wide test forbids setting it in scripts
-  BENV=("GIT_CONFIG_""GLOBAL=$T/gitconfig-global")
+  BENV=("GIT_CONFIG_GLOBAL=$T/gitconfig-global")
   bump v0.5.0
   BENV=()
   hasnt "$OUT" "origin URL" "a global insteadOf rewrite is not a tamper ($OUT)"
