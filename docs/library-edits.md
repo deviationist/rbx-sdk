@@ -266,8 +266,9 @@ the sandbox (`lib/sandbox.sh`):
 
 1. It fails closed (exit 30) when `setpriv` has no `--landlock-access`, when
    Landlock is not available, when the test-copy root does not exist (make
-   it once), when `RBX_TESTCOPY_PROTECTED` is unset or empty or has an entry
-   that is empty, not absolute or missing, when the root is inside a
+   it once), when `RBX_TESTCOPY_PROTECTED` is unset or empty, holds a
+   newline, or has an entry that is empty, not absolute or missing, when
+   the root is `/` or inside a
    protected folder or one is inside the root, or when the root's parent is
    not writable by this user (the self-test below would prove nothing).
 2. The root and every protected entry are canonicalised (`realpath -e`).
@@ -281,10 +282,16 @@ the sandbox (`lib/sandbox.sh`):
    `make-sock`, `make-fifo`, `refer`, `truncate`). Writes anywhere else fail
    in the kernel, whatever the code does. The run's temp folder is removed
    when it ends.
-4. Inside, the self-test: a file written in the root's temp folder works; a
-   file or a folder made in the root's parent must be denied, or the script
-   removes it and exits 30. So a script started with the sandbox flag set by
-   hand, or under a `setpriv` that ignores Landlock, stops.
+4. Inside, the sandbox flag alone proves nothing, so everything is checked
+   again (exit 30): the root (canonical, not `/`), the protected list (no
+   newline; each entry absolute and canonical), `TMPDIR` (this run's own
+   folder under `<root>/tmp/`), `no_new_privs` (set by `setpriv` before
+   Landlock), and that this user can write the root's parent (`access(2)`,
+   which Landlock does not mediate). Then the self-test: a file written in
+   the root's temp folder works; a file or a folder made in the root's
+   parent must be denied, or the script removes it and exits 30. So a script
+   started with the sandbox flag set by hand, or under a `setpriv` that
+   ignores Landlock, stops.
 5. Every target goes through `tc_inside_root`: `realpath`, then a walk up
    the parents comparing (device, inode) with the root's, so a symlink out
    of the root fails; then the protected list, the same way.

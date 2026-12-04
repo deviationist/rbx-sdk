@@ -134,13 +134,15 @@ case_tc_landlock_unavailable() {
 
 case_tc_self_test_catches_a_setpriv_that_ignores_landlock() {
   tc_world
-  # Claims Landlock, then runs the command without it.
-  cat >"$TC/fakebin/setpriv" <<'EOF'
+  # Claims Landlock, then runs the command with no_new_privs but no Landlock.
+  local real
+  real=$(command -v setpriv)
+  cat >"$TC/fakebin/setpriv" <<EOF
 #!/bin/bash
-if [ "$1" = --help ]; then echo " --landlock-access <access>"; exit 0; fi
-while [ "$1" != -- ]; do shift; done
+if [ "\$1" = --help ]; then echo " --landlock-access <access>"; exit 0; fi
+while [ "\$1" != -- ]; do shift; done
 shift
-exec "$@"
+exec $real --no-new-privs -- "\$@"
 EOF
   chmod +x "$TC/fakebin/setpriv"
   TC_ENV=(PATH="$TC/fakebin:$PATH")
@@ -151,14 +153,64 @@ EOF
   eq "$(find "$TC/state" -maxdepth 1 -name '.rbx-testcopy-probe*' | wc -l)" 0 "the probe is removed"
 }
 
+# tc_by_hand <setpriv prefix...> -- <env assignments...>: new-work.sh with the
+# sandbox flag set by hand, as if inside; OUT and RC.
+tc_by_hand() {
+  local -a pre=()
+  while [ "$1" != -- ]; do pre+=("$1"); shift; done
+  shift
+  mkdir -p "$TCR/tmp/run.hand/tmp"
+  OUT=$(env -i PATH="$PATH" RBX_TESTCOPY_SANDBOXED=1 RBX_TESTCOPY_DIR="$TCR" \
+    RBX_TESTCOPY_PROTECTED="$TC/live" TMPDIR="$TCR/tmp/run.hand/tmp" "$@" \
+    "${pre[@]}" bash "$TCS/new-work.sh" --base b1 2>&1)
+  RC=$?
+}
+
 case_tc_self_test_catches_the_flag_set_by_hand() {
   tc_world
-  OUT=$(RBX_TESTCOPY_SANDBOXED=1 RBX_TESTCOPY_DIR="$TCR" RBX_TESTCOPY_PROTECTED="$TC/live" TMPDIR="$TCR" \
-    bash "$TCS/new-work.sh" --base b1 2>&1)
-  RC=$?
+  local -a nnp=(setpriv --no-new-privs)
+  # The flag alone: no no_new_privs.
+  tc_by_hand --
   eq "$RC" 30 "the sandbox flag without the sandbox: exit 30"
-  has "$OUT" "Landlock is not in force" "the self-test says why"
+  has "$OUT" "no_new_privs is not set" "it says why"
+  # With no_new_privs but no Landlock: the self-test.
+  tc_by_hand "${nnp[@]}" --
+  eq "$RC" 30 "no_new_privs without Landlock: exit 30"
+  has "$OUT" "was allowed; Landlock is not in force" "the self-test says why"
   eq "$(find "$TC/state" -maxdepth 1 -name '.rbx-testcopy-probe*' | wc -l)" 0 "the probe is removed"
+  # The fail-open a review found: a parent this user cannot write.
+  chmod a-w "$TC/state"
+  tc_by_hand "${nnp[@]}" --
+  chmod u+w "$TC/state"
+  eq "$RC" 30 "the flag by hand with a parent that is not writable: exit 30"
+  has "$OUT" "is not writable by this user" "it says why"
+  # A TMPDIR that is not the run's own.
+  tc_by_hand "${nnp[@]}" -- TMPDIR="$TCR"
+  eq "$RC" 30 "another TMPDIR: exit 30"; has "$OUT" "TMPDIR is not this run's temp folder" "named"
+  # A protected list that is not canonical, or holds a newline.
+  tc_by_hand "${nnp[@]}" -- RBX_TESTCOPY_PROTECTED="$TC/live/../live"
+  eq "$RC" 30 "a protected entry that is not canonical: exit 30"; has "$OUT" "not canonical" "named"
+  tc_by_hand "${nnp[@]}" -- RBX_TESTCOPY_PROTECTED="$TC/live"$'\n'"$TC/music"
+  eq "$RC" 30 "a newline in the protected list inside: exit 30"; has "$OUT" "holds a newline" "named"
+  # A root of /.
+  tc_by_hand "${nnp[@]}" -- RBX_TESTCOPY_DIR=/
+  eq "$RC" 30 "a root of / inside: exit 30"; has "$OUT" "cannot be /" "named"
+}
+
+case_tc_parent_and_root_outside() {
+  tc_world
+  chmod a-w "$TC/state"
+  tcrun new-work.sh --base b1
+  chmod u+w "$TC/state"
+  eq "$RC" 30 "a parent that is not writable: exit 30"
+  has "$OUT" "is not writable by this user" "it says why"
+  OUT=$(env RBX_TESTCOPY_DIR=/ RBX_TESTCOPY_PROTECTED="$TC/live" bash "$TCS/new-work.sh" --base b1 2>&1)
+  RC=$?
+  eq "$RC" 30 "a root of /: exit 30"; has "$OUT" "cannot be /" "named"
+  OUT=$(env RBX_TESTCOPY_DIR="$TCR" RBX_TESTCOPY_PROTECTED="$TC/live"$'\n'"$TC/music" bash "$TCS/new-work.sh" --base b1 2>&1)
+  RC=$?
+  eq "$RC" 30 "a newline in the protected list: exit 30"; has "$OUT" "holds a newline" "named"
+  eq "$(ls -A "$TCR")" "" "nothing made"
 }
 
 case_tc_self_test_denies_a_write_outside_the_root() {

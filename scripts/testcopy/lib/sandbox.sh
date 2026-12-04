@@ -101,6 +101,7 @@ _tc_outside() {
 
   [ -n "${RBX_TESTCOPY_PROTECTED+set}" ] || tc_die 30 "RBX_TESTCOPY_PROTECTED is not set (the folders never to write: the live library's folder, its share folder, the music folders)"
   [ -n "$RBX_TESTCOPY_PROTECTED" ] || tc_die 30 "RBX_TESTCOPY_PROTECTED is empty"
+  case $RBX_TESTCOPY_PROTECTED in *$'\n'*) tc_die 30 "RBX_TESTCOPY_PROTECTED holds a newline" ;; esac
   local -a entries
   IFS=: read -r -a entries <<<"$RBX_TESTCOPY_PROTECTED"
   case $RBX_TESTCOPY_PROTECTED in :* | *: | *::*) tc_die 30 "RBX_TESTCOPY_PROTECTED has an empty entry" ;; esac
@@ -145,19 +146,43 @@ _tc_outside() {
 # ---- inside the sandbox ------------------------------------------------------
 
 _tc_inside() {
-  local probe parent
+  local probe parent entry tmp
+  # The flag alone proves nothing (anyone can set it): everything the outside
+  # set up is checked again, and Landlock must be in force.
   TC_ROOT=${RBX_TESTCOPY_DIR:-}
   { [ -n "$TC_ROOT" ] && [ -d "$TC_ROOT" ] && [ "$(realpath -e -- "$TC_ROOT")" = "$TC_ROOT" ]; } ||
     tc_die 30 "inside the sandbox without a canonical RBX_TESTCOPY_DIR"
-  IFS=: read -r -a TC_PROTECTED <<<"${RBX_TESTCOPY_PROTECTED:-}"
-  [ "${#TC_PROTECTED[@]}" -gt 0 ] || tc_die 30 "inside the sandbox without a protected list"
+  [ "$TC_ROOT" != / ] || tc_die 30 "the test-copy root cannot be /"
+  case ${RBX_TESTCOPY_PROTECTED:-} in
+    '') tc_die 30 "inside the sandbox without a protected list" ;;
+    *$'\n'*) tc_die 30 "RBX_TESTCOPY_PROTECTED holds a newline" ;;
+    :* | *: | *::*) tc_die 30 "RBX_TESTCOPY_PROTECTED has an empty entry" ;;
+  esac
+  IFS=: read -r -a TC_PROTECTED <<<"$RBX_TESTCOPY_PROTECTED"
+  for entry in "${TC_PROTECTED[@]}"; do
+    case $entry in /*) ;; *) tc_die 30 "RBX_TESTCOPY_PROTECTED: '$entry' is not absolute" ;; esac
+    [ "$(realpath -e -- "$entry" 2>/dev/null)" = "$entry" ] ||
+      tc_die 30 "RBX_TESTCOPY_PROTECTED: '$entry' is missing or not canonical"
+  done
+  # The run's own temp folder, as the outside made it.
+  tmp=$(realpath -e -- "${TMPDIR:-/nonexistent}" 2>/dev/null) || tmp=""
+  if [ -z "$tmp" ] || [ "$tmp" != "${TMPDIR:-}" ] || ! [[ $tmp == "$TC_ROOT"/tmp/run.*/tmp ]] ||
+    [[ ${tmp#"$TC_ROOT"/tmp/run.} == */*/* ]]; then
+    tc_die 30 "TMPDIR is not this run's temp folder under $TC_ROOT/tmp"
+  fi
+  # setpriv sets no_new_privs before it applies Landlock.
+  grep -qE '^NoNewPrivs:[[:space:]]+1$' /proc/self/status ||
+    tc_die 30 "no_new_privs is not set: this is not the sandbox setpriv made"
+  # access(2) is not mediated by Landlock, so this sees the user's own
+  # rights: the parent must be writable for the self-test to prove anything.
+  parent=$(dirname -- "$TC_ROOT")
+  [ -w "$parent" ] || tc_die 30 "the root's parent folder $parent is not writable by this user, so the sandbox self-test could not prove a write outside the root is denied"
   umask 077
 
   # The self-test: a write inside the root works, one beside it is denied.
   probe="$TMPDIR/.rbx-testcopy-probe"
   { : >"$probe" && rm -f -- "$probe"; } 2>/dev/null ||
     tc_die 30 "sandbox self-test: cannot write inside the root ($TMPDIR)"
-  parent=$(dirname -- "$TC_ROOT")
   probe="$parent/.rbx-testcopy-probe.$$.$RANDOM"
   if (: >"$probe") 2>/dev/null; then
     rm -f -- "$probe"
