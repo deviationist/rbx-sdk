@@ -1859,9 +1859,10 @@ checksum = "10.0.1abcdef"' "crates.io source and a checksum"
 case_git_env() {
   has "$(grep -n 'GIT_TERMINAL_PROMPT=0' "$SCRIPTS/lib/common.sh")" "export GIT_TERMINAL_PROMPT=0" "common.sh exports GIT_TERMINAL_PROMPT=0"
   has "$(grep -n 'GIT_TERMINAL_PROMPT=0' "$SCRIPTS/../Makefile")" "export GIT_TERMINAL_PROMPT=0" "the Makefile exports GIT_TERMINAL_PROMPT=0"
-  # No script may drop the machine's git settings (the runner's own line excepted).
+  # No script may drop the machine's git settings. The tests are excepted: the
+  # runner isolates itself, and a case may point one child at a test config.
   local hits
-  hits="$(grep -rnE 'GIT_CONFIG_(GLOBAL|NOSYSTEM)' "$SCRIPTS" | grep -v "^$HERE/run.sh:" | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' || true)"
+  hits="$(grep -rnE 'GIT_CONFIG_(GLOBAL|NOSYSTEM)' "$SCRIPTS" | grep -v "^$HERE/" | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' || true)"
   eq "$hits" "" "no script sets GIT_CONFIG_GLOBAL or GIT_CONFIG_NOSYSTEM"
 }
 
