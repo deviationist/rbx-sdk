@@ -144,13 +144,27 @@ pub fn add_track(master_db: &Path, local_path: &Path, options: &AddTrackOptions)
 
 /// [`add_track`] past the access check, with the installed library's paths
 /// given (a test names one without touching the environment).
+///
+/// Every upstream call is guarded at its step, so a panic there is `failed`
+/// with what the step knows of the library. A panic anywhere else is caught
+/// here too: `failed`, `internal`, and `library_changed: true`, since where
+/// it happened is not known. Nothing unwinds out of `add_track`.
 pub(crate) fn add_with(
     master_db: &Path,
     local_path: &Path,
     options: &AddTrackOptions,
     installed: &[PathBuf],
 ) -> AddOutcome {
-    outcome(local_path, run(master_db, local_path, options, installed))
+    outcome(
+        local_path,
+        caught(|| run(master_db, local_path, options, installed)),
+    )
+}
+
+/// Runs an add; a panic that escaped every step's own guard is `failed`
+/// (`internal`) with `library_changed: true`.
+fn caught(add: impl FnOnce() -> Result<Added, Stop>) -> Result<Added, Stop> {
+    guard("adding the track", add).unwrap_or_else(|e| Err(fail_library(&e, true)))
 }
 
 fn outcome(local_path: &Path, result: Result<Added, Stop>) -> AddOutcome {
@@ -255,15 +269,50 @@ fn check_target(master_db: &Path, installed: &[PathBuf]) -> Result<PathBuf, Stop
         .map_err(|e| refuse(AddRefusalReason::TargetUnsafe, e.to_string()))?;
     let share = folder.join("share");
     match fs::symlink_metadata(&share) {
-        Ok(meta) if meta.file_type().is_dir() => Ok(share),
-        _ => Err(refuse(
-            AddRefusalReason::ShareMissing,
-            format!(
-                "{} is not a folder: make the library's share folder first",
-                share.display()
-            ),
-        )),
+        Ok(meta) if meta.file_type().is_dir() => {}
+        _ => {
+            return Err(refuse(
+                AddRefusalReason::ShareMissing,
+                format!(
+                    "{} is not a folder: make the library's share folder first",
+                    share.display()
+                ),
+            ))
+        }
     }
+    plain_share_folders(&share)?;
+    Ok(share)
+}
+
+/// The share's folders an add writes under (`PIONEER`, `PIONEER/Artwork`,
+/// `PIONEER/USBANLZ`), where they exist, are plain folders: not a link,
+/// which upstream's import (the artwork) would write through, and not a
+/// file. One that does not exist is made later, under the share.
+fn plain_share_folders(share: &Path) -> Result<(), Stop> {
+    for name in ["PIONEER", "PIONEER/Artwork", "PIONEER/USBANLZ"] {
+        let at = share.join(name);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(refuse(
+                    AddRefusalReason::TargetUnsafe,
+                    format!(
+                        "{} is not a plain folder (a link or a file): nothing is written \
+                         through it",
+                        at.display()
+                    ),
+                ))
+            }
+            Err(e) => {
+                return Err(refuse(
+                    AddRefusalReason::TargetUnsafe,
+                    format!("{} cannot be read: {e}", at.display()),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The target has one hard link: a write through it would otherwise change
@@ -315,6 +364,17 @@ fn stored_path(local_path: &Path, map: Option<&PathMap>) -> Result<LibraryPathFo
             format!("{} is not UTF-8", local_path.display()),
         ));
     };
+    // The library and the path map read `\` as a folder separator, so a name
+    // holding one would be stored as another path than the file's.
+    if !cfg!(windows) && text.contains('\\') {
+        return Err(refuse(
+            AddRefusalReason::Unreadable,
+            format!(
+                "{text} contains a backslash, which the library reads as a folder separator: \
+                 it cannot be stored as given"
+            ),
+        ));
+    }
     let empty = PathMap::default();
     let stored = map.unwrap_or(&empty).library_path_for(text);
     let local_name = file_name_of(&crate::path_map::normalize(text)).to_string();
@@ -441,7 +501,37 @@ struct Analysed {
     key_name: Option<String>,
     /// The table is empty: `ensure_detected_key` makes the row first.
     make_key_row: bool,
-    key_note: Option<KeyNote>,
+    /// Why the analysed key will not be on the track; worded at the end,
+    /// against the key the track ends on.
+    key_note: Option<PendingNote>,
+}
+
+/// A key note before the track's final key is known.
+#[derive(Clone)]
+struct PendingNote {
+    reason: KeyNoteReason,
+    /// The analysed key's classic name.
+    detected: Option<String>,
+    /// What the analysis found, in words.
+    found: String,
+}
+
+impl PendingNote {
+    /// The note, worded against `key`, the name of the track's key row as
+    /// read back: never "no key" when the track has one (from its tag).
+    fn worded(self, key: Option<&str>) -> KeyNote {
+        let then = match key {
+            Some(key) => format!(
+                "the analysed key is not written; the track keeps the key its tag gave, {key}"
+            ),
+            None => "no key is written".to_string(),
+        };
+        KeyNote {
+            reason: self.reason,
+            detected: self.detected,
+            message: format!("{}: {then}", self.found),
+        }
+    }
 }
 
 /// Step 6: the analysis, before anything is written.
@@ -540,7 +630,7 @@ fn analyse(
 fn analysed_key(
     outcome: Option<StepOutcome<crate::model::KeyResult>>,
     keys: &LibraryKeys,
-) -> Result<(Option<String>, bool, Option<KeyNote>), Stop> {
+) -> Result<(Option<String>, bool, Option<PendingNote>), Stop> {
     Ok(match outcome {
         Some(StepOutcome::Ok(found)) => {
             let key = Key {
@@ -552,11 +642,11 @@ fn analysed_key(
             } else if let Some(row) = keys.row_for(key) {
                 (Some(row.name.clone()), false, None)
             } else {
-                let note = KeyNote {
+                let note = PendingNote {
                     reason: KeyNoteReason::NoMatchingRow,
-                    message: format!(
+                    found: format!(
                         "the analysis found {} ({}), and the library has no key row for it in \
-                         any notation: no key written",
+                         any notation",
                         found.name, found.camelot
                     ),
                     detected: Some(found.name),
@@ -567,10 +657,10 @@ fn analysed_key(
         Some(StepOutcome::NotFound { reason }) => (
             None,
             false,
-            Some(KeyNote {
+            Some(PendingNote {
                 reason: KeyNoteReason::NotDetected,
                 detected: None,
-                message: format!("the analysis found no key: {reason}"),
+                found: format!("the analysis found no key ({reason})"),
             }),
         ),
         Some(StepOutcome::Failed { message }) => {
@@ -587,22 +677,6 @@ fn analysed_key(
 /// One text value of the first row, or `None`.
 fn first(rows: &[Vec<Option<String>>], at: usize) -> Option<String> {
     rows.first().and_then(|row| row.get(at).cloned().flatten())
-}
-
-/// The live `djmdKey` row named exactly `name` that most tracks use, other
-/// than `except`.
-fn key_row_named(lib: &rbl_db::Library, name: &str, except: &str) -> Result<Option<String>, Stop> {
-    let found = text_rows!(
-        lib.connection(),
-        "SELECT CAST(k.ID AS TEXT) FROM djmdKey k \
-         LEFT JOIN djmdContent c ON c.KeyID = k.ID AND c.rb_local_deleted = 0 \
-         WHERE k.ScaleName = ?1 AND k.rb_local_deleted = 0 AND k.ID <> ?2 \
-         GROUP BY k.ID ORDER BY COUNT(c.ID) DESC, k.ID LIMIT 1",
-        [name, except],
-        1
-    )
-    .map_err(|e| fail_library(&e, true))?;
-    Ok(first(&found, 0))
 }
 
 /// Every `djmdKey` id, live or not: the snapshot of step 7.
@@ -662,79 +736,80 @@ fn one_row(what: &str, changed: Result<usize, impl std::fmt::Display>) -> Result
 
 /// Step 9, inside the transaction: the stored path and the tag key's row.
 /// Gives whether `FolderPath` was rewritten.
+///
+/// The tag's key: a live row that held the same key before the import, in
+/// any notation, is the track's (the one named in the library's notation
+/// first, then the one most tracks use); the row the import made for the
+/// tag, if it made one, is then deleted. Only when the library held the key
+/// in no notation is the import's row kept, named in the library's
+/// notation: a row is made only for a key the library is missing.
 fn fix_row(
-    writer: &mut rbl_db::write::Writer,
+    lib: &rbl_db::Library,
     id: &str,
     stored: &str,
     tag_key: Option<(Key, String)>,
+    keys: &LibraryKeys,
     known_keys: &HashSet<String>,
 ) -> Result<bool, Stop> {
-    let read_back = writer
-        .library()
-        .stored_path(id)
+    let read_back = guard("reading the imported path back", || lib.stored_path(id))
+        .map_err(|e| fail_library(&e, true))?
         .map_err(|e| fail_db("reading the imported path back", &e, true))?
         .ok_or_else(|| broken(format!("the imported track {id} is not there")))?
         .folder_path;
     let rewritten = read_back != stored;
     if rewritten {
-        let changed = writer.library().connection().execute(
+        let changed = lib.connection().execute(
             "UPDATE djmdContent SET FolderPath = ?1 \
              WHERE ID = ?2 AND FolderPath = ?3 AND rb_local_deleted = 0",
             (stored, id, read_back.as_str()),
         );
         one_row("storing the mapped path", changed)?;
     }
-    let Some((_, wanted)) = tag_key else {
+    let Some((key, wanted)) = tag_key else {
         return Ok(rewritten);
     };
-    let (_, imported_key) = imported_row(writer.library(), id)?;
+    let (_, imported_key) = imported_row(lib, id)?;
     let Some(k) = imported_key else {
         return Ok(rewritten);
     };
-    let k_name = key_name_of(writer.library(), &k)?.unwrap_or_default();
-    if k_name == wanted {
-        return Ok(rewritten);
-    }
     let made_by_import = !known_keys.contains(&k);
-    let target = match key_row_named(writer.library(), &wanted, &k)? {
-        Some(existing) => Some(existing),
+    match keys.row_holding(key) {
+        // The track is on the library's own row of the key already.
+        Some(row) if row.id == k => {}
+        Some(row) => {
+            if key_name_of(lib, &row.id)?.is_none() {
+                return Err(broken(format!("the key row {} is not there", row.id)));
+            }
+            let changed = lib.connection().execute(
+                "UPDATE djmdContent SET KeyID = ?1 \
+                 WHERE ID = ?2 AND KeyID = ?3 AND rb_local_deleted = 0",
+                (row.id.as_str(), id, k.as_str()),
+            );
+            one_row("pointing the track at the library's key row", changed)?;
+            if made_by_import {
+                let changed = lib.connection().execute(
+                    "DELETE FROM djmdKey WHERE ID = ?1 \
+                     AND NOT EXISTS (SELECT 1 FROM djmdContent WHERE KeyID = ?1)",
+                    [k.as_str()],
+                );
+                one_row("removing the key row the import made", changed)?;
+            }
+        }
+        // The library held the key in no notation: the import's row is the
+        // new one, named in the library's notation.
         None if made_by_import => {
-            let changed = writer.library().connection().execute(
-                "UPDATE djmdKey SET ScaleName = ?1 WHERE ID = ?2 AND ScaleName = ?3",
-                (wanted.as_str(), k.as_str(), k_name.as_str()),
-            );
-            one_row(
-                "naming the tag's key row in the library's notation",
-                changed,
-            )?;
-            None
+            let k_name = key_name_of(lib, &k)?.unwrap_or_default();
+            if k_name != wanted {
+                let changed = lib.connection().execute(
+                    "UPDATE djmdKey SET ScaleName = ?1 WHERE ID = ?2 AND ScaleName = ?3",
+                    (wanted.as_str(), k.as_str(), k_name.as_str()),
+                );
+                one_row("naming the new key row in the library's notation", changed)?;
+            }
         }
-        None => {
-            writer
-                .ensure_detected_key(&wanted)
-                .map_err(|e| fail_db("making the tag's key row", &e, true))?;
-            Some(
-                key_row_named(writer.library(), &wanted, &k)?.ok_or_else(|| {
-                    broken(format!("no key row named `{wanted}` after making it"))
-                })?,
-            )
-        }
-    };
-    if let Some(target) = target {
-        let changed = writer.library().connection().execute(
-            "UPDATE djmdContent SET KeyID = ?1 \
-             WHERE ID = ?2 AND KeyID = ?3 AND rb_local_deleted = 0",
-            (target.as_str(), id, k.as_str()),
-        );
-        one_row("pointing the track at the key row", changed)?;
-        if made_by_import {
-            let changed = writer.library().connection().execute(
-                "DELETE FROM djmdKey WHERE ID = ?1 \
-                 AND NOT EXISTS (SELECT 1 FROM djmdContent WHERE KeyID = ?1)",
-                [k.as_str()],
-            );
-            one_row("removing the key row the import made", changed)?;
-        }
+        // A row the import found holds the tag's key by its name, so it is
+        // in the snapshot: not reached.
+        None => {}
     }
     Ok(rewritten)
 }
@@ -755,9 +830,11 @@ fn author(
     stored: &str,
     analysed: &Analysed,
 ) -> Result<(Authored, PathBuf), Stop> {
-    let relative = writer
-        .analysis_data_path_for(id)
-        .map_err(|e| fail_db("finding the analysis path", &e, true))?;
+    let relative = guard("finding the analysis path", || {
+        writer.analysis_data_path_for(id)
+    })
+    .map_err(|e| fail_library(&e, true))?
+    .map_err(|e| fail_db("finding the analysis path", &e, true))?;
     let dat = summary::under_share(share, &relative).map_err(|e| fail_library(&e, true))?;
     let ppth = rbl_anlz::share_tree_ppth(stored);
     let files = guard("authoring the analysis files", || {
@@ -833,22 +910,24 @@ fn write_analysis(
     }
     if analysed.make_key_row {
         if let Some(name) = &analysed.key_name {
-            writer
-                .ensure_detected_key(name)
-                .map_err(|e| fail_db("making the analysed key's row", &e, true))?;
+            guard("making the analysed key's row", || {
+                writer.ensure_detected_key(name)
+            })
+            .map_err(|e| fail_library(&e, true))?
+            .map_err(|e| fail_db("making the analysed key's row", &e, true))?;
         }
     }
-    let changed = writer
-        .set_analysis(
-            id,
-            &rbl_db::write::AnalysisWrite {
-                bpm_x100: analysed.bpm_x100,
-                key: analysed.key_name.as_deref(),
-                analysis_path: &authored.relative,
-                length_sec: Some(analysed.length_sec),
-            },
-        )
-        .map_err(|e| fail_db("registering the analysis", &e, true))?;
+    let registration = rbl_db::write::AnalysisWrite {
+        bpm_x100: analysed.bpm_x100,
+        key: analysed.key_name.as_deref(),
+        analysis_path: &authored.relative,
+        length_sec: Some(analysed.length_sec),
+    };
+    let changed = guard("registering the analysis", || {
+        writer.set_analysis(id, &registration)
+    })
+    .map_err(|e| fail_library(&e, true))?
+    .map_err(|e| fail_db("registering the analysis", &e, true))?;
     if changed.rows != 1 {
         return Err(broken(format!(
             "registering the analysis changed {} rows, not one",
@@ -885,6 +964,7 @@ fn write(
     stored: &str,
     passphrase: Option<&String>,
     tag_key: Option<(Key, String)>,
+    keys: &LibraryKeys,
     analysed: Option<&Analysed>,
 ) -> Result<(String, bool, Option<Authored>), Stop> {
     // Step 7.
@@ -919,8 +999,8 @@ fn write(
         .map_err(|e| fail_library(&e, false))?,
     )?;
     for path in [Path::new(stored), local_path] {
-        if let Some(existing) = writer
-            .track_id_at(path)
+        if let Some(existing) = guard("looking the path up", || writer.track_id_at(path))
+            .map_err(|e| fail_library(&e, false))?
             .map_err(|e| fail_db("looking the path up", &e, false))?
         {
             return Err(Stop::Refused {
@@ -936,8 +1016,8 @@ fn write(
     let known_keys = key_ids(writer.library())?;
 
     // Step 8. From here on the library may have changed.
-    let id = writer
-        .import_file(local_path)
+    let id = guard("importing the file", || writer.import_file(local_path))
+        .map_err(|e| fail_library(&e, true))?
         .map_err(|e| fail_db("importing the file", &e, true))?;
 
     // Step 9, in one transaction.
@@ -946,7 +1026,7 @@ fn write(
         .connection()
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| broken(format!("starting the transaction: {e}")))?;
-    match fix_row(&mut writer, &id, stored, tag_key, &known_keys) {
+    match fix_row(writer.library(), &id, stored, tag_key, keys, &known_keys) {
         Ok(rewritten) => {
             writer
                 .library()
@@ -1084,6 +1164,7 @@ fn run(
         &stored.path,
         options.passphrase.as_ref(),
         tag_key,
+        &library.keys,
         analysed.as_ref(),
     )?;
     let (row, length_sec, files) = read_back(
@@ -1117,8 +1198,11 @@ fn run(
         files,
         bpm: analysed.as_ref().map(|a| a.bpm),
         bpm_x100: analysed.as_ref().map(|a| a.bpm_x100),
+        key_note: analysed
+            .as_ref()
+            .and_then(|a| a.key_note.clone())
+            .map(|note| note.worded(row.key_name.as_deref())),
         key: row.key_name,
-        key_note: analysed.as_ref().and_then(|a| a.key_note.clone()),
         spelling_note: library.spelling,
         length_sec,
         beats: analysed
@@ -1138,6 +1222,22 @@ mod tests {
     use crate::testing::{
         click_track, fixture_library, write_wav_16, LibrarySpec, FIXTURE_PASSPHRASE,
     };
+
+    /// A panic that escapes a step is an outcome, never an unwind.
+    #[test]
+    fn a_panic_is_a_failure_that_says_the_library_may_have_changed() {
+        let result = caught(|| std::panic::panic_any("boom in upstream"));
+        let AddOutcome::Failed(f) = outcome(Path::new("/music/a.wav"), result) else {
+            panic!("not a failure");
+        };
+        assert_eq!(f.error.kind, ErrorKind::Internal);
+        assert!(
+            f.error.message.contains("boom in upstream"),
+            "{}",
+            f.error.message
+        );
+        assert!(f.library_changed);
+    }
 
     #[test]
     fn the_step_7_guard_refuses_any_computed_mapping() {

@@ -228,6 +228,28 @@ impl LibraryKeys {
         }
     }
 
+    /// The row a tag's key goes to: a row holding the same key in any
+    /// notation, the one named in the library's notation first, then the
+    /// one most tracks use, then the first in order. `None` when the library
+    /// has the key in no notation (only then is a row made).
+    pub(crate) fn row_holding(&self, key: Key) -> Option<&KeyRow> {
+        let notation = self.notation();
+        let mut best: Option<(&KeyRow, (bool, u64))> = None;
+        for row in &self.rows {
+            let Some((found, written)) = parse_key(&row.name) else {
+                continue;
+            };
+            if found != key {
+                continue;
+            }
+            let rank = (written == notation, row.tracks);
+            if best.as_ref().is_none_or(|(_, held)| rank > *held) {
+                best = Some((row, rank));
+            }
+        }
+        best.map(|(row, _)| row)
+    }
+
     /// The row an analysed key goes to: a row with the same tonic and mode,
     /// whatever notation its name uses; of several, the one most tracks use,
     /// then one in the library's notation, then the first in order.
@@ -510,6 +532,33 @@ mod tests {
         assert_eq!(rows(&[("8A", 3), ("Am", 1)]).name_for(b_flat_minor), "3A");
         // Empty: classic, rekordbox's spelling.
         assert_eq!(rows(&[]).name_for(b_flat_minor), "Bbm");
+    }
+
+    #[test]
+    fn a_tags_key_goes_to_the_librarys_row_in_its_own_notation_first() {
+        let a_minor = key(9, true);
+        // The library's notation first, whatever the track counts.
+        let camelot = rows(&[("Am", 1), ("8A", 9), ("5B", 3)]);
+        assert_eq!(camelot.row_holding(a_minor).unwrap().name, "8A");
+        let classic = rows(&[("Am", 1), ("8A", 2), ("Em", 9)]);
+        assert_eq!(classic.row_holding(a_minor).unwrap().name, "Am");
+        // In the other notation when it is the only row of the key.
+        assert_eq!(
+            rows(&[("Am", 4), ("3A", 1)])
+                .row_holding(key(10, true))
+                .unwrap()
+                .name,
+            "3A"
+        );
+        // Of two in the library's notation, the one more tracks use.
+        assert_eq!(
+            rows(&[("A#m", 1), ("Bbm", 3), ("Em", 1)])
+                .row_holding(key(10, true))
+                .unwrap()
+                .name,
+            "Bbm"
+        );
+        assert!(rows(&[("Em", 1)]).row_holding(a_minor).is_none());
     }
 
     #[test]

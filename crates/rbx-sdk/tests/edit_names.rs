@@ -131,12 +131,32 @@ fn the_same_key_in_another_notation_uses_the_existing_row() {
     tag_case(&["8A", "3A"], "A#m", "3A", &[]);
 }
 
-/// The tag names a row the library has, in the other notation: the import
-/// takes that row, the track goes to a new row in the library's notation,
-/// and the row the tag named stays.
+/// The tag names a row the library has in the other notation, and the
+/// library has no row of that key in its own: the track stays on the row
+/// the tag named, and no row is made (a row is made only for a missing key).
 #[test]
-fn a_tag_naming_a_row_in_the_other_notation_gets_a_row_in_the_librarys() {
-    tag_case(&["Am", "Gm", "Dm", "3A"], "3A", "Bbm", &["Bbm"]);
+fn a_tag_naming_the_only_row_of_its_key_stays_on_it_in_any_notation() {
+    tag_case(&["Am", "Gm", "Dm", "3A"], "3A", "3A", &[]);
+    tag_case(&["Am", "Gm", "Dm", "3A"], "Bbm", "3A", &[]);
+    tag_case(&CAMELOT_AND_BBM, "Bbm", "Bbm", &[]);
+}
+
+const CAMELOT_AND_BBM: [&str; 4] = ["8A", "6A", "7A", "Bbm"];
+
+/// Two rows of one key, `Am` on one track and `8A` on the rest (a Camelot
+/// library): a tag `Am` names the `Am` row, and the track goes to `8A`, the
+/// row in the library's notation. `Am` is kept: it was there before.
+#[test]
+fn of_two_rows_of_the_key_the_one_in_the_librarys_notation_wins() {
+    let mut spec = keyed(&["8A"]);
+    spec.tracks[0].key = Some("Am".into());
+    let lib = library(&spec);
+    let before = key_names(&lib.copy());
+    assert_eq!(before, ["8A", "Am"]);
+    let local = tagged(&lib, "am.mp3", "Am");
+    let a = added(add_track(&lib.master, &local, &row_only(None)));
+    assert_eq!(a.key.as_deref(), Some("8A"));
+    rows_are(&lib, &before, &[]);
 }
 
 #[test]
@@ -154,6 +174,41 @@ fn a_tag_that_is_not_a_key_is_refused_before_anything_is_written() {
         );
     }
     assert_eq!(lib.state(), before);
+}
+
+/// The analysed key has no row and the tag's key does: the track keeps the
+/// tag's key, and the note says so rather than "no key".
+#[test]
+fn the_key_note_never_contradicts_the_key_written() {
+    let lib = library(&keyed(&["Gm", "Dm", "Em", "Bbm"]));
+    let before = key_names(&lib.copy());
+    let samples = edit_common::click_a_minor_samples(120.0, 20.0);
+    let aiff = Tag::new(4)
+        .text("TKEY", "Bbm")
+        .in_aiff(&edit_common::aiff_bytes(&samples));
+    let local = lib.audio.join("tagged.aiff");
+    std::fs::write(&local, aiff).unwrap();
+    let a = added(add_track(&lib.master, &local, &granted(None)));
+    assert_eq!(a.key.as_deref(), Some("Bbm"));
+    let note = a.key_note.unwrap();
+    assert_eq!(note.reason, KeyNoteReason::NoMatchingRow);
+    assert_eq!(note.detected.as_deref(), Some("Am"));
+    assert!(
+        note.message.contains("keeps the key its tag gave, Bbm"),
+        "{}",
+        note.message
+    );
+    assert!(
+        !note.message.contains("no key is written"),
+        "{}",
+        note.message
+    );
+    rows_are(&lib, &before, &[]);
+    // Without a tag, the same note ends in "no key is written".
+    let bare = click_a_minor_wav(&lib.audio.join("bare.wav"), 120.0, 20.0);
+    let b = added(add_track(&lib.master, &bare, &granted(None)));
+    assert_eq!(b.key, None);
+    assert!(b.key_note.unwrap().message.ends_with("no key is written"));
 }
 
 /// A tag key and an analysed key on one add (an AIFF, whose ID3 chunk

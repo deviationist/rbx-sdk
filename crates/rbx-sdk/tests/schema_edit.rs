@@ -97,7 +97,7 @@ fn added_key_note() -> Added {
             reason: KeyNoteReason::NoMatchingRow,
             detected: Some("Am".into()),
             message: "the analysis found Am (8A), and the library has no key row for it in any \
-                      notation: no key written"
+                      notation: no key is written"
                 .into(),
         }),
         spelling_note: None,

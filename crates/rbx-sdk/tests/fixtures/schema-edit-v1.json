@@ -82,7 +82,7 @@
       "key": null,
       "key_note": {
         "detected": "Am",
-        "message": "the analysis found Am (8A), and the library has no key row for it in any notation: no key written",
+        "message": "the analysis found Am (8A), and the library has no key row for it in any notation: no key is written",
         "reason": "no_matching_row"
       },
       "length_sec": 90,

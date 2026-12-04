@@ -534,14 +534,30 @@ fn folders_the_library_spells_another_way_are_reported_not_changed() {
     );
 }
 
+/// Puts a folder's mode back on drop, so a failed assertion leaves a
+/// removable temp folder.
+struct Mode(PathBuf, u32);
+impl Drop for Mode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
 /// A failure after the import is `failed` with `library_changed`: here the
-/// analysis folder cannot be made (the share's `PIONEER` is a file), so the
-/// row is in and its analysis columns are not.
+/// analysis folder cannot be made (`USBANLZ` is not writable), so the row
+/// is in and its analysis columns are not.
 #[test]
 fn a_failure_after_the_import_says_the_library_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        eprintln!("running as root, a folder's mode does not stop a write: not run");
+        return;
+    }
     let lib = library(&LibrarySpec::default());
-    fs::remove_dir_all(lib.share.join("PIONEER")).unwrap();
-    fs::write(lib.share.join("PIONEER"), b"in the way").unwrap();
+    let usbanlz = lib.share.join("PIONEER/USBANLZ");
+    fs::set_permissions(&usbanlz, fs::Permissions::from_mode(0o500)).unwrap();
+    let _restore = Mode(usbanlz.clone(), 0o755);
     let local = click_wav(&lib.audio.join("f.wav"), 120.0, 12.0);
     let map = map_to_audio(&lib, "/Volumes/Music");
     let f = failed(add_track(&lib.master, &local, &granted(Some(&map))));
@@ -566,6 +582,99 @@ fn a_failure_after_the_import_says_the_library_changed() {
     let snap = copy.row_snapshot(&details.summary.id).unwrap();
     assert_eq!(snap.analysed, None);
     assert_eq!(snap.analysis_data_path, None);
+}
+
+/// The share's folders an add writes under must be plain folders: a link
+/// (which the import's artwork would be written through) or a file is
+/// refused before anything is written.
+#[test]
+fn a_link_or_a_file_under_the_share_is_refused() {
+    let lib = library(&LibrarySpec::default());
+    let local = click_wav(&lib.audio.join("s.wav"), 120.0, 12.0);
+    let outside = lib.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let pioneer = lib.share.join("PIONEER");
+    let cases: [(&str, bool); 4] = [
+        ("PIONEER", true),
+        ("PIONEER/Artwork", true),
+        ("PIONEER/USBANLZ", true),
+        ("PIONEER/USBANLZ", false),
+    ];
+    for (name, link) in cases {
+        if fs::symlink_metadata(&pioneer).is_ok() {
+            fs::remove_dir_all(&pioneer).unwrap();
+        }
+        fs::create_dir_all(pioneer.join("USBANLZ")).unwrap();
+        let at = lib.share.join(name);
+        if at.exists() {
+            fs::remove_dir_all(&at).unwrap();
+        }
+        if link {
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+        } else {
+            fs::write(&at, b"a file").unwrap();
+        }
+        let before = lib.state();
+        let r = refused(add_track(&lib.master, &local, &granted(None)));
+        assert_eq!(
+            r.reason,
+            AddRefusalReason::TargetUnsafe,
+            "{name}: {}",
+            r.message
+        );
+        assert!(r.message.contains("not a plain folder"), "{}", r.message);
+        assert_eq!(lib.state(), before, "{name}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{name}");
+        if link {
+            fs::remove_file(&at).unwrap();
+        }
+    }
+}
+
+/// A path the import already holds as a row (added without a map), added
+/// again through a map: refused before the import, not a failure after it.
+#[test]
+fn a_file_already_in_at_its_local_path_is_refused_when_mapped() {
+    let lib = library(&LibrarySpec::default());
+    let local = click_wav(&lib.audio.join("twice.wav"), 120.0, 12.0);
+    let first = added(add_track(&lib.master, &local, &row_only(None)));
+    assert_eq!(first.stored_path, local.to_string_lossy());
+    let before = lib.state();
+    let map = map_to_audio(&lib, "/Volumes/Music");
+    let r = refused(add_track(&lib.master, &local, &row_only(Some(&map))));
+    assert_eq!(
+        r.reason,
+        AddRefusalReason::AlreadyInLibrary,
+        "{}",
+        r.message
+    );
+    assert_eq!(r.ids, std::slice::from_ref(&first.id));
+    assert_eq!(lib.state(), before);
+}
+
+/// A local path that is not UTF-8, or that holds a backslash (read as a
+/// folder separator by the library), cannot be stored as given: refused
+/// `unreadable` before anything is written.
+#[test]
+fn a_path_that_cannot_be_stored_as_given_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let lib = library(&LibrarySpec::default());
+    let samples = rbx_sdk::testing::click_track(120.0, 8.0, 44_100);
+    let not_utf8 = lib.audio.join(std::ffi::OsStr::from_bytes(b"caf\xe9.wav"));
+    let backslash = lib.audio.join("left\\right.wav");
+    for path in [&not_utf8, &backslash] {
+        edit_common::wav(path, &samples);
+        assert!(path.is_file());
+    }
+    let before = lib.state();
+    for (path, says) in [(&not_utf8, "not UTF-8"), (&backslash, "backslash")] {
+        for options in [granted(None), row_only(None)] {
+            let r = refused(add_track(&lib.master, path, &options));
+            assert_eq!(r.reason, AddRefusalReason::Unreadable, "{}", r.message);
+            assert!(r.message.contains(says), "{}", r.message);
+        }
+    }
+    assert_eq!(lib.state(), before);
 }
 
 /// A failure before the import changes nothing: a decode failure, and a
