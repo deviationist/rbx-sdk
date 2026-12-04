@@ -11,10 +11,12 @@
 //!
 //! The run: take-base, new-work, add, pack, a simulated return (the outbox's
 //! library copied to `returned/`), compare-returned (no difference),
-//! discard-work. Before and after, every entry of the three stand-ins is
-//! stat'ed (size, mtime, `ctime_ns`, inode, link count) and read, and an
-//! inotify watch on them must see no write; no output names the live
-//! stand-in or the music folder, so the `RB_*` values were ignored.
+//! discard-work. Before and after, every entry of the test's temp folder but
+//! the test-copy root (the three stand-ins, the root's parent, the
+//! passphrase file, the `--audio` file) is stat'ed (size, mtime, `ctime_ns`,
+//! inode, link count, mode) and read, and an inotify watch on all of it must
+//! see no write; no output names the live stand-in or the music folder, so
+//! the `RB_*` values were ignored.
 //!
 //! Linux only. Needs `setpriv` with Landlock: without it the scripts exit 30
 //! and this test fails; it does not skip.
@@ -53,9 +55,17 @@ fn scripts() -> PathBuf {
 type Snapshot = BTreeMap<PathBuf, (u64, i128, i128, u64, u64, u32, Vec<u8>)>;
 
 fn snapshot(dir: &Path) -> Snapshot {
+    snapshot_except(dir, None)
+}
+
+/// [`snapshot`], leaving out `skip` and everything under it.
+fn snapshot_except(dir: &Path, skip: Option<&Path>) -> Snapshot {
     let mut out = Snapshot::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(at) = stack.pop() {
+        if Some(at.as_path()) == skip {
+            continue;
+        }
         let m = fs::symlink_metadata(&at).unwrap();
         let bytes = if m.is_file() {
             fs::read(&at).unwrap()
@@ -91,7 +101,8 @@ struct Watch {
 }
 
 impl Watch {
-    fn new(roots: &[&Path]) -> Self {
+    /// Every folder under `dir` but `skip` and what is under it.
+    fn new(dir: &Path, skip: &Path) -> Self {
         let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
         let writes = WatchFlags::MODIFY
             | WatchFlags::ATTRIB
@@ -103,12 +114,10 @@ impl Watch {
             | WatchFlags::DELETE_SELF
             | WatchFlags::MOVE_SELF;
         let mut folders = Vec::new();
-        for root in roots {
-            for (path, _) in snapshot(root) {
-                if path.is_dir() {
-                    inotify::add_watch(&fd, &path, writes).unwrap();
-                    folders.push(path);
-                }
+        for (path, _) in snapshot_except(dir, Some(skip)) {
+            if path.is_dir() {
+                inotify::add_watch(&fd, &path, writes).unwrap();
+                folders.push(path);
             }
         }
         Self { fd, folders }
@@ -318,9 +327,17 @@ fn texts(dir: &Path) -> Vec<(PathBuf, String)> {
 #[test]
 fn the_scripts_add_pack_and_compare_without_writing_anything_outside_the_root() {
     let w = world();
-    let guarded = [w.live.as_path(), w.frozen.as_path(), w.music.as_path()];
-    let before: Vec<Snapshot> = guarded.iter().map(|d| snapshot(d)).collect();
-    let watch = Watch::new(&guarded);
+    let t = w.tmp.path().canonicalize().unwrap();
+
+    // An --audio file: a real WAV the operator could give, outside the root.
+    let extra = t.join("extra/real track.wav");
+    fs::create_dir_all(extra.parent().unwrap()).unwrap();
+    write_wav_16(&extra, 44_100, 1, &click_track(100.0, 20.0, 44_100)).unwrap();
+
+    // Everything in the test's temp folder but the test-copy root: the three
+    // stand-ins, the root's parent, the passphrase, the --audio file.
+    let before = snapshot_except(&t, Some(&w.root));
+    let watch = Watch::new(&t, &w.root);
     let mut outputs = Vec::new();
 
     // The live library is never a source: protected, and in use.
@@ -346,24 +363,8 @@ fn the_scripts_add_pack_and_compare_without_writing_anything_outside_the_root() 
     );
     assert!(!w.root.join("bases/live").exists());
 
-    // An --audio file: a real WAV the operator could give, outside the root.
-    let extra = w
-        .tmp
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("extra/real track.wav");
-    fs::create_dir_all(extra.parent().unwrap()).unwrap();
-    write_wav_16(&extra, 44_100, 1, &click_track(100.0, 20.0, 44_100)).unwrap();
-    let extra_bytes = fs::read(&extra).unwrap();
-
     // take-base from the frozen stand-in, new-work, add.
     let work = w.take_and_add(&mut outputs, &[&extra]);
-    assert_eq!(
-        fs::read(&extra).unwrap(),
-        extra_bytes,
-        "the --audio file is only read"
-    );
     let base = w.root.join("bases/e2e");
     let frozen_db = w.frozen.join("master.db");
     assert!(
@@ -517,12 +518,13 @@ fn the_scripts_add_pack_and_compare_without_writing_anything_outside_the_root() 
         "watched {:?}",
         watch.folders
     );
-    let after: Vec<Snapshot> = guarded.iter().map(|d| snapshot(d)).collect();
-    for (b, a) in before.iter().zip(&after) {
-        assert_eq!(b.keys().collect::<Vec<_>>(), a.keys().collect::<Vec<_>>());
-        for (path, s) in b {
-            assert_eq!(Some(s), a.get(path), "{} changed", path.display());
-        }
+    let after = snapshot_except(&t, Some(&w.root));
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>()
+    );
+    for (path, s) in &before {
+        assert_eq!(Some(s), after.get(path), "{} changed", path.display());
     }
     // Every run's temp folder is gone.
     let left: Vec<_> = fs::read_dir(w.root.join("tmp")).unwrap().collect();
