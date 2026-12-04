@@ -34,10 +34,18 @@ Refused before anything is written:
 | `not_at_rest` | a listing of the folder (taken before any stat: a network file system can answer a stat from a stale cache) holds any `-wal`, `-shm` or `-journal`, of any size and of any database, or rekordbox's own library files: `masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, `master.backup*.db` (names compared ignoring case). Those mean a library in use, not a copy |
 | `target_unsafe` | `master_db` is not there, is a symlink, is not a regular file, has more than one hard link (a write would change the file under its other names), or is the installed library (by path, symlink or hard link, as the library reads refuse it) |
 | `share_missing` | `<folder of master_db>/share` is not a folder (a symlink is not taken) |
+| `target_unsafe` | `share/PIONEER`, `share/PIONEER/Artwork` or `share/PIONEER/USBANLZ` exists and is not a plain folder (a link, which the import's artwork would be written through, or a file). One that does not exist is made later, under the share |
 
 Upstream's `Writer` is opened on the copy with automatic backups off (the
 copy is the backup) and `is_real_install: false`; nothing renames over a
 `master.db`.
+
+Besides the target and its share folder, an add writes only **private
+temporary copies** of the library: the library reads open a copy of
+`master.db` (with any companions) in a mode-0700 folder under the system's
+temp directory, at step 5 and again for the read-back at step 11, and
+remove it when they are done (`library.md`, *The copy rule*). Nothing else
+is written; the local audio file is only read.
 
 ## The stored path
 
@@ -82,7 +90,9 @@ refusal is made before it. From step 8 on, a failure is `failed` with
 1. `access` is read-only: refused (`read_only_mode`). Nothing is looked at.
 2. The target (*The target*).
 3. The stored path. The local path must be absolute (`not_absolute`; a head
-   joins its working directory first) and UTF-8 (`unreadable`).
+   joins its working directory first), UTF-8, and, off Windows, free of `\`
+   (the library and the path map read it as a folder separator, so the
+   path would be stored as another than the file's): both `unreadable`.
 4. The local file: a regular file of a format upstream imports
    (`unsupported_format`), its tags readable (`unreadable`), and its key tag,
    if any, a key (`unreadable_tag_key`; *Keys*).
@@ -125,6 +135,11 @@ refusal is made before it. From step 8 on, a failure is `failed` with
     authored, `PPTH`, beat count, each file's bytes as written).
 12. `added`, with what was read back.
 
+Every upstream call is guarded: a panic in one is `failed` (`internal`),
+with `library_changed` as that step knows it. A panic anywhere else is
+caught too, as `failed` with `library_changed: true`. Nothing unwinds out of
+`add_track`.
+
 ## Keys
 
 **The library's notation** is classic (`Am`, `F#`) or Camelot (`8A`): the one
@@ -137,25 +152,34 @@ Key names are parsed in classic (sharps or flats), Camelot and Open Key
 
 **The analysed key** goes to the row with the same tonic and mode, whatever
 notation its name uses (the one most tracks use when there are several,
-then the library's notation). The library has no such row: no key is
-written, and `key_note` says so (`no_matching_row`; `not_detected` when the
-analysis found no key). No `djmdKey` row is made for it, except in a library
-whose table is empty, which gets the analysis's own name.
+then the library's notation). The library has no such row: the analysed key
+is not written, and `key_note` says so (`no_matching_row`; `not_detected`
+when the analysis found no key). The note is worded against the key the
+track ends on: "no key is written", or, when the tag gave the track a key,
+that the track keeps it. No `djmdKey` row is made for an analysed key,
+except in a library whose table is empty, which gets the analysis's own
+name.
 
-**A key tag** that names no row gets one, as rekordbox's own import does,
-named in the library's notation (`N`). Upstream's import uses the row named
-exactly as the tag writes it, or makes one. After it, with `K` the track's
-`KeyID` read back by id:
+**A key tag** whose key the library has in no notation gets one row, as
+rekordbox's own import does, named in the library's notation (`N`). A key
+the library has, in any notation, gets no new row. Upstream's import uses
+the row named exactly as the tag writes it, or makes one. After it, with
+`K` the track's `KeyID` read back by id and `R` the live row that held the
+tag's key before the import, in any notation (the one named in the
+library's notation first, then the one most tracks use):
 
-- `K`'s name is `N`: nothing to do;
-- a live row named `N` exists: the track is pointed at it
+- `R` is `K`: nothing to do;
+- `R` is another row: the track is pointed at it
   (`UPDATE djmdContent SET KeyID ... WHERE ID = ?id AND KeyID = ?K`), and
   `K`, if the import made it, is deleted (`DELETE FROM djmdKey WHERE ID = ?K`,
   only when no row refers to it);
-- no row is named `N`: `K`, if the import made it, is renamed
-  (`UPDATE djmdKey SET ScaleName = ?N WHERE ID = ?K`); if `K` was already
-  there, `ensure_detected_key(N)` makes the row and the track is pointed at
-  it.
+- there is no `R`: `K`, made by the import, is the new row, renamed when its
+  name is not `N` (`UPDATE djmdKey SET ScaleName = ?N WHERE ID = ?K`). This
+  is the only case in which a row is made.
+
+So a tag `Am` in a library whose `8A` most tracks use, beside an `Am` on
+one track, ends on `8A` (Camelot being the library's notation), and both
+rows stay.
 
 Each statement names its rows by id and must change exactly one row; no
 other `djmdKey` row is touched. A tag that does not parse is refused before
@@ -197,9 +221,11 @@ Read-only, always through private copies:
 
 ## Write sites
 
-Every write of the edit surface is in two files built only with `write`:
-`library/edit/add.rs` (upstream's `Writer` and the reviewed statements
-above) and `library/edit/anlz_write.rs` (the analysis folders and files).
+Every write of the edit surface to the target is in two files built only
+with `write`: `library/edit/add.rs` (upstream's `Writer` and the reviewed
+statements above) and `library/edit/anlz_write.rs` (the analysis folders
+and files). The private temporary copies are the library reads' own
+(`library/open.rs`, allowlisted with them).
 Each site is a `[write]` entry of `scripts/write-surface-allowlist.txt`; the
 check fails if either file could be built without the feature (README,
 *Merge gate*). Upstream's `durable` helpers are not used for the files, so

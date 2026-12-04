@@ -43,7 +43,10 @@ options: the file was never looked at.
 
 With `ReadWrite` (and the feature) a tag call reaches the stub as before:
 `failed`, `unsupported`, "tag writing is not available in this release".
-`add_track` with `ReadWrite` adds the track (`library-edits.md`).
+`add_track` with `ReadWrite` adds the track (`library-edits.md`). It writes
+the target library copy and its share folder, and, like every library read,
+private temporary copies of the library under the system's temp directory,
+removed when it is done.
 
 ## The rule for every write entry point
 
@@ -78,7 +81,8 @@ ancestor's, must carry `#[cfg(feature = "write")]`).
   `write`): read-only refuses before looking at the path, and raises no
   inotify event at all, for the tag calls and `add_track`;
   `tests/edit_add_no_events.rs`: a granted add writes nothing outside the
-  target's folder and never the local audio file.
+  target's folder (but its private temp copies) and never the local audio
+  file.
 - `scripts/check-write-surface.py`: see `README.md`.
 
 ## Opting in

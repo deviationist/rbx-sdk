@@ -287,8 +287,10 @@ what this relies on.
 
 ### Keys from tags
 
-A key tag that names no `djmdKey` row gets one, as rekordbox's own import
-does, written in the library's existing notation (*Decisions recorded*).
+A key tag whose key the library has in no notation gets a `djmdKey` row,
+as rekordbox's own import does, written in the library's existing notation
+(*Decisions recorded*). A key the library has, in any notation, gets no new
+row (review of S1: create the row only when the key is missing).
 
 - **The library's notation**: classic or Camelot, as its existing `djmdKey`
   names show (the notation of the names most tracks use); in classic, the
@@ -299,17 +301,18 @@ does, written in the library's existing notation (*Decisions recorded*).
   refused before any write (step 4).
 - **The rows.** Upstream's import uses the row named exactly as the tag
   writes it, or makes one. After the import, with `K` the track's `KeyID`
-  read back by id and the snapshot of step 7:
-  - `K`'s name is `N`: nothing to do (a new row in the library's notation is
-    the created row the decision asks for);
-  - a row named `N` exists: the track is pointed at it (`UPDATE djmdContent
+  read back by id, the snapshot of step 7, and `R` the live row that held
+  the tag's key before the import, in any notation (the one named in the
+  library's notation first, then the one most tracks use):
+  - `R` is `K`: nothing to do;
+  - `R` is another row: the track is pointed at it (`UPDATE djmdContent
     SET KeyID ... WHERE ID = ?id AND KeyID = ?K`), and `K`, if the import
     made it, is deleted (`DELETE FROM djmdKey WHERE ID = ?K`; nothing else
     refers to it);
-  - no row is named `N`: `K`, if the import made it, is renamed
-    (`UPDATE djmdKey SET ScaleName = ?N WHERE ID = ?K`); if `K` was already
-    there, `ensure_detected_key(N)` makes the row and the track is pointed at
-    it.
+  - there is no `R` (the library has the key in no notation): `K`, made by
+    the import, is the new row; it is renamed when its name is not `N`
+    (`UPDATE djmdKey SET ScaleName = ?N WHERE ID = ?K`). This is the only
+    case in which a row is made.
 
   Each statement names rows by id and must change exactly one row. No other
   `djmdKey` row is touched.
