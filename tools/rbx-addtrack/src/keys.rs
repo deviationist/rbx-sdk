@@ -119,10 +119,21 @@ fn column(table: &TableDump, name: &str) -> Option<usize> {
     table.columns.iter().position(|c| c == name)
 }
 
+/// Whether `rb_local_deleted` says live, as the SDK's `rb_local_deleted = 0`
+/// reads it: compared as a number, and NULL (or text that is not a number)
+/// is not 0.
+#[allow(clippy::float_cmp)] // exact, as SQLite compares
+pub fn live_value(value: Option<&str>) -> bool {
+    value
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .is_some_and(|x| x == 0.0)
+}
+
+/// A row is live by [`live_value`]; a table without the column has only live
+/// rows.
 fn live(table: &TableDump, row: &[Option<String>]) -> bool {
     column(table, "rb_local_deleted")
-        .and_then(|at| row.get(at).cloned().flatten())
-        .is_none_or(|v| v.trim() == "0")
+        .is_none_or(|at| live_value(row.get(at).and_then(Option::as_deref)))
 }
 
 /// One `djmdKey` row.
@@ -327,6 +338,28 @@ pub fn run(library: &LibraryCopy, db: &Path) -> Result<u8, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_null_rb_local_deleted_is_not_live() {
+        assert!(live_value(Some("0")));
+        assert!(live_value(Some("0.0")));
+        assert!(!live_value(None));
+        assert!(!live_value(Some("1")));
+        assert!(!live_value(Some("x")));
+        let t = TableDump {
+            name: "t".into(),
+            columns: vec!["ID".into(), "rb_local_deleted".into()],
+            rows: vec![],
+        };
+        assert!(!live(&t, &[Some("1".into()), None]));
+        assert!(live(&t, &[Some("1".into()), Some("0".into())]));
+        let bare = TableDump {
+            name: "t".into(),
+            columns: vec!["ID".into()],
+            rows: vec![],
+        };
+        assert!(live(&bare, &[Some("1".into())]));
+    }
 
     #[test]
     fn names_in_every_notation() {

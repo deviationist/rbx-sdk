@@ -147,11 +147,7 @@ fn analysis_paths(tables: &[TableDump]) -> BTreeMap<String, String> {
     content
         .rows
         .iter()
-        .filter(|r| {
-            deleted
-                .and_then(|d| r[d].as_deref())
-                .is_none_or(|v| v.trim() == "0")
-        })
+        .filter(|r| deleted.is_none_or(|d| crate::keys::live_value(r[d].as_deref())))
         .filter_map(|r| Some((r[id].clone()?, r[path].clone().filter(|p| !p.is_empty())?)))
         .collect()
 }

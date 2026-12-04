@@ -529,52 +529,116 @@ fn the_scripts_add_pack_and_compare_without_writing_anything_outside_the_root() 
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// A base that has a row for every key (the usual real library): the key
-/// track is tagged in the other notation and ends on the existing row, and
-/// no `djmdKey` row is made.
-#[test]
-fn with_every_key_in_the_library_the_key_track_ends_on_an_existing_row() {
-    const NAMES: [&str; 12] = [
-        "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
-    ];
+/// A library with one track per name in `keys`, in that order.
+fn keyed_spec(keys: &[String]) -> LibrarySpec {
     let mut spec = LibrarySpec::default();
     let model = spec.tracks[0].clone();
-    spec.tracks.clear();
-    for root in NAMES {
-        for minor in [true, false] {
-            let i = spec.tracks.len();
+    spec.tracks = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
             let mut t = model.clone();
             t.id = format!("{}", 7_000_001 + i);
             t.title = format!("keyed {i}");
             t.path = format!("/Volumes/Music/keyed/{i}.mp3");
-            t.key = Some(format!("{root}{}", if minor { "m" } else { "" }));
+            t.key = Some(key.clone());
             t.cues.clear();
-            spec.tracks.push(t);
-        }
-    }
-    // A key held by two rows, in both notations.
-    let mut t = model.clone();
-    t.id = "7000100".into();
-    t.title = "keyed camelot".into();
-    t.path = "/Volumes/Music/keyed/camelot.mp3".into();
-    t.key = Some("8A".into());
-    t.cues.clear();
-    spec.tracks.push(t);
-    let w = world_with(&spec);
+            t
+        })
+        .collect();
+    spec
+}
+
+const ROOTS: [&str; 12] = [
+    "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
+];
+
+/// Every classic key name, minor then major per root (the keys' order).
+fn classic_names() -> Vec<String> {
+    ROOTS
+        .iter()
+        .flat_map(|r| [format!("{r}m"), (*r).to_string()])
+        .collect()
+}
+
+/// take-base, new-work and add on a library of `keys`; the report and the
+/// key track's outcome as the report has it.
+fn key_scenario(keys: &[String]) -> (Value, Value) {
+    let w = world_with(&keyed_spec(keys));
     let mut outputs = Vec::new();
     let work = w.take_and_add(&mut outputs, &[]);
     let report = json(&work.join("reports/accept-report.json"));
     assert_eq!(report["ok"], true, "{report:#}");
-    let key = &report["key_track"];
-    assert_eq!(key["new_row"], false, "{key:#}");
-    assert_eq!(key["tag"], "5A", "Cm, held by one row, tagged in Camelot");
-    assert_eq!(key["expect_name"], "Cm");
-    assert_eq!(report["djmd_key_rows_made"], serde_json::json!([]));
     let key_track = report["tracks"]
         .as_array()
         .unwrap()
         .iter()
         .find(|t| t["stored_path"].as_str().unwrap().contains("/keys/"))
-        .unwrap();
+        .unwrap()
+        .clone();
+    (report, key_track)
+}
+
+/// A base that has a row for every key (the usual real library): the key
+/// track is tagged in the other notation and ends on the existing row, and
+/// no `djmdKey` row is made.
+#[test]
+fn with_every_key_in_the_library_the_key_track_ends_on_an_existing_row() {
+    let mut keys = classic_names();
+    // A key held by two rows, in both notations.
+    keys.push("8A".into());
+    let (report, key_track) = key_scenario(&keys);
+    let key = &report["key_track"];
+    assert_eq!(key["new_row"], false, "{key:#}");
+    assert_eq!(key["tag"], "5A", "Cm, held by one row, tagged in Camelot");
+    assert_eq!(key["expect_name"], "Cm");
+    assert_eq!(report["djmd_key_rows_made"], serde_json::json!([]));
     assert_eq!(key_track["key"], "Cm", "{key_track:#}");
+}
+
+/// A Camelot library that lacks C minor: the tag is classic (`Cm`), and the
+/// row made is named in Camelot (`5A`).
+#[test]
+fn in_a_camelot_library_the_new_key_row_is_named_in_camelot() {
+    let keys: Vec<String> = ["8A", "9A", "10A", "11A", "8B", "9B"]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let (report, key_track) = key_scenario(&keys);
+    let key = &report["key_track"];
+    assert_eq!(key["new_row"], true, "{key:#}");
+    assert_eq!(key["tag"], "Cm");
+    assert_eq!(key["expect_name"], "5A");
+    assert_eq!(report["djmd_key_rows_made"], serde_json::json!(["5A"]));
+    assert_eq!(key_track["key"], "5A", "{key_track:#}");
+}
+
+/// Every key held by two rows, classic and Camelot: the classic names carry
+/// more tracks (the library is classic), except C minor, whose Camelot row
+/// `5A` carries more than `Cm`. The tag (`5A`) goes to the row in the
+/// library's notation (`Cm`), then the analysis moves the track to the row
+/// most tracks use (`5A`), which the tool predicts; no row is made.
+#[test]
+fn with_two_rows_of_a_key_the_track_ends_where_the_analysis_puts_it() {
+    let classic = classic_names();
+    let camelot = [
+        "5A", "8B", "12A", "3B", "7A", "10B", "2A", "5B", "9A", "12B", "4A", "7B", "11A", "2B",
+        "6A", "9B", "1A", "4B", "8A", "11B", "3A", "6B", "10A", "1B",
+    ];
+    let mut keys = Vec::new();
+    for (n, name) in classic.iter().enumerate() {
+        let (classic_tracks, camelot_tracks) = if n == 0 { (1, 3) } else { (2, 1) };
+        keys.extend(std::iter::repeat_n(name.clone(), classic_tracks));
+        keys.extend(std::iter::repeat_n(camelot[n].to_string(), camelot_tracks));
+    }
+    let (report, key_track) = key_scenario(&keys);
+    let key = &report["key_track"];
+    assert_eq!(key["new_row"], false, "{key:#}");
+    assert_eq!(key["tag"], "5A");
+    assert_eq!(
+        key["expect_name"], "5A",
+        "the analysed key's row, most tracks"
+    );
+    assert_eq!(report["djmd_key_rows_made"], serde_json::json!([]));
+    assert_eq!(key_track["key"], "5A", "{key_track:#}");
 }
