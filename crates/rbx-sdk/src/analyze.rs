@@ -10,7 +10,7 @@ use crate::model::{
 };
 use crate::options::{AnalyzeOptions, Step};
 use crate::run::decode::{decode, SinkFactory, SinkSlot};
-use crate::run::waveform::WaveformSink;
+use crate::run::waveform::{result_of, WaveformSink};
 use crate::run::{bpm, frames_to_ms, key, panic_message, Decoded};
 use crate::version::{SCHEMA_VERSION, SDK_VERSION, UPSTREAM_TAG};
 
@@ -106,6 +106,40 @@ fn to_stereo_i16(chunk: &[f32], out: &mut Vec<[i16; 2]>) {
     }));
 }
 
+/// What an add needs from one decode pass: the analysis, every waveform
+/// payload upstream's file author takes, and the exact length.
+#[cfg(feature = "write")]
+pub(crate) struct ForFiles {
+    pub analysis: FileAnalysis,
+    /// `None` only when the waveform step failed (its outcome says why).
+    pub waves: Option<rbl_analysis::wave_creator::Waves>,
+    /// Frames over rate: the whole file, however long.
+    pub duration_secs: f64,
+}
+
+/// [`analyze_file`] with every step and every beat, keeping the waveform
+/// payloads for the analysis files (internal: `add_track`).
+#[cfg(feature = "write")]
+pub(crate) fn analyze_for_files(
+    path: &Path,
+    options: &AnalyzeOptions,
+) -> Result<ForFiles, AnalyzeError> {
+    let options = AnalyzeOptions {
+        steps: crate::options::StepSet::all(),
+        include_beats: true,
+        ..options.clone()
+    };
+    options.validate()?;
+    let factory: Option<SinkFactory> = Some(WaveformSink::new as SinkFactory);
+    let (decoded, slot) = decode(path, options.max_analysis_secs, factory)?;
+    let (analysis, waves) = assemble_keeping(&path.to_string_lossy(), &decoded, slot, &options);
+    Ok(ForFiles {
+        analysis,
+        waves,
+        duration_secs: decoded.duration_secs(),
+    })
+}
+
 /// Runs the asked-for steps on a decoded file and builds the result.
 fn assemble(
     path: &str,
@@ -113,6 +147,17 @@ fn assemble(
     slot: SinkSlot,
     options: &AnalyzeOptions,
 ) -> FileAnalysis {
+    assemble_keeping(path, decoded, slot, options).0
+}
+
+/// [`assemble`], also giving back the waveform payloads the result was
+/// built from (`None` when the waveform step was not asked for or failed).
+fn assemble_keeping(
+    path: &str,
+    decoded: &Decoded,
+    slot: SinkSlot,
+    options: &AnalyzeOptions,
+) -> (FileAnalysis, Option<rbl_analysis::wave_creator::Waves>) {
     let want_bpm = options.steps.contains(Step::Bpm);
     let want_key = options.steps.contains(Step::Key);
     let head = decoded.head.as_slice();
@@ -139,6 +184,7 @@ fn assemble(
         } else {
             (want_bpm.then(run_bpm), want_key.then(run_key))
         };
+    let mut kept = None;
     let waveform_out: Option<StepOutcome<WaveformResult>> =
         options.steps.contains(Step::Waveform).then(|| {
             if let Some(message) = slot.panicked {
@@ -146,8 +192,16 @@ fn assemble(
             }
             match slot.sink {
                 Some(sink) => {
-                    match catch_unwind(AssertUnwindSafe(|| sink.finish(options.waveform_detail))) {
-                        Ok(w) => StepOutcome::Ok(w),
+                    let finished = catch_unwind(AssertUnwindSafe(|| {
+                        let waves = sink.finish_waves();
+                        let result = result_of(&waves, options.waveform_detail);
+                        (result, waves)
+                    }));
+                    match finished {
+                        Ok((result, waves)) => {
+                            kept = Some(waves);
+                            StepOutcome::Ok(result)
+                        }
                         Err(p) => StepOutcome::Failed {
                             message: panic_message(&*p),
                         },
@@ -158,7 +212,7 @@ fn assemble(
                 },
             }
         });
-    FileAnalysis {
+    let analysis = FileAnalysis {
         schema_version: SCHEMA_VERSION,
         path: path.to_string(),
         audio: AudioInfo {
@@ -180,7 +234,8 @@ fn assemble(
         bpm: bpm_out,
         key: key_out,
         waveform: waveform_out,
-    }
+    };
+    (analysis, kept)
 }
 
 #[cfg(test)]
@@ -203,6 +258,51 @@ mod tests {
                 [16384, 16384]
             ]
         );
+    }
+
+    /// The add's decode pass gives what `analyze_file` gives with every
+    /// step and every beat, and the payloads it keeps are the ones that
+    /// result was built from: the waveform change leaves results as they
+    /// were.
+    #[cfg(feature = "write")]
+    #[test]
+    fn the_pass_for_files_gives_analyze_files_result_and_its_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("c.wav");
+        let samples = crate::testing::click_track(126.0, 15.0, 44_100);
+        crate::testing::write_wav_16(&wav, 44_100, 1, &samples).unwrap();
+        for detail in [false, true] {
+            let options = AnalyzeOptions {
+                steps: "bpm".parse().unwrap(),
+                include_beats: false,
+                waveform_detail: detail,
+                ..AnalyzeOptions::default()
+            };
+            let done = analyze_for_files(&wav, &options).unwrap();
+            let all = AnalyzeOptions {
+                steps: crate::options::StepSet::all(),
+                include_beats: true,
+                ..options.clone()
+            };
+            assert_eq!(done.analysis, analyze_file(&wav, &all).unwrap());
+            let waves = done.waves.unwrap();
+            assert_eq!(
+                done.analysis.waveform,
+                Some(StepOutcome::Ok(result_of(&waves, detail)))
+            );
+            let mut direct = rbl_analysis::wave_creator::WaveCreator::new(44_100);
+            let frames: Vec<[i16; 2]> = samples
+                .iter()
+                .map(|s| {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let v = ((s.clamp(-1.0, 1.0) * 32768.0).clamp(-32768.0, 32767.0)) as i16;
+                    [v, v]
+                })
+                .collect();
+            direct.push(&frames);
+            assert_eq!(waves, direct.finish());
+            assert!((done.duration_secs - 15.0).abs() < 1e-9);
+        }
     }
 
     #[test]
