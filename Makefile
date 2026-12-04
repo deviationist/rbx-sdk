@@ -81,7 +81,6 @@ bump:
 # make release-tag VERSION=0.5.0
 release-tag:
 	@test -n "$(VERSION)" || { echo "usage: make release-tag VERSION=<x.y.z>"; exit 2; }
-	@test -x scripts/release.sh || { echo "scripts/release.sh does not exist yet (slice R of docs/plans/consumer-bump.md)"; exit 2; }
 	scripts/release.sh --tag $(VERSION)
 
 # make bump-consumers TAG=v0.5.0 [ARGS="--dry-run"]

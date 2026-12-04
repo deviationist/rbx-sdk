@@ -99,3 +99,4 @@ git add Cargo.toml Cargo.lock rust-toolchain.toml crates/rbx-sdk/src/version.rs
 git commit -q -m "chore(deps): bump upstream to $TAG"
 DONE=1
 log "committed on $BRANCH; not pushed"
+log "next: push the branch and open the PR; after it merges, the version PR and then make release-tag (docs/releasing.md)"
