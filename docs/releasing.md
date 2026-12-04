@@ -5,10 +5,6 @@ Variables: the table in `README.md`; placeholder values in
 `deploy/rbx-sdk.env.example`. The first half of the chain (upstream tag to a
 merged bump PR) is `docs/upstream-tracking.md`.
 
-Status: `scripts/bump-consumers.sh` lands in slice B of the plan; until then
-section 2 and the `bump-consumers` steps below do not apply. B removes this
-line.
-
 ## 1. The release rule
 
 A release is an annotated tag `v<version>` on `main`, where `<version>` equals
@@ -187,7 +183,9 @@ it is only a **backstop**: `git push --no-verify` or a `core.hooksPath`
 setting skips it.
 
 `lock` and `gate` commands from a declaration run with `bash -c` in the
-consumer clone's root, under `nice -n 10`, with every `RBX_*` variable unset.
+consumer clone's root, under `nice -n 10` and `timeout $RBX_GATE_TIMEOUT` (default
+`3h`; a gate that times out counts as failed, a lock command that does is
+`CONFIG`), with every `RBX_*` variable and the GitHub tokens unset.
 The trust is the same as running that repo's `make check` by hand, and the
 registry is what limits which repos are trusted. After lock and gate,
 `git status --porcelain` may list only the pin files, the copy targets and

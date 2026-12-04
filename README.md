@@ -133,6 +133,7 @@ Every variable, once. The same list with placeholder values is in
 | `RBX_SDK_URL` | release, bump-consumers | the SDK's own repo; default `ssh://git@github.com/deviationist/rbx-sdk.git` |
 | `RBX_GH` | release, bump-consumers | the `gh` command; default `gh` |
 | `RBX_CONSUMERS_FILE` | bump-consumers | the registry; default `consumers.txt` in the checkout |
+| `RBX_GATE_TIMEOUT` | bump-consumers | longest a consumer's lock or gate command may run (`timeout` syntax); default `3h` |
 | `RBX_MIN_FREE_GB` | bump-consumers | free space under `RBX_CACHE_DIR` required before a consumer's gate; default 20 |
 | `RBX_CACHE_DIR` | scripts | default `${XDG_CACHE_HOME:-$HOME/.cache}/rbx-sdk` (bare upstream clone, canary target dirs, temp trees; `sdk.git`, the bare SDK clone, and `consumers/<name>`, one clone per consumer, for release and bump-consumers) |
 | `RBX_STATE_DIR` | canary, bump-consumers | default `${XDG_STATE_HOME:-$HOME/.local/state}/rbx-sdk` (verdict cache, reports; `consumers/` holds the bump's table and gate logs) |

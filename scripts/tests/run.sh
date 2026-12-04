@@ -1400,12 +1400,6 @@ case_make_targets() {
   rc=$?
   eq "$rc" 2 "bump-consumers without TAG exits 2"
   has "$out" "usage: make bump-consumers TAG=" "bump-consumers says how to call it"
-  if [ ! -x "$SCRIPTS/bump-consumers.sh" ]; then
-    out=$(make -s -C "$SCRIPTS/.." bump-consumers TAG=v0.5.0 2>&1)
-    rc=$?
-    eq "$rc" 2 "bump-consumers without its script exits 2"
-    has "$out" "bump-consumers.sh does not exist yet" "one clear line"
-  fi
   out=$(make -n -C "$SCRIPTS/.." release-tag VERSION=0.5.0 2>&1)
   has "$out" "scripts/release.sh --tag 0.5.0" "release-tag runs release.sh --tag"
   out=$(make -n -C "$SCRIPTS/.." bump-consumers TAG=v0.5.0 ARGS="--dry-run" 2>&1)
