@@ -299,6 +299,13 @@ the sandbox (`lib/sandbox.sh`):
    only what it made, newest first. Only `discard-work.sh` removes a folder
    it did not make in the same run.
 
+Landlock confines what is created, written, renamed and removed, not
+metadata: `chmod`, `chown`, utimes and extended attributes are not mediated
+by the kernel here. The scripts change modes only on paths that passed
+`tc_inside_root` and that they made (a base's files after the one-link
+check; `discard-work.sh` only folders), and the end-to-end test's mode and
+ctime snapshots would catch a change outside the root.
+
 The tool is always called with `env -i` and only `PATH`, `LANG`, `TMPDIR`
 and the empty `XDG_CONFIG_HOME`: no `RB_*` or `RBX_*` variable reaches it,
 and every path is a flag.
@@ -328,7 +335,7 @@ whole library, personal data. Discard them when done.
 | `add.sh --work <dir> --tool <path> --library-prefix <prefix> [--audio <file>]...` | Once per working copy, which must be `ready` with its recorded SHA-256. Generates the audio into `audio/` (below); maps `<prefix>=<work>/audio`, so each stored path is under a test folder on the rekordbox machine, never the music folders; marks `adding` before each add and `ready` after it (a refusal must leave the SHA-256 unchanged; anything else leaves `adding`, and the next run refuses: discard and start again); checks every outcome; reads every added track back; writes `reports/accept-report.json` and `reports/accept-summary.txt`. Exit 1 on any mismatch. |
 | `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only") and `SHA256SUMS`. Nothing renames over a `master.db`. |
 | `compare-returned.sh --work <dir> --tool <path>` | Diffs `returned/` (the library folder copied back) against the working copy: what rekordbox kept (the grid `PQTZ`, `BPM`, `KeyID`, `Analysed`), what it changed or added (expected: `.EXT` rewritten, `.2EX`, `.3EX`, `AnalysisUpdated`, `TrackInfoUpdated`; to learn: the control track), the `djmdKey` diff (the add's key row kept, none added by rekordbox), and everything else, table by table. Writes `reports/returned-<UTC stamp>.json` and `.txt`. |
-| `discard-work.sh --work <dir>` or `--older-than <days>` | Removes working copies: only folders directly under `<root>/work/` that hold `.rbx-work`. |
+| `discard-work.sh --work <dir>` or `--older-than <days>` | Removes working copies: only folders directly under `<root>/work/` that hold `.rbx-work` and have no mount point under them. Only folders are made writable first, never files. |
 
 The scripts that open a library take `--passphrase-file` too, passed to the
 tool.

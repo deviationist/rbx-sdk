@@ -37,8 +37,16 @@ discard() {
   [ "$(dirname -- "$w")" = "$WORKS" ] || tc_die 1 "$given is not directly under $WORKS"
   [ -d "$w" ] || tc_die 1 "$given is not a folder"
   if [ ! -f "$w/.rbx-work" ] || [ -L "$w/.rbx-work" ]; then tc_die 1 "$given holds no .rbx-work: not a working copy"; fi
-  chmod -R u+w -- "$w"
-  rm -rf -- "$w"
+  # Another file system under it (a mount, a bind of a library) is never
+  # walked into.
+  local mounts
+  if mounts=$(tc_mounts_under "$w"); then
+    tc_die 1 "$given has a mount point under it ($(head -n1 <<<"$mounts")): not removed"
+  fi
+  # Folders only: a file's mode is never changed (a hard link would carry the
+  # change to the file's other names, which Landlock does not stop).
+  find "$w" -xdev -type d -exec chmod u+w -- {} +
+  rm -rf --one-file-system -- "$w"
   tc_log "discarded $w"
 }
 

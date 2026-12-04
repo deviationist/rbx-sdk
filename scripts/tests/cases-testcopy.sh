@@ -383,6 +383,38 @@ case_tc_marker_states() {
   has "$OUT" "changed outside these scripts" "it says why"
 }
 
+case_tc_discard_changes_no_file_mode_and_skips_mounts() {
+  tc_world
+  tc_work
+  # A file outside the root, hard-linked into the working copy and read-only:
+  # discarding must not make it writable.
+  printf 'outside\n' >"$TC/outside.txt"
+  chmod 0400 "$TC/outside.txt"
+  ln "$TC/outside.txt" "$W/audio/linked.txt"
+  mkdir "$W/audio/ro"
+  : >"$W/audio/ro/f"
+  chmod 0500 "$W/audio/ro"
+  tcrun discard-work.sh --work "$W"
+  eq "$RC" 0 "the working copy is discarded ($OUT)"
+  if [ ! -e "$W" ]; then pass; else fail "it is gone"; fi
+  eq "$(stat -c %a "$TC/outside.txt")" 400 "the outside file's mode is unchanged"
+  # A mount point under a working copy: found in mountinfo, octal escapes
+  # undone; a sibling with the same prefix is not under it.
+  local info="$TC/mountinfo"
+  printf '%s\n' \
+    "22 1 8:1 / / rw - ext4 /dev/sda1 rw" \
+    "40 22 0:50 / ${TCR// /\\040}/work/x-other rw - tmpfs tmpfs rw" \
+    "41 22 0:51 / ${TCR// /\\040}/work/x/share\\040dir rw - tmpfs tmpfs rw" >"$info"
+  local out
+  # shellcheck source=/dev/null
+  out=$( . "$TCS/lib/sandbox.sh"; tc_mounts_under "$TCR/work/x" "$info")
+  eq "$?" 0 "a mount under the folder is found"
+  eq "$out" "$TCR/work/x/share dir" "the mount point, unescaped; not the sibling"
+  # shellcheck source=/dev/null
+  out=$( . "$TCS/lib/sandbox.sh"; tc_mounts_under "$TCR/work/y" "$info")
+  eq "$?" 1 "no mount under another folder"
+}
+
 case_tc_discard_work() {
   tc_world
   tc_work

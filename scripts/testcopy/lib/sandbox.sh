@@ -230,6 +230,22 @@ tc_not_protected() {
   done
 }
 
+# tc_mounts_under <canonical dir> [mountinfo]: prints each mount point at or
+# under the folder (from /proc/self/mountinfo, octal escapes undone); true
+# when there is one.
+tc_mounts_under() {
+  local dir=$1 info=${2:-/proc/self/mountinfo} mp found=1
+  while read -r _ _ _ _ mp _; do
+    mp=$(printf '%b' "$mp")
+    case $mp in "$dir" | "$dir"/*)
+      printf '%s\n' "$mp"
+      found=0
+      ;;
+    esac
+  done <"$info"
+  return "$found"
+}
+
 # tc_mkdir <path>: makes a folder that does not exist yet (mode 0700) and
 # records it, so a failed run removes it.
 tc_mkdir() {
