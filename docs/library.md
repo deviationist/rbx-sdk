@@ -246,10 +246,12 @@ path that is not UTF-8 is `not_found` (a library path is text).
 
 A head that accepts relative paths joins its own working directory first,
 and only for a path that `path_map::is_cwd_relative` says is one: it contains
-a `/`, does not start with one, has no `\`, and does not start like a drive
-(`C:/`) or a URI (`file:`). A bare name (`a.mp3`) is passed as it is, and is
-matched as a library path written that way; `./a.mp3` names a file in the
-working directory.
+a `/`, does not start with one, has no `\`, and does not start with a drive
+(`C:/`) or a URL scheme (`file://`, `https://`). A scheme counts only when
+`//` follows its colon, so a first folder whose name ends in a colon
+(`Artist: Live/x.mp3`) is relative. A bare name (`a.mp3`) is passed as it is,
+and is matched as a library path written that way; `./a.mp3` names a file in
+the working directory.
 
 **Which library paths can be looked up.** The lookup normalises the query
 and compares it with the normal form of each track's `library_path`:

@@ -567,12 +567,35 @@ case_dev_last_wins_over_the_cache() {
   eq "$(mails)" 1 "dev-last CLEAN, now CHANGED: mailed although the cache says CHANGED"
 }
 
-case_only_dev_follows_the_tag_rule() {
+case_only_dev_follows_devs_own_rule() {
   setrc "compare.$(usha dev)@1.99.0" 10
   canary --only dev
   eq "$RC" 10 "--only dev is not advisory"
-  eq "$(mails)" 1 "mailed as a tag would be"
-  if [ -e "$T/state/canary/dev-last" ]; then fail "--only dev must not touch dev-last"; else pass; fi
+  hasnt "$(report)" "advisory" "nor labelled advisory"
+  eq "$(mails)" 1 "a first-ever dev CHANGED mails"
+  eq "$(cat "$T/state/canary/dev-last")" CHANGED "--only dev writes dev-last"
+}
+
+case_only_dev_reads_and_writes_dev_last_not_mailed_tsv() {
+  seed_clean_mailed
+  mkdir -p "$T/state/canary"
+  echo CHANGED >"$T/state/canary/dev-last"
+  setrc "compare.$(usha dev)@1.99.0" 10
+  canary --only dev
+  eq "$RC" 10 "dev CHANGED"
+  eq "$(mails)" 0 "same verdict as dev-last: no mail (the release rule would mail it)"
+  dev_commit d2
+  canary --only dev
+  eq "$RC" 0 "dev CLEAN"
+  eq "$(mails)" 1 "CHANGED -> CLEAN mails, by dev's rule"
+  eq "$(cat "$T/state/canary/dev-last")" CLEAN "dev-last advanced after the send"
+  if [ -f "$T/state/canary/mailed.tsv" ]; then pass; else fail "mailed.tsv exists"; fi
+  hasnt "$(cat "$T/state/canary/mailed.tsv")" "^dev	" "no dev line in mailed.tsv"
+  # The nightly reads the same record: dev has nothing new to mail.
+  canary
+  has "$(report)" "dev .* CLEAN .*\[cached\]" "the nightly sees dev's cached verdict"
+  eq "$(mails)" 1 "no dev mail from the nightly"
+  hasnt "$(cat "$T/state/canary/mailed.tsv")" "^dev	" "still no dev line"
 }
 
 case_tag_mails_while_dev_stays_quiet() {
@@ -800,6 +823,30 @@ case_uncommitted_inputs_are_refused() {
   echo "x" >"$T/sdk/untracked.txt"
   canary --only v1.12.0
   eq "$RC" 0 "an untracked file elsewhere is fine"
+}
+
+case_failing_git_status_is_refused() {
+  # git, except that `status` fails, as in a broken checkout
+  cat >"$T/bin/git" <<EOF
+#!/usr/bin/env bash
+args=("\$@")
+[ "\${1:-}" != -C ] || set -- "\${@:3}"
+if [ "\${1:-}" = status ]; then
+  echo "fatal: status stub fails" >&2
+  exit 128
+fi
+exec "$(command -v git)" "\${args[@]}"
+EOF
+  chmod +x "$T/bin/git"
+  canary --only v1.12.0
+  eq "$RC" 30 "a failing git status exits 30"
+  has "$OUT" "ERROR: cannot check the canary's inputs .*git status failed .*(fatal: status stub fails)" "message, with git's reason"
+  eq "$(grep -c "ERROR" <<<"$OUT")" 1 "one error line"
+  hasnt "$OUT" "uncommitted changes in" "not reported as uncommitted changes"
+  eq "$(calls 'cargo update')" 0 "nothing built"
+  rm "$T/bin/git"
+  canary --only v1.12.0
+  eq "$RC" 0 "a working git status passes"
 }
 
 case_clean_triode_and_dev_stay_quiet() {

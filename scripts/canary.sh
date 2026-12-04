@@ -92,8 +92,13 @@ SDK_INPUT_PATHS=(crates tools Cargo.toml Cargo.lock rust-toolchain.toml .cargo/c
   scripts/canary.sh scripts/lib)
 # Uncommitted edits to those paths would not be built (the build reads HEAD)
 # but would change the logic that runs: the verdict would be filed under the
-# wrong key. Refuse rather than cache it.
-if [ -n "$(git -C "$RBX_ROOT" status --porcelain --untracked-files=no -- "${SDK_INPUT_PATHS[@]}")" ]; then
+# wrong key. Refuse rather than cache it. A `git status` that fails says
+# nothing about the inputs: refuse that too.
+if ! dirty=$(git -C "$RBX_ROOT" status --porcelain --untracked-files=no -- "${SDK_INPUT_PATHS[@]}" 2>"$WORK/status.err"); then
+  err=$(head -n1 "$WORK/status.err")
+  die 30 "cannot check the canary's inputs for uncommitted changes: git status failed in $RBX_ROOT${err:+ ($err)}"
+fi
+if [ -n "$dirty" ]; then
   die 30 "uncommitted changes in the canary's inputs (${SDK_INPUT_PATHS[*]}); commit or stash them"
 fi
 SDK_KEY=$(
@@ -127,6 +132,8 @@ if [ -n "$ONLY" ]; then
     die 30 "--only: $ONLY is not in the upstream clone"
   [ "$(git -C "$UP" rev-parse "$ONLY^{commit}")" != "$PIN_COMMIT" ] ||
     die 30 "--only: $ONLY is the pin itself; nothing to compare"
+  # `--only dev` keeps dev's own record and mail rule (the candidate loop
+  # tells dev by its label); like every `--only` candidate it sets the exit code.
   add_cand "$ONLY" "$ONLY" 0
 else
   tags=$(git -C "$UP" for-each-ref --format='%(refname:strip=2)' refs/tags |
@@ -441,8 +448,9 @@ for i in "${!CAND_REF[@]}"; do
   REPORT_LINES+=("$line")
   log "$line"
   want_mail=0
-  if [ "$ref" = dev ] && [ "$adv" -eq 1 ]; then
-    # dev moves daily: mail when its verdict differs from the last one sent,
+  if [ "$ref" = dev ]; then
+    # dev HEAD (a nightly candidate or `--only dev`; no tag is labelled dev)
+    # moves daily: mail when its verdict differs from the last one sent,
     # on every run (cache hit or not), so a failed mail is retried and a
     # revert to an earlier sha is seen. dev-last is written after the send.
     case $V in
@@ -465,7 +473,7 @@ for i in "${!CAND_REF[@]}"; do
     # commit as the last one seen is a repeat (an SDK change re-tested it).
     [ "$(rec_get "$ref")" = "$commit"$'\t'"$V" ] || want_mail=1
   fi
-  if [ "$adv" -eq 1 ] && [ "$ref" = dev ]; then
+  if [ "$ref" = dev ]; then
     : # dev has its own record (dev-last)
   elif [ "$V" != CONFIG ] && [ "$(rec_get "$ref")" != "$commit"$'\t'"$V" ]; then
     REC_NEW+=("$ref"$'\t'"$commit"$'\t'"$V")

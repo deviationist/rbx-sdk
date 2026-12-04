@@ -222,6 +222,145 @@ fn no_filesystem_and_relative_paths_are_matched_as_written() {
     assert!(!Path::new("/library-prefix").exists());
 }
 
+/// Two rows stored with one path, and two stored with two spellings of
+/// another (one normal form).
+fn same_path_spec() -> LibrarySpec {
+    let mut spec = LibrarySpec::default();
+    spec.tracks[0].path = "/library-prefix/music/alpha/twice.mp3".into();
+    spec.tracks[1].path = "/library-prefix/music/alpha/twice.mp3".into();
+    spec.tracks[2].path = "/library-prefix/music/bravo/spelled.mp3".into();
+    spec.tracks[3].path = "/library-prefix/music//bravo/./spelled.mp3".into();
+    spec
+}
+
+#[test]
+fn two_rows_with_one_library_path_are_refused_naming_both() {
+    let f = fx(&same_path_spec());
+    for (map, query, ids, candidates) in [
+        (
+            "",
+            "/library-prefix/music/alpha/twice.mp3",
+            ["10000", "10001"],
+            vec!["/library-prefix/music/alpha/twice.mp3"],
+        ),
+        (
+            MAP,
+            "/local/music/alpha/twice.mp3",
+            ["10000", "10001"],
+            // The pair, then the path itself (no `from` covers it).
+            vec![
+                "/library-prefix/music/alpha/twice.mp3",
+                "/local/music/alpha/twice.mp3",
+            ],
+        ),
+        (
+            "",
+            "/library-prefix/music/bravo/spelled.mp3",
+            ["10002", "10003"],
+            vec!["/library-prefix/music/bravo/spelled.mp3"],
+        ),
+    ] {
+        let copy = open(&f, map);
+        let e = copy.track_by_local_path(Path::new(query)).unwrap_err();
+        assert_eq!(e.info().kind, ErrorKind::Refused, "map `{map}`, {query}");
+        match e {
+            LibraryError::AmbiguousLocalPath { ids: got, .. } => {
+                assert_eq!(got, ids, "map `{map}`, {query}");
+            }
+            e => panic!("map `{map}`, {query}: {e}"),
+        }
+        let paths = [PathBuf::from(query)];
+        let LocalTrackOutcome::Failed(failed) = copy.tracks_by_local_path(&paths).next().unwrap()
+        else {
+            panic!("map `{map}`, {query}: found");
+        };
+        assert_eq!(failed.ids, ids, "map `{map}`, {query}");
+        assert_eq!(failed.candidates, candidates, "map `{map}`, {query}");
+        assert_eq!(failed.error.kind, ErrorKind::Refused);
+    }
+    // A row with a path of its own still resolves.
+    let copy = open(&f, MAP);
+    assert_eq!(
+        copy.track_by_local_path(Path::new("/local/music/delta/brass-parade.mp3"))
+            .unwrap()
+            .summary
+            .id,
+        "10004"
+    );
+}
+
+#[test]
+fn a_query_that_climbs_above_the_root_stops_at_the_root() {
+    let f = fx(&LibrarySpec::default());
+    for (map, clean) in [
+        ("", "/library-prefix/music/alpha/sunrise-groove.mp3"),
+        (MAP, "/local/music/alpha/sunrise-groove.mp3"),
+    ] {
+        let copy = open(&f, map);
+        let want = copy.track_by_local_path(Path::new(clean)).unwrap();
+        assert_eq!(want.summary.id, "10000");
+        // `..` at the root is dropped, as a path on disk has it.
+        for climb in [
+            format!("/..{clean}"),
+            format!("/../../..{clean}"),
+            format!("/a/../..{clean}"),
+        ] {
+            assert_eq!(
+                copy.track_by_local_path(Path::new(&climb)).unwrap(),
+                want,
+                "map `{map}`, {climb}"
+            );
+        }
+    }
+    // Climbing out of the mapped folder leaves the map: `/music/...` is
+    // covered by no pair and is no library path.
+    let copy = open(&f, MAP);
+    let paths = [PathBuf::from("/local/../../music/alpha/sunrise-groove.mp3")];
+    let LocalTrackOutcome::Failed(failed) = copy.tracks_by_local_path(&paths).next().unwrap()
+    else {
+        panic!("found");
+    };
+    assert_eq!(failed.error.kind, ErrorKind::NotFound);
+    assert_eq!(failed.candidates, ["/music/alpha/sunrise-groove.mp3"]);
+}
+
+#[test]
+fn a_relative_query_that_climbs_keeps_its_climb() {
+    let mut spec = LibrarySpec::default();
+    spec.tracks[0].path = "../outside/x.mp3".into();
+    let f = fx(&spec);
+    for map in ["", MAP] {
+        let copy = open(&f, map);
+        // The leading `..` is kept, so every spelling of `../outside/x.mp3`
+        // finds the row stored that way (no pair covers a relative path, so
+        // it is its own library path).
+        for q in [
+            "../outside/x.mp3",
+            "./../outside/x.mp3",
+            "a/../../outside/x.mp3",
+            "..//outside/./x.mp3",
+        ] {
+            assert_eq!(
+                copy.track_by_local_path(Path::new(q)).unwrap().summary.id,
+                "10000",
+                "map `{map}`, {q}"
+            );
+        }
+        // One climb fewer or more is another path.
+        for q in ["outside/x.mp3", "/outside/x.mp3", "../../outside/x.mp3"] {
+            let e = copy.track_by_local_path(Path::new(q)).unwrap_err();
+            assert_eq!(e.info().kind, ErrorKind::NotFound, "map `{map}`, {q}");
+        }
+        let paths = [PathBuf::from("../x")];
+        let LocalTrackOutcome::Failed(failed) = copy.tracks_by_local_path(&paths).next().unwrap()
+        else {
+            panic!("found");
+        };
+        assert_eq!(failed.error.kind, ErrorKind::NotFound);
+        assert_eq!(failed.candidates, ["../x"]);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_path_that_is_not_utf8_is_not_found() {
