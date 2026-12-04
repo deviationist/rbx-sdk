@@ -73,11 +73,13 @@ tc_tool "$TOOL" quick-check --db "$BASE/master.db" "${pass_args[@]}" --json >"$T
 [ "$rc" -eq 0 ] || { cat "$TMP/quick.json" >&2; tc_die 1 "the copied master.db fails quick_check alone (exit $rc)"; }
 
 links() { # every file of the base has one hard link
-  local f n
+  local f n list="$TMP/files"
+  # The list first, so a find that fails (an unreadable folder) stops the run.
+  find "$BASE" -type f -print0 >"$list" || tc_die 1 "cannot list every file of $BASE"
   while IFS= read -r -d '' f; do
     n=$(stat -c %h -- "$f")
     [ "$n" -eq 1 ] || tc_die 1 "$f has $n hard links: a mode change would reach another file"
-  done < <(find "$BASE" -type f -print0)
+  done <"$list"
 }
 links
 commit=$(git -C "$TC_REPO" rev-parse HEAD 2>/dev/null || echo unknown)

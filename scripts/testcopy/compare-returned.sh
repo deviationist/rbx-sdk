@@ -49,11 +49,11 @@ tc_exact "$W/returned/share" >/dev/null || exit
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 out="$R/returned-$stamp"
 [ ! -e "$out.json" ] || tc_die 1 "$out.json exists"
-tc_made "$out.json"
+# From here on the diff's JSON is the record: it is kept whatever follows.
+TC_DONE=1
 rc=0
 tc_tool "$TOOL" diff --db "$RET" --against "$DB" "${pass_args[@]}" --json >"$out.json" || rc=$?
-[ "$rc" -le 1 ] || { cat "$out.json" >&2; tc_die 1 "the diff failed (exit $rc)"; }
-tc_made "$out.txt"
-tc_py returned-report "$out.json" "$R/accept-report.json" "$out.txt"
-TC_DONE=1
+[ "$rc" -le 1 ] || { cat "$out.json" >&2; tc_die 1 "the diff failed (exit $rc); its output is in $out.json"; }
+tc_py returned-report "$out.json" "$R/accept-report.json" "$out.txt" ||
+  tc_die 1 "the report could not be written; the diff is in $out.json"
 tc_log "report: $out.txt"

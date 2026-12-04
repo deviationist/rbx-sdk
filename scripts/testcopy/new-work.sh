@@ -33,9 +33,11 @@ if [ ! -f "$BASE/master.db" ] || [ ! -f "$BASE/SHA256SUMS" ]; then tc_die 1 "$BA
 (cd "$BASE" && sha256sum --quiet -c SHA256SUMS) >&2 || tc_die 1 "base $NAME does not match its SHA256SUMS"
 writable=$(find "$BASE" -perm /222 -print -quit)
 [ -z "$writable" ] || tc_die 1 "base $NAME is not read-only ($writable)"
+list=$(mktemp "$TMPDIR/files.XXXXXX")
+find "$BASE" -type f -print0 >"$list" || tc_die 1 "cannot list every file of base $NAME"
 while IFS= read -r -d '' f; do
   [ "$(stat -c %h -- "$f")" -eq 1 ] || tc_die 1 "$f has more than one hard link"
-done < <(find "$BASE" -type f -print0)
+done <"$list"
 
 WORKS="$TC_ROOT/work"
 [ -d "$WORKS" ] || tc_mkdir "$WORKS"

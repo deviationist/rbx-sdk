@@ -83,6 +83,7 @@ done
 
 map="$PREFIX=$A"
 mismatch=0
+tc_py steps "$R/manifest.json" >"$TMPDIR/steps" || tc_die 1 "cannot read the step list"
 # The step list on fd 3, so nothing in the loop can read it from stdin.
 while IFS=$'\t' read -r -u 3 i file row_only; do
   flags=()
@@ -108,9 +109,10 @@ while IFS=$'\t' read -r -u 3 i file row_only; do
       ;;
   esac
   tc_py check-add "$R/manifest.json" "$i" "$R/add-$i.json" "$R/results.jsonl" || mismatch=1
-done 3< <(tc_py steps "$R/manifest.json")
+done 3<"$TMPDIR/steps"
 
-mapfile -t ids < <(tc_py ids "$R/results.jsonl")
+tc_py ids "$R/results.jsonl" >"$TMPDIR/ids" || tc_die 1 "cannot read the results"
+mapfile -t ids <"$TMPDIR/ids"
 if [ "${#ids[@]}" -gt 0 ]; then
   tool readback --db "$DB" "${pass_args[@]}" --json -- "${ids[@]}" >"$R/readback.json" || mismatch=1
 else

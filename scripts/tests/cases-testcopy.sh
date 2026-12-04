@@ -39,6 +39,8 @@ if cmd == "source-check":
                       "sha256": hashlib.sha256(open(db, "rb").read()).hexdigest()}))
     sys.exit(1 if bad else 0)
 if cmd == "quick-check":
+    if on("unreadable_on_quick"):
+        os.mkdir(os.path.join(os.path.dirname(db), "unreadable"), 0)
     if on("link_on_quick"):
         os.link(db, os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "a-second-link"))
     print(json.dumps({"ok": not on("quick_fail"), "quick_check": ["ok"], "tracks": 3}))
@@ -302,6 +304,26 @@ case_tc_take_base_refuses_a_hard_link_before_chmod() {
   eq "$RC" 1 "a second hard link stops the run"
   has "$OUT" "hard links" "it says why"
   if [ ! -e "$TCR/bases/b1" ]; then pass; else fail "the base is removed"; fi
+}
+
+case_tc_take_base_stops_when_it_cannot_list_the_base() {
+  tc_world
+  : >"$TC/ctl/unreadable_on_quick"
+  tcrun take-base.sh --db "$TC/frozen/master.db" --name b1 --tool "$TC/tool" --settle-secs 0
+  eq "$RC" 1 "a find that fails stops the run"
+  has "$OUT" "cannot list every file of" "it says why"
+  if [ ! -e "$TCR/bases/b1/base.json" ]; then pass; else fail "no base.json is written"; fi
+}
+
+case_tc_compare_returned_keeps_the_diff_when_the_report_fails() {
+  tc_world
+  tc_work
+  echo '{}' >"$W/reports/accept-report.json"
+  cp "$W/library/master.db" "$W/returned/master.db"
+  tcrun compare-returned.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a report that cannot be written fails the run"
+  has "$OUT" "the diff is in" "it names the kept diff"
+  eq "$(find "$W/reports" -name 'returned-*.json' | wc -l)" 1 "the raw diff JSON is kept"
 }
 
 case_tc_new_work_verifies_the_base() {

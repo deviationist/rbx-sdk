@@ -54,12 +54,13 @@ if [ -n "$WORK" ]; then
   discard "$WORK"
 else
   [ -d "$WORKS" ] || exit 0
+  find "$WORKS" -mindepth 1 -maxdepth 1 -type d -print0 >"$TMPDIR/works" || tc_die 1 "cannot list $WORKS"
   while IFS= read -r -d '' w; do
     [ -f "$w/.rbx-work" ] || continue
     # The marker changes with every add: its age is the working copy's.
     if [ "$DAYS" -eq 0 ] || [ -n "$(find "$w/.rbx-work" -maxdepth 0 -mtime "+$((DAYS - 1))" -print)" ]; then
       discard "$w"
     fi
-  done < <(find "$WORKS" -mindepth 1 -maxdepth 1 -type d -print0)
+  done <"$TMPDIR/works"
 fi
 TC_DONE=1

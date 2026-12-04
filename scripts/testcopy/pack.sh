@@ -48,12 +48,13 @@ tc_mkdir_tree "$O"
 mkdir -m 700 -- "$O/library" "$O/audio"
 tc_copy "$DB" "$O/library/master.db"
 tc_cp -R -- "$SHARE" "$O/library/share" || tc_die 1 "cannot copy library/share"
+tc_py layout "$R/accept-report.json" >"$TMPDIR/layout" || tc_die 1 "cannot read the added tracks from the report"
 while IFS=$'\t' read -r local rel; do
   src=$(tc_exact "$local") || exit
   case $src in "$W/audio/"*) ;; *) tc_die 1 "$local is not in the working copy's audio/" ;; esac
   mkdir -p -- "$(dirname -- "$O/audio/$rel")" # mode 0700: the sandbox umask
   tc_copy "$src" "$O/audio/$rel"
-done < <(tc_py layout "$R/accept-report.json")
+done <"$TMPDIR/layout"
 tc_py checklist "$R/accept-report.json" "$base_json" "$TC_REPO/docs/library-edits.md" "$O/CHECKLIST.txt"
 (cd "$O" && find . -type f ! -path ./SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum -- >SHA256SUMS)
 TC_DONE=1
