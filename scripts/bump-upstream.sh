@@ -26,7 +26,16 @@ done
 
 acquire_lock
 cd "$RBX_ROOT"
-[ -z "$(git status --porcelain)" ] || die 30 "the working tree is not clean; commit or stash first"
+# A `git status` that fails says nothing about the tree: refuse that too.
+status_err=$(mktemp) || die 30 "cannot create a temp file for git status's errors"
+# Removed on every exit until `trap undo EXIT` (below) replaces this.
+trap 'rm -f "$status_err"' EXIT
+if ! dirty=$(git status --porcelain 2>"$status_err"); then
+  err=$(head -n1 "$status_err")
+  die 30 "cannot check that the working tree is clean: git status failed in $RBX_ROOT${err:+ ($err)}"
+fi
+rm -f "$status_err"
+[ -z "$dirty" ] || die 30 "the working tree is not clean; commit or stash first"
 
 # The mirror must hold the tag at the same object as upstream (sync first).
 "$SCRIPT_DIR/mirror-sync.sh"

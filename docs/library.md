@@ -246,10 +246,13 @@ path that is not UTF-8 is `not_found` (a library path is text).
 
 A head that accepts relative paths joins its own working directory first,
 and only for a path that `path_map::is_cwd_relative` says is one: it contains
-a `/`, does not start with one, has no `\`, and does not start like a drive
-(`C:/`) or a URI (`file:`). A bare name (`a.mp3`) is passed as it is, and is
-matched as a library path written that way; `./a.mp3` names a file in the
-working directory.
+a `/`, does not start with one, has no `\`, and does not start with a drive
+(`C:/`) or a URL scheme (`file://`, `https://`). A scheme counts only when
+`//` follows its colon, so a first folder whose name contains a colon
+(`Artist: Live/x.mp3`, `Live:/x.mp3`) is relative; only a drive `X:/` or a
+`scheme://` is not. A bare name (`a.mp3`) is passed as it is, and is matched
+as a library path written that way; `./a.mp3` names a file in the working
+directory.
 
 **Which library paths can be looked up.** The lookup normalises the query
 and compares it with the normal form of each track's `library_path`:
@@ -258,7 +261,7 @@ and compares it with the normal form of each track's `library_path`:
 |---|---|
 | POSIX-absolute (`/Volumes/<DRIVE>/...`, a cloud row as this machine resolves it) | its local path, or itself when no pair covers it |
 | A drive path (`C:\Music\...`) | its local path, or `C:/Music/...` (either slash) when no pair covers it |
-| A bare name or URI-like text | itself, as stored |
+| A bare name or URL-like text (`scheme://…`) | itself, as stored |
 | Relative with a `/` (`Music/a.mp3`) | itself, through the SDK. A head that joins its working directory to such an argument cannot reach it, and says so |
 | Stored with `//`, `.`, `..` or a trailing `/` | any spelling with the same normal form |
 | Empty (or one that normalises to nothing) | never: it is not in the index |

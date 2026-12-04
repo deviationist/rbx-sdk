@@ -57,6 +57,10 @@ commit and is not the pin's commit, one per commit. `triode-*` tags that do not
 descend, and `dev` HEAD, are **advisory**: tested and mailed on a new bad
 verdict, but they never set the exit code. Older `v*` tags that do not
 descend are ignored. `--only <ref>` skips selection (it exits 30 when `<ref>` is the pin itself).
+Its candidate is never advisory: its verdict sets the exit code. `--only dev`
+tests the `dev` branch, as the nightly does (never a tag named `dev`), and
+keeps dev's own mail rule and record (*Exception, `dev` HEAD*, below); any
+other `--only` ref follows the release rules.
 Only tags that look like `v<digit>...` or `triode-v<digit>...` are considered.
 
 Each candidate is built in a temp tree from `git archive HEAD` (the checkout
@@ -128,9 +132,11 @@ every candidate. The report and mail still show the short `HEAD` (and the
 short inputs hash). Uncommitted changes to tracked files in those paths make
 the run exit 30 ("uncommitted changes in the canary's inputs"): the build
 would ignore them while the logic would not, so the verdict could not be
-filed under an honest key. Changing the key format invalidates the cache once:
-the first run after it re-tests every candidate, and `mailed.tsv` (below)
-keeps that from mailing old verdicts again. A CHANGED or BROKEN
+filed under an honest key. A `git status` that fails (a broken checkout) exits
+30 as well ("cannot check the canary's inputs"), with git's first error line.
+Changing the key format invalidates the cache once: the first run after it
+re-tests every candidate, and `mailed.tsv` (below) keeps that from mailing old
+verdicts again. A CHANGED or BROKEN
 verdict is cached only after its mail was sent. A cache hit is reported
 (`[cached]`) and not rebuilt. Reports and per-candidate build logs are in
 `$RBX_STATE_DIR/canary/` (`latest.txt` is the last report).
@@ -170,9 +176,9 @@ If one run has several new verdicts, one message lists them all; the subject
 names the tags when they are all CLEAN. Beta (`triode-v*`) and `dev` CLEAN stay
 quiet. The CHANGED and BROKEN rules are unchanged.
 
-**Exception, `dev` HEAD** (advisory, as a nightly candidate; `--only dev`
-follows the rules above and leaves the state alone). It moves daily, so a new
-sha with the same verdict as the last dev verdict sends nothing. Mail goes out
+**Exception, `dev` HEAD** (advisory as a nightly candidate; `--only dev`
+follows this rule and record too, but sets the exit code). It moves daily, so a
+new sha with the same verdict as the last dev verdict sends nothing. Mail goes out
 when the verdict changes (CLEAN to CHANGED, CHANGED to BROKEN, BROKEN to CLEAN,
 ...), or for a first-ever CHANGED or BROKEN; a first-ever CLEAN sends nothing.
 The decision is made on every run from the current dev verdict against
@@ -197,7 +203,8 @@ including SIGTERM.
 
 ### Bump
 
-`bump-upstream.sh <tag>` refuses a dirty tree and a tag the mirror lacks or
+`bump-upstream.sh <tag>` refuses a dirty tree (or one `git status` fails on:
+exit 30, with git's first error line) and a tag the mirror lacks or
 holds at a different object than upstream. On branch `chore/upstream-<tag>`
 it runs `pin_rewrite`, `cargo update -p rbl-analysis`, `make check`, builds
 `rbx-golden --features reference`, and (when `$RBX_GOLDEN_DIR/corpus.json`

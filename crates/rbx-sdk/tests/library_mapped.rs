@@ -26,15 +26,87 @@ fn flags(copy: &LibraryCopy) -> Vec<Option<bool>> {
         .collect()
 }
 
+/// A track summary's keys as SDK 0.2.0 wrote them: the summary row of
+/// `docs/json-shape.md` (*Library*) without `mapped`. Sorted.
+const SUMMARY_KEYS_0_2_0: [&str; 21] = [
+    "album",
+    "analysis",
+    "artist",
+    "bpm",
+    "bpm_x100",
+    "color",
+    "date_added",
+    "duration_sec",
+    "file_name",
+    "file_size",
+    "file_type",
+    "genre",
+    "id",
+    "key",
+    "label",
+    "library_path",
+    "local_path",
+    "position",
+    "rating",
+    "schema_version",
+    "title",
+];
+
+/// What track details add to the summary: the details row of
+/// `docs/json-shape.md` (*Library*). Sorted.
+const DETAILS_KEYS: [&str; 19] = [
+    "album_artist",
+    "bit_depth",
+    "bitrate_kbps",
+    "comment",
+    "composer",
+    "cues",
+    "date_created",
+    "disc_number",
+    "lyricist",
+    "message",
+    "mix_name",
+    "original_artist",
+    "play_count",
+    "playlists",
+    "release_date",
+    "remixer",
+    "sample_rate",
+    "track_number",
+    "year",
+];
+
+/// The object's keys, sorted.
+fn keys(value: &serde_json::Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
 #[test]
 fn no_map_means_no_flag_and_the_0_2_0_key_set() {
-    let (_d, copy) = open_with(&LibrarySpec::default(), "");
+    // Every row, the odd paths (empty, bare name, cloud) included.
+    let (_d, copy) = open_with(&LibrarySpec::odd_paths(), "");
     assert!(flags(&copy).iter().all(Option::is_none));
+    let mut details_keys: Vec<&str> = SUMMARY_KEYS_0_2_0
+        .iter()
+        .chain(&DETAILS_KEYS)
+        .copied()
+        .collect();
+    details_keys.sort_unstable();
     let page = copy.tracks(&TrackQuery::default()).unwrap();
-    let json = serde_json::to_value(&page.tracks[0]).unwrap();
-    assert!(json.get("mapped").is_none());
-    let details = serde_json::to_value(copy.track(&page.tracks[0].id).unwrap()).unwrap();
-    assert!(details.get("mapped").is_none());
+    assert_eq!(page.tracks.len(), 17);
+    for summary in &page.tracks {
+        let json = serde_json::to_value(summary).unwrap();
+        assert_eq!(keys(&json), SUMMARY_KEYS_0_2_0, "summary {}", summary.id);
+        let details = serde_json::to_value(copy.track(&summary.id).unwrap()).unwrap();
+        assert_eq!(keys(&details), details_keys, "details {}", summary.id);
+    }
 }
 
 #[test]

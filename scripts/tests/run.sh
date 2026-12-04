@@ -567,12 +567,46 @@ case_dev_last_wins_over_the_cache() {
   eq "$(mails)" 1 "dev-last CLEAN, now CHANGED: mailed although the cache says CHANGED"
 }
 
-case_only_dev_follows_the_tag_rule() {
+case_only_dev_follows_devs_own_rule() {
   setrc "compare.$(usha dev)@1.99.0" 10
   canary --only dev
   eq "$RC" 10 "--only dev is not advisory"
-  eq "$(mails)" 1 "mailed as a tag would be"
-  if [ -e "$T/state/canary/dev-last" ]; then fail "--only dev must not touch dev-last"; else pass; fi
+  hasnt "$(report)" "advisory" "nor labelled advisory"
+  eq "$(mails)" 1 "a first-ever dev CHANGED mails"
+  eq "$(cat "$T/state/canary/dev-last")" CHANGED "--only dev writes dev-last"
+}
+
+case_only_dev_is_the_branch_even_with_a_tag_named_dev() {
+  local branch
+  branch=$(usha refs/heads/dev)
+  git -C "$T/up.git" tag dev "$(usha v1.12.0)"
+  setrc "compare.$branch@1.99.0" 10
+  canary --only dev
+  eq "$RC" 10 "the dev branch was tested (CHANGED), not the tag (CLEAN)"
+  has "$(report)" "^dev ${branch:0:12} CHANGED" "the report names the branch's commit"
+  eq "$(cat "$T/state/canary/dev-last")" CHANGED "dev's own record"
+}
+
+case_only_dev_reads_and_writes_dev_last_not_mailed_tsv() {
+  seed_clean_mailed
+  mkdir -p "$T/state/canary"
+  echo CHANGED >"$T/state/canary/dev-last"
+  setrc "compare.$(usha dev)@1.99.0" 10
+  canary --only dev
+  eq "$RC" 10 "dev CHANGED"
+  eq "$(mails)" 0 "same verdict as dev-last: no mail (the release rule would mail it)"
+  dev_commit d2
+  canary --only dev
+  eq "$RC" 0 "dev CLEAN"
+  eq "$(mails)" 1 "CHANGED -> CLEAN mails, by dev's rule"
+  eq "$(cat "$T/state/canary/dev-last")" CLEAN "dev-last advanced after the send"
+  if [ -f "$T/state/canary/mailed.tsv" ]; then pass; else fail "mailed.tsv exists"; fi
+  hasnt "$(cat "$T/state/canary/mailed.tsv")" "^dev	" "no dev line in mailed.tsv"
+  # The nightly reads the same record: dev has nothing new to mail.
+  canary
+  has "$(report)" "dev .* CLEAN .*\[cached\]" "the nightly sees dev's cached verdict"
+  eq "$(mails)" 1 "no dev mail from the nightly"
+  hasnt "$(cat "$T/state/canary/mailed.tsv")" "^dev	" "still no dev line"
 }
 
 case_tag_mails_while_dev_stays_quiet() {
@@ -800,6 +834,33 @@ case_uncommitted_inputs_are_refused() {
   echo "x" >"$T/sdk/untracked.txt"
   canary --only v1.12.0
   eq "$RC" 0 "an untracked file elsewhere is fine"
+}
+
+git_status_fails() { # a git on PATH whose `status` fails, as in a broken checkout
+  cat >"$T/bin/git" <<EOF
+#!/usr/bin/env bash
+args=("\$@")
+[ "\${1:-}" != -C ] || set -- "\${@:3}"
+if [ "\${1:-}" = status ]; then
+  echo "fatal: status stub fails" >&2
+  exit 128
+fi
+exec "$(command -v git)" "\${args[@]}"
+EOF
+  chmod +x "$T/bin/git"
+}
+
+case_failing_git_status_is_refused() {
+  git_status_fails
+  canary --only v1.12.0
+  eq "$RC" 30 "a failing git status exits 30"
+  has "$OUT" "ERROR: cannot check the canary's inputs .*git status failed .*(fatal: status stub fails)" "message, with git's reason"
+  eq "$(grep -c "ERROR" <<<"$OUT")" 1 "one error line"
+  hasnt "$OUT" "uncommitted changes in" "not reported as uncommitted changes"
+  eq "$(calls 'cargo update')" 0 "nothing built"
+  rm "$T/bin/git"
+  canary --only v1.12.0
+  eq "$RC" 0 "a working git status passes"
 }
 
 case_clean_triode_and_dev_stay_quiet() {
@@ -1037,6 +1098,22 @@ case_bump() {
   eq "$(calls 'compare')" 0 "no compare without a corpus"
   has "$OUT" "make release-tag" "the closing line names the next step"
   has "$OUT" "docs/releasing.md" "the closing line points at the procedure"
+}
+
+case_bump_failing_git_status_is_refused() {
+  git_status_fails
+  mkdir -p "$T/tmp"
+  run env TMPDIR="$T/tmp" "$T/sdk/scripts/bump-upstream.sh" v1.12.0
+  eq "$RC" 30 "a failing git status exits 30"
+  eq "$(find "$T/tmp" -mindepth 1 | wc -l)" 0 "the temp file is removed"
+  has "$OUT" "ERROR: cannot check that the working tree is clean: git status failed .*(fatal: status stub fails)" "message, with git's reason"
+  eq "$(grep -c "ERROR" <<<"$OUT")" 1 "one error line"
+  hasnt "$OUT" "is not clean" "not reported as a dirty tree"
+  eq "$(wc -l <"$T/ctl/calls.log")" 0 "nothing ran (no cargo, no make)"
+  eq "$(git -C "$T/mirror.git" for-each-ref | wc -l)" 0 "no mirror sync"
+  eq "$(git -C "$T/sdk" rev-parse --abbrev-ref HEAD)" main "still on main"
+  eq "$(git -C "$T/sdk" branch --list 'chore/*' | wc -l)" 0 "no bump branch"
+  eq "$(git -C "$T/sdk" status --porcelain | wc -l)" 0 "tree untouched"
 }
 
 case_bump_changed() {

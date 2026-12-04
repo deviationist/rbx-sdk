@@ -122,28 +122,43 @@ pub fn normalize(path: &str) -> String {
     }
 }
 
-/// `scheme:` at the start of `path`, as a URI has it (`file:`, `https:`). A
-/// drive form (`C:/`, `C:\`) reads the same way.
+/// `scheme://` at the start of `path`, as a URL has it (`file://`,
+/// `https://`). A scheme counts only with `//` after its colon, so a first
+/// folder whose name contains a colon (`Artist: Live/x.mp3`, `Live:/x.mp3`)
+/// is not one.
 fn has_scheme(path: &str) -> bool {
-    let Some((head, _)) = path.split_once(':') else {
+    let Some((head, rest)) = path.split_once(':') else {
         return false;
     };
     let mut chars = head.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+    rest.starts_with("//")
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// A drive form at the start of `path`: one ASCII letter, `:`, then `/` or
+/// `\` (`C:/`, `c:\`).
+fn has_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
 /// Whether a head (a command-line tool) should join its working directory to
 /// `path` before looking it up: the path contains a `/`, does not start with
-/// one, has no `\`, and does not start like a drive (`C:/`) or a URI
-/// (`file:`).
+/// one, has no `\`, and does not start with a drive (`C:/`) or a URL scheme
+/// (`file://`, `https://`: a scheme counts only when `//` follows its colon).
+/// A first folder whose name contains a colon (`Artist: Live/x.mp3`,
+/// `Live:/x.mp3`) is relative; only a drive `X:/` or a `scheme://` is not.
 ///
 /// The SDK never joins a working directory itself. A bare name (`a.mp3`) is
 /// not relative in this sense: it is matched as a library path written that
 /// way (write `./a.mp3` for a file in the working directory).
 #[must_use]
 pub fn is_cwd_relative(path: &str) -> bool {
-    path.contains('/') && !path.starts_with('/') && !path.contains('\\') && !has_scheme(path)
+    path.contains('/')
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !has_drive(path)
+        && !has_scheme(path)
 }
 
 /// What is left of `path` below `folder` (no leading `/`; empty when the two
@@ -473,7 +488,21 @@ mod tests {
 
     #[test]
     fn is_cwd_relative_table() {
-        for yes in ["a/b", "./a", "../a", "music/alpha/x.mp3", "./a:b/c.mp3"] {
+        for yes in [
+            "a/b",
+            "./a",
+            "../a",
+            "music/alpha/x.mp3",
+            "./a:b/c.mp3",
+            // A first folder whose name contains a colon is relative; only a
+            // drive `X:/` or a `scheme://` is not.
+            "Artist: Live/x.mp3",
+            "Live:/x.mp3",
+            "a:b/c.mp3",
+            "A: Live/x.mp3",
+            "C:x/y",
+            "file:/x",
+        ] {
             assert!(is_cwd_relative(yes), "{yes:?} is relative");
         }
         for no in [
@@ -488,6 +517,8 @@ mod tests {
             "a/b\\c",
             "file:///x",
             "https://host/a.mp3",
+            "https://h/x",
+            "HTTP://h/x",
             "",
         ] {
             assert!(!is_cwd_relative(no), "{no:?} is not relative");
