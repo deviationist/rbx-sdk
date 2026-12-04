@@ -473,8 +473,11 @@ process_consumer() {
     return
   fi
   # A gate that rewrote .git/config could aim the push elsewhere.
-  [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" = "$url" ] || {
-    cfg "the clone's origin URL is not the registry URL any more; nothing pushed"
+  # The raw config values, not `remote get-url`: that applies insteadOf
+  # rewrites and ignores pushurl.
+  { [ "$(git -C "$dir" config --get remote.origin.url 2>/dev/null)" = "$url" ] &&
+    [ -z "$(git -C "$dir" config --get-all remote.origin.pushurl 2>/dev/null)" ]; } || {
+    cfg "the clone's origin URL or push URL is not the registry URL any more; nothing pushed"
     return
   }
   finish_pr "$dir" "$slug" "$base" "$baseref" "$head" "$gate" "$gate_rc" "$tmp/body"

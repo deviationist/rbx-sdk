@@ -56,8 +56,10 @@ cap_targets
 
 # shellcheck disable=SC2329  # called through the EXIT trap
 cleanup() {
+  local rc=$?
   rm -rf "$WORK"
-  cap_targets
+  # Not when a signal ends the run: a cargo still running may be writing there.
+  case $rc in 129 | 130 | 143) ;; *) cap_targets ;; esac
   # Keep the newest RBX_CANARY_KEEP_TARGETS target dirs (one per toolchain).
   find "$CANARY_CACHE" -maxdepth 1 -name 'target-*' -printf '%T@ %p\n' 2>/dev/null |
     sort -rn | tail -n +$((RBX_CANARY_KEEP_TARGETS + 1)) | cut -d' ' -f2- |

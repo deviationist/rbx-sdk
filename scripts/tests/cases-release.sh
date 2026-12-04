@@ -128,6 +128,16 @@ case_release_two_merged_prs() {
   eq "$(remote_refs)" "$before" "nothing pushed"
 }
 
+case_release_mixed_pr_states() {
+  local f="$T/ctl/gh/pr.deviationist__rbx-sdk.chore_release-0.5.0"
+  release_setup 0.5.0
+  printf '%s\n' "$(sed 's/^31/34/; s#/pull/31#/pull/34#; s/MERGED/OPEN/' "$f")" >>"$f"
+  eq "$(wc -l <"$f" | tr -d ' ')" 2 "one merged and one open PR"
+  release --tag 0.5.0
+  eq "$RC" 0 "the open PR does not count as a second merged one: $OUT"
+  eq "$(git -C "$T/github.com/deviationist/rbx-sdk.git" cat-file -t refs/tags/v0.5.0)" tag "the tag was made"
+}
+
 case_release_local_tag_on_another_commit() {
   local r="$T/github.com/deviationist/rbx-sdk.git" other before
   release_setup 0.5.0

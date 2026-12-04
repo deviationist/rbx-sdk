@@ -255,13 +255,12 @@ case $cmd in
     { [ -n "$head" ] && [ "$json" = "$JSON" ] && [ "$jq" = "$JQ" ]; } || unknown "pr list with other flags"
     case $state in all | open | closed | merged) ;; *) unknown "pr list --state $state" ;; esac
     [ -f "$key" ] || exit 0
-    st=$(cut -f3 "$key" | head -n1)
     case $state in
-      open) [ "$st" = OPEN ] || exit 0 ;;
-      closed) [ "$st" = CLOSED ] || exit 0 ;;
-      merged) [ "$st" = MERGED ] || exit 0 ;;
+      open) awk -F'\t' '$3 == "OPEN"' "$key" ;;
+      closed) awk -F'\t' '$3 == "CLOSED"' "$key" ;;
+      merged) awk -F'\t' '$3 == "MERGED"' "$key" ;;
+      *) cat "$key" ;;
     esac
-    cat "$key"
     ;;
   "pr create")
     { [ -n "$base" ] && [ -n "$head" ] && [ -n "$title" ] && [ -f "$bodyfile" ]; } || unknown "pr create with other flags"
@@ -754,6 +753,23 @@ case_canary_caps_target_dir_that_grew_in_the_run() {
   eq "$(find "$T/cache/canary" -maxdepth 1 -name 'target-*' | wc -l)" 0 "the dir the run grew past the cap is removed on exit"
   run env RBX_CANARY_MAX_TARGET_GB=lots "$T/sdk/scripts/canary.sh" --only v1.12.0
   eq "$RC" 30 "a non-number cap is a configuration error"
+}
+
+case_canary_signal_skips_the_cap() {
+  seed_clean_mailed
+  echo 4096 >"$T/ctl/cargo_grow"
+  echo 30 >"$T/ctl/compare_sleep"
+  : >"$T/ctl/calls.log"
+  setsid env RBX_TEST=1 RBX_TEST_ROOT="$T" RBX_UPSTREAM_URL="file://$T/up.git"     RBX_SDK_URL="file://$T/github.com/deviationist/rbx-sdk.git" RBX_GH="$T/bin/gh"     RBX_MIRROR_URL="file://$T/mirror.git" RBX_CACHE_DIR="$T/cache" RBX_STATE_DIR="$T/state"     RBX_SENDMAIL="$T/bin/sendmail" RBX_GOLDEN_DIR="$T/golden" RBX_STUB_CTL="$T/ctl"     RBX_CANARY_MAX_TARGET_GB=0.001 RBX_CANARY_KEEP_TARGETS=50     HOME="$T/home" PATH="$T/bin:$PATH" "$T/sdk/scripts/canary.sh" --only v1.12.0 >"$T/term.out" 2>&1 &
+  local pid=$!
+  for _ in $(seq 100); do
+    grep -q 'compare' "$T/ctl/calls.log" && break
+    sleep 0.1
+  done
+  kill -TERM -- "-$pid"
+  wait "$pid" 2>/dev/null
+  eq "$(find "$T/cache/canary" -name grown.bin | wc -l)" 1 "a signalled run leaves its over-cap target dir alone"
+  rm -f "$T/ctl/compare_sleep"
 }
 
 case_docs_commit_hits_cache_code_commit_retests() {

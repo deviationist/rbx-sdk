@@ -190,7 +190,9 @@ Target dirs: `$RBX_CACHE_DIR/canary/target-<toolchain>`, the newest
 toolchain's dir grows without limit: at the start of a run and again on exit,
 any `target-*` dir larger than `RBX_CANARY_MAX_TARGET_GB` (default 15, measured
 with `du` in KiB, symlinks not followed) is removed whole, and the next build
-refills it from the compile cache. Temp trees are removed on every exit path,
+refills it from the compile cache. Set the cap above one full build of a
+candidate, or every run starts cold. The exit-time pass is skipped when a
+signal ends the run, because a cargo still running may be writing there. Temp trees are removed on every exit path,
 including SIGTERM.
 
 ### Bump
