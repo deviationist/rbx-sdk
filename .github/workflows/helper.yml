@@ -1,6 +1,6 @@
-# Builds, verifies and packages the rbx-analyze helper on Apple Silicon.
-# CI only calls scripts/build-helper.sh; everything it does can be done by hand
-# with the same command. The job needs no secret.
+# Builds, verifies and packages the rbx-analyze helper for Apple Silicon,
+# Intel Mac and Windows x64. CI only calls scripts/build-helper.sh; everything
+# it does can be done by hand with the same command. The job needs no secret.
 name: helper
 
 on:
@@ -25,8 +25,25 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15 # Apple Silicon
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15 # Apple Silicon
+            target: aarch64-apple-darwin
+          - os: macos-15 # Apple Silicon host, cross-built; its self-check runs under Rosetta 2
+            target: x86_64-apple-darwin
+          - os: windows-2025 # x64, MSVC
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash # Git Bash on the Windows runner: one script, no Windows fork
+    env:
+      # Link the C runtime statically on Windows: no VC++ redistributable needed.
+      RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -37,11 +54,23 @@ jobs:
           rustup toolchain install
           rustc -vV
 
+      - name: Add the cross target
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: rustup target add x86_64-apple-darwin
+
+      - name: Rosetta 2, to run the Intel binary
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
+
       - name: Build, verify, package
-        run: scripts/build-helper.sh --target aarch64-apple-darwin --out dist
+        run: scripts/build-helper.sh --target ${{ matrix.target }} --out dist
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: rbx-analyze-aarch64-apple-darwin
+          name: rbx-analyze-${{ matrix.target }}
           path: dist/
           if-no-files-found: error

@@ -8,9 +8,28 @@ core inside cratedig*, paragraph *Helper executable*).
 
 It takes the SDK's **default features only**: no `rekordbox` (no SQLCipher), no
 `write`. It writes nothing but stdout and stderr, so the write-surface guard
-needs no allowlist entry for it. No platform-specific code. Apple Silicon
-(`aarch64-apple-darwin`) is the first target; Windows comes later; there is no
-Intel Mac build.
+needs no allowlist entry for it. No platform-specific code.
+
+## Targets
+
+| Target | Built on | Self-check runs | Artifact |
+|---|---|---|---|
+| `aarch64-apple-darwin` (Apple Silicon) | Apple Silicon Mac | natively | `rbx-analyze-<version>-aarch64-apple-darwin` |
+| `x86_64-apple-darwin` (Intel Mac) | Apple Silicon Mac, cross-built | under Rosetta 2 | `rbx-analyze-<version>-x86_64-apple-darwin` |
+| `x86_64-pc-windows-msvc` (Windows x64) | Windows x64 | natively | `rbx-analyze-<version>-x86_64-pc-windows-msvc.exe` |
+
+Each artifact has a `.sha256` beside it. There is no universal Mac binary: a
+consumer that wants one joins the two Mac builds itself.
+
+- **Intel Mac** needs the Rust target (`rustup target add x86_64-apple-darwin`)
+  and Rosetta 2. The script checks Rosetta with `arch -x86_64 /usr/bin/true`
+  and, if it is missing, fails with one `build-helper:` line; it never skips
+  the self-check. To install it: `softwareupdate --install-rosetta --agree-to-license`.
+- **Windows** is built with MSVC and the C runtime linked statically
+  (`RUSTFLAGS=-C target-feature=+crt-static`), so the executable needs no
+  VC++ redistributable. Set that variable yourself for a local Windows build;
+  the CI job sets it. The script runs in Git Bash.
+- Any other non-host target is refused before building.
 
 ## Contract
 
@@ -47,18 +66,19 @@ scripts/build-helper.sh [--target <triple>] [--out <dir>]    # or: make helper A
 Locally and in CI it is the same command, with no choices inside it:
 
 1. builds `rbx-analyze` in release for the target (default: the host; the
-   target must be the host, because the built binary is then run),
+   target must be one whose binary the machine can run, because the built
+   binary is then run: the host, or Intel Mac on Apple Silicon, see *Targets*),
 2. generates a click track at 128 BPM (24 s, mono WAV, in a temp dir),
 3. runs the built binary on it and checks the JSON shape and that the BPM is
    within 1.0 of 128,
 4. runs it on a file that is not audio: exit 1, exactly one stderr line, a
    `failed` JSON line,
-5. writes `<out>/rbx-analyze-<version>-<target>` and
-   `<out>/rbx-analyze-<version>-<target>.sha256` (`<hash>  <name>`, the
+5. writes `<out>/rbx-analyze-<version>-<target>` (with `.exe` for Windows) and
+   `<out>/rbx-analyze-<version>-<target>[.exe].sha256` (`<hash>  <name>`, the
    `sha256sum -c` / `shasum -a 256 -c` format). `<out>` defaults to `dist/`.
 
 It exits non-zero with one `build-helper:` line on any failure. It needs
-`cargo`, `python3` (standard library only) and `sha256sum` or `shasum`. It
+`cargo`, `python3` (or `python`, as on Windows; standard library only) and `sha256sum` or `shasum`. It
 touches only `target/`, `<out>` and a temp dir it removes.
 
 `make check` builds, lints and tests the helper too; `scripts/tests/run.sh`
@@ -66,12 +86,14 @@ covers the script's argument errors (not a full build).
 
 ## The CI job
 
-`.github/workflows/helper.yml`: runs on `macos-15` (Apple Silicon), on
-`workflow_dispatch` and on pull requests that touch the helper, the SDK, the
-lockfile, the toolchain pin or the workflow. It installs the toolchain from
-`rust-toolchain.toml`, runs
-`scripts/build-helper.sh --target aarch64-apple-darwin --out dist` and uploads
-`dist/` as the artifact `rbx-analyze-aarch64-apple-darwin`. The two actions
+`.github/workflows/helper.yml`: one matrix job per target (`macos-15` for both
+Mac targets, `windows-2025` for Windows), on `workflow_dispatch` and on pull
+requests that touch the helper, the SDK, the lockfile, the toolchain pin or
+the workflow. Each leg installs the toolchain from `rust-toolchain.toml`, runs
+`scripts/build-helper.sh --target <target> --out dist` in bash and uploads
+`dist/` as the artifact `rbx-analyze-<target>`. The Intel Mac leg first adds
+the Rust target and installs Rosetta 2 if it is missing; the Windows leg sets
+the static C runtime flag. The two actions
 used are `actions/checkout` (v4.4.0) and `actions/upload-artifact` (v4.6.2), vetted
 with `dep-vet.py` and pinned by full commit SHA, with the version in a
 comment.
