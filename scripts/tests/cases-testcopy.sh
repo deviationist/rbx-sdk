@@ -415,6 +415,29 @@ case_tc_discard_changes_no_file_mode_and_skips_mounts() {
   eq "$?" 1 "no mount under another folder"
 }
 
+case_tc_returned_report_says_kept_only_of_what_was_compared() {
+  local d="$T/rr" out
+  mkdir -p "$d"
+  printf '%s' '{"tracks": [{"id": "1", "title": "one", "row_only": true}, {"id": "2", "title": "two", "row_only": true}]}' >"$d/report.json"
+  # The returned library dropped the BPM column and track 2.
+  printf '%s' '{"against": "w", "identical": false, "tables_only_in_db": [], "tables_only_in_against": [], "analysis": [],
+    "tables": [{"name": "djmdContent", "columns_compared": ["ID", "KeyID", "Analysed"], "columns_added": [],
+    "columns_removed": ["BPM"], "columns_reordered": false, "rows_added": [], "rows_changed": [],
+    "rows_removed": [{"ID": "2", "KeyID": "1", "Analysed": "105"}]}]}' >"$d/diff.json"
+  out=$(python3 -I -B "$TCS/lib/tc.py" returned-report "$d/diff.json" "$d/report.json" "$d/out.txt")
+  eq "$?" 0 "the report is written"
+  has "$out" "kept: KeyID, Analysed" "kept: only the compared columns"
+  has "$out" "not compared (columns differ): BPM" "the dropped column is not compared"
+  hasnt "$out" "kept: BPM" "BPM is never said to be kept"
+  has "$(sed -n '/- two/,/^- /p' <<<"$out")" "missing from the returned library" "the dropped track is missing"
+  # No djmdContent at all in the returned library.
+  printf '%s' '{"against": "w", "identical": false, "tables_only_in_db": [], "tables_only_in_against": ["djmdContent", "djmdKey"],
+    "analysis": [], "tables": []}' >"$d/diff2.json"
+  out=$(python3 -I -B "$TCS/lib/tc.py" returned-report "$d/diff2.json" "$d/report.json" "$d/out2.txt")
+  eq "$(grep -c 'missing from the returned library' <<<"$out")" 3 "both tracks and djmdKey are missing"
+  hasnt "$out" "kept:" "nothing is said to be kept"
+}
+
 case_tc_discard_work() {
   tc_world
   tc_work

@@ -48,50 +48,73 @@ fn row_json(columns: &[String], row: &Row) -> Value {
     )
 }
 
+/// `table` with only the `shared` columns, in that order.
+fn project(table: &TableDump, shared: &[String]) -> TableDump {
+    let at: Vec<usize> = shared
+        .iter()
+        .filter_map(|c| table.columns.iter().position(|x| x == c))
+        .collect();
+    TableDump {
+        name: table.name.clone(),
+        columns: shared.to_vec(),
+        rows: table
+            .rows
+            .iter()
+            .map(|r| at.iter().map(|&i| r.get(i).cloned().flatten()).collect())
+            .collect(),
+    }
+}
+
 /// One table's differences, `None` when it is the same. `a` is `--db`,
-/// `b` is `--against`: "added" rows are in `a` only.
+/// `b` is `--against`: "added" rows are in `a` only. Rows are compared over
+/// the columns both sides have (`columns_compared`); a column only one side
+/// has is listed, never compared.
 fn table_diff(a: &TableDump, b: &TableDump) -> Option<Value> {
     let mut added = Vec::new();
     let mut removed = Vec::new();
     let mut changed = Vec::new();
     let columns_a: BTreeSet<&String> = a.columns.iter().collect();
     let columns_b: BTreeSet<&String> = b.columns.iter().collect();
-    if a.columns == b.columns {
-        if let (Some(ka), Some(kb)) = (by_key(a), by_key(b)) {
-            for (key, row) in &ka {
-                match kb.get(key) {
-                    None => added.push(row_json(&a.columns, row)),
-                    Some(other) if other != row => {
-                        let columns: serde_json::Map<String, Value> = a
-                            .columns
-                            .iter()
-                            .zip(row.iter().zip(other.iter()))
-                            .filter(|(_, (x, y))| x != y)
-                            .map(|(c, (x, y))| (c.clone(), json!({ "db": x, "against": y })))
-                            .collect();
-                        changed.push(json!({ "key": key, "columns": columns }));
-                    }
-                    Some(_) => {}
+    let shared: Vec<String> = a
+        .columns
+        .iter()
+        .filter(|c| columns_b.contains(c))
+        .cloned()
+        .collect();
+    let (pa, pb) = (project(a, &shared), project(b, &shared));
+    if let (Some(ka), Some(kb)) = (by_key(&pa), by_key(&pb)) {
+        for (key, row) in &ka {
+            match kb.get(key) {
+                None => added.push(row_json(&shared, row)),
+                Some(other) if other != row => {
+                    let columns: serde_json::Map<String, Value> = shared
+                        .iter()
+                        .zip(row.iter().zip(other.iter()))
+                        .filter(|(_, (x, y))| x != y)
+                        .map(|(c, (x, y))| (c.clone(), json!({ "db": x, "against": y })))
+                        .collect();
+                    changed.push(json!({ "key": key, "columns": columns }));
                 }
+                Some(_) => {}
             }
-            for (key, row) in &kb {
-                if !ka.contains_key(key) {
-                    removed.push(row_json(&b.columns, row));
-                }
+        }
+        for (key, row) in &kb {
+            if !ka.contains_key(key) {
+                removed.push(row_json(&shared, row));
             }
-        } else {
-            let mut bag: BTreeMap<&Row, i64> = BTreeMap::new();
-            for row in &a.rows {
-                *bag.entry(row).or_default() += 1;
-            }
-            for row in &b.rows {
-                *bag.entry(row).or_default() -= 1;
-            }
-            for (row, n) in bag {
-                let target = if n > 0 { &mut added } else { &mut removed };
-                for _ in 0..n.unsigned_abs() {
-                    target.push(row_json(&a.columns, row));
-                }
+        }
+    } else {
+        let mut bag: BTreeMap<&Row, i64> = BTreeMap::new();
+        for row in &pa.rows {
+            *bag.entry(row).or_default() += 1;
+        }
+        for row in &pb.rows {
+            *bag.entry(row).or_default() -= 1;
+        }
+        for (row, n) in bag {
+            let target = if n > 0 { &mut added } else { &mut removed };
+            for _ in 0..n.unsigned_abs() {
+                target.push(row_json(&shared, row));
             }
         }
     }
@@ -101,6 +124,7 @@ fn table_diff(a: &TableDump, b: &TableDump) -> Option<Value> {
     }
     Some(json!({
         "name": a.name,
+        "columns_compared": shared,
         "columns_added": columns_a.difference(&columns_b).collect::<Vec<_>>(),
         "columns_removed": columns_b.difference(&columns_a).collect::<Vec<_>>(),
         "columns_reordered": !same_columns && columns_a == columns_b,
@@ -270,6 +294,36 @@ mod tests {
         assert_eq!(d["rows_changed"][0]["key"], "1");
         assert_eq!(d["rows_changed"][0]["columns"]["v"]["db"], "x");
         assert!(table_diff(&a, &a).is_none());
+    }
+
+    #[test]
+    fn rows_are_compared_over_the_columns_both_sides_have() {
+        let a = dump(
+            &["ID", "v", "extra"],
+            &[
+                &[Some("1"), Some("x"), Some("e")],
+                &[Some("2"), Some("y"), None],
+            ],
+        );
+        let b = dump(
+            &["ID", "v"],
+            &[&[Some("1"), Some("x")], &[Some("2"), Some("z")]],
+        );
+        let d = table_diff(&a, &b).unwrap();
+        assert_eq!(d["columns_compared"], json!(["ID", "v"]));
+        assert_eq!(d["columns_added"], json!(["extra"]));
+        assert_eq!(d["rows_changed"].as_array().unwrap().len(), 1);
+        assert_eq!(d["rows_changed"][0]["key"], "2");
+        assert_eq!(d["rows_changed"][0]["columns"]["v"]["db"], "y");
+        assert!(d["rows_changed"][0]["columns"].get("extra").is_none());
+        // Same shared values: still a difference (the columns), no row.
+        let b = dump(
+            &["ID", "v"],
+            &[&[Some("1"), Some("x")], &[Some("2"), Some("y")]],
+        );
+        let d = table_diff(&a, &b).unwrap();
+        assert_eq!(d["rows_changed"].as_array().unwrap().len(), 0);
+        assert_eq!(d["columns_added"], json!(["extra"]));
     }
 
     #[test]

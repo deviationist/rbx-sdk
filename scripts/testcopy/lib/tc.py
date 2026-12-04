@@ -552,10 +552,17 @@ KEPT = ("BPM", "KeyID", "Analysed")
 
 
 def cmd_returned_report(diff_path, report_path, out):
+    """What rekordbox kept and changed. "kept" is said only of what was
+    compared and found equal: a track the returned library lacks is
+    "missing from the returned library", and a column only one side has is
+    "not compared (columns differ)"."""
     diff, report = load(diff_path), load(report_path)
     tables = {t["name"]: t for t in diff["tables"]}
+    content_gone = "djmdContent" in diff["tables_only_in_against"]
     content = tables.get("djmdContent", {})
     changed = {str(c["key"]): c["columns"] for c in content.get("rows_changed", [])}
+    gone_ids = {str(r.get("ID")) for r in content.get("rows_removed", [])}
+    uncompared = set(content.get("columns_added", [])) | set(content.get("columns_removed", []))
     analysis = {a["id"]: a for a in diff["analysis"]}
     added_ids = {t["id"] for t in report["tracks"]}
     lines = [
@@ -565,34 +572,49 @@ def cmd_returned_report(diff_path, report_path, out):
         "The added tracks:",
     ]
     for t in report["tracks"]:
-        cols = changed.get(t["id"], {})
-        kept = [c for c in KEPT if c not in cols]
         lines.append(f"- {t['title']} ({'row only' if t['row_only'] else 'analysed'}), id {t['id']}")
-        lines.append(f"    kept: {', '.join(kept) or 'none of ' + ', '.join(KEPT)}")
-        if cols:
-            for c, v in sorted(cols.items()):
-                lines.append(f"    changed {c}: {v['against']!r} -> {v['db']!r}")
+        if content_gone or t["id"] in gone_ids:
+            lines.append("    missing from the returned library")
+            continue
+        cols = changed.get(t["id"], {})
+        kept = [c for c in KEPT if c not in cols and c not in uncompared]
+        skipped = [c for c in KEPT if c in uncompared]
+        lines.append(f"    kept: {', '.join(kept) or 'none'}")
+        if skipped:
+            lines.append(f"    not compared (columns differ): {', '.join(skipped)}")
+        for c, v in sorted(cols.items()):
+            lines.append(f"    changed {c}: {v['against']!r} -> {v['db']!r}")
         a = analysis.get(t["id"])
         if a:
             ours, theirs = a.get("against") or {}, a.get("db") or {}
             grid = ("beats", "first_beat_ms", "grid_bpm_x100")
-            same_grid = all(ours.get(g) == theirs.get(g) for g in grid)
-            lines.append("    grid (PQTZ): " + ("kept" if same_grid else
-                         "changed: " + ", ".join(f"{g} {ours.get(g)} -> {theirs.get(g)}" for g in grid)))
+            if not theirs or "error" in theirs:
+                lines.append("    grid (PQTZ): not in the returned share")
+            elif not ours or "error" in ours:
+                lines.append("    grid (PQTZ): not compared (none in the working copy)")
+            elif all(ours.get(g) == theirs.get(g) for g in grid):
+                lines.append("    grid (PQTZ): kept")
+            else:
+                lines.append("    grid (PQTZ): changed: " + ", ".join(
+                    f"{g} {ours.get(g)} -> {theirs.get(g)}" for g in grid))
             for f in a["files"]:
-                state = ("same" if f["same"] else
-                         "added by rekordbox" if f["against"] is None else
-                         "removed" if f["db"] is None else "rewritten")
                 if f["against"] is None and f["db"] is None:
                     continue
+                state = ("same" if f["same"] else
+                         "added by rekordbox" if f["against"] is None else
+                         "missing from the returned share" if f["db"] is None else "rewritten")
                 lines.append(f"    .{f['extension']}: {state}")
         elif not t["row_only"]:
             lines.append("    analysis files: none in either share")
     keys = tables.get("djmdKey")
     lines += ["", "djmdKey:"]
-    if not keys:
+    if "djmdKey" in diff["tables_only_in_against"]:
+        lines.append("  missing from the returned library")
+    elif not keys:
         lines.append("  no difference (the add's key row, if any, is kept; rekordbox added none)")
     else:
+        if keys["columns_added"] or keys["columns_removed"]:
+            lines.append(f"  not compared (columns differ): {', '.join(keys['columns_added'] + keys['columns_removed'])}")
         for r in keys["rows_added"]:
             lines.append(f"  added by rekordbox: {r.get('ScaleName')!r} (id {r.get('ID')})")
         for r in keys["rows_removed"]:
