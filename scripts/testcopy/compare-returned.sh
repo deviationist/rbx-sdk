@@ -32,21 +32,26 @@ tc_sandbox --work "$WORK" --tool "$TOOL" "${pass_args[@]}"
 
 W=$(tc_inside_root "$WORK") || exit
 [ "$(dirname -- "$W")" = "$TC_ROOT/work" ] || tc_die 1 "$WORK is not a working copy under $TC_ROOT/work"
-M="$W/.rbx-work"
-R="$W/reports"
+M=$(tc_exact "$W/.rbx-work") || exit
+R=$(tc_exact "$W/reports") || exit
+DB=$(tc_exact "$W/library/master.db") || exit
+tc_exact "$W/library/share" >/dev/null || exit
+# returned/ must be the working copy's own folder, not a link to a library.
+tc_exact "$W/returned" >/dev/null || exit
+RET=$(tc_exact "$W/returned/master.db") || exit
+tc_exact "$W/returned/share" >/dev/null || exit
 [ -f "$M" ] || tc_die 1 "$WORK holds no .rbx-work"
-[ "$(tc_sha "$W/library/master.db")" = "$(tc_marker_get "$M" master_sha256)" ] ||
+[ "$(tc_sha "$DB")" = "$(tc_marker_get "$M" master_sha256)" ] ||
   tc_die 1 "library/master.db changed outside these scripts"
 [ -f "$R/accept-report.json" ] || tc_die 1 "no reports/accept-report.json: run add.sh first"
-RET="$W/returned/master.db"
-if [ ! -f "$RET" ] || [ -L "$RET" ]; then tc_die 1 "no returned/master.db: copy the test account's library folder back first"; fi
+[ -f "$RET" ] || tc_die 1 "no returned/master.db: copy the test account's library folder back first"
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 out="$R/returned-$stamp"
 [ ! -e "$out.json" ] || tc_die 1 "$out.json exists"
 tc_made "$out.json"
 rc=0
-tc_tool "$TOOL" diff --db "$RET" --against "$W/library/master.db" "${pass_args[@]}" --json >"$out.json" || rc=$?
+tc_tool "$TOOL" diff --db "$RET" --against "$DB" "${pass_args[@]}" --json >"$out.json" || rc=$?
 [ "$rc" -le 1 ] || { cat "$out.json" >&2; tc_die 1 "the diff failed (exit $rc)"; }
 tc_made "$out.txt"
 tc_py returned-report "$out.json" "$R/accept-report.json" "$out.txt"

@@ -221,6 +221,16 @@ tc_inside_root() {
   printf '%s\n' "$c"
 }
 
+# tc_exact <path>: tc_inside_root, and the canonical path must be the path
+# as given, so no symlink on the way leads elsewhere (a returned/ that is a
+# link to another library, a library/ that is a link); prints it.
+tc_exact() {
+  local c
+  c=$(tc_inside_root "$1") || exit
+  [ "$c" = "$1" ] || tc_die 1 "$1 is reached through a symlink (it resolves to $c)"
+  printf '%s\n' "$c"
+}
+
 # tc_not_protected <path>: exits 1 when the canonical path is in a protected folder.
 tc_not_protected() {
   local c p

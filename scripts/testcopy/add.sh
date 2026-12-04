@@ -51,18 +51,20 @@ tc_sandbox "${args[@]}" "${pass_args[@]}"
 
 W=$(tc_inside_root "$WORK") || exit
 [ "$(dirname -- "$W")" = "$TC_ROOT/work" ] || tc_die 1 "$WORK is not a working copy under $TC_ROOT/work"
-M="$W/.rbx-work"
-DB="$W/library/master.db"
-R="$W/reports"
+M=$(tc_exact "$W/.rbx-work") || exit
+DB=$(tc_exact "$W/library/master.db") || exit
+R=$(tc_exact "$W/reports") || exit
+A=$(tc_exact "$W/audio") || exit
+tc_exact "$W/library/share" >/dev/null || exit
 [ -f "$M" ] || tc_die 1 "$WORK holds no .rbx-work: make one with new-work.sh"
 [ "$(tc_marker_get "$M" state)" = ready ] ||
   tc_die 1 "$WORK is marked '$(tc_marker_get "$M" state)': an add did not finish; discard it and make a new working copy"
 [ "$(tc_sha "$DB")" = "$(tc_marker_get "$M" master_sha256)" ] ||
   tc_die 1 "library/master.db changed outside these scripts; discard the working copy"
-if [ "$(tc_marker_get "$M" adds)" != 0 ] || [ -n "$(ls -A "$W/audio")" ] || [ -e "$R/manifest.json" ]; then
+if [ "$(tc_marker_get "$M" adds)" != 0 ] || [ -n "$(ls -A "$A")" ] || [ -e "$R/manifest.json" ]; then
   tc_die 1 "$WORK already ran the acceptance; make a new working copy"
 fi
-case $W/audio in *\;* | *=*) tc_die 1 "the working copy's path holds ; or =, which a path map cannot carry" ;; esac
+case $A in *\;* | *=*) tc_die 1 "the working copy's path holds ; or =, which a path map cannot carry" ;; esac
 # An --audio file is only read (copied in); it may sit in a protected folder.
 # From here on the working copy is the record of this run: nothing is
 # removed on failure. A failed run leaves audio/ filled, so a second run
@@ -74,12 +76,12 @@ tool() { tc_tool "$TOOL" "$@"; }
 tc_log "the library's keys"
 tool keys --db "$DB" "${pass_args[@]}" --json >"$R/keys-before.json" || tc_die 1 "keys failed"
 tc_log "generating the audio"
-tc_py gen-audio "$W/audio" "$R/keys-before.json" "$PREFIX" "$R/manifest.json" "${AUDIO[@]}"
+tc_py gen-audio "$A" "$R/keys-before.json" "$PREFIX" "$R/manifest.json" "${AUDIO[@]}"
 for a in "${AUDIO[@]}"; do
-  tc_copy "$a" "$W/audio/extra/$(basename -- "$a")"
+  tc_copy "$a" "$A/extra/$(basename -- "$a")"
 done
 
-map="$PREFIX=$W/audio"
+map="$PREFIX=$A"
 mismatch=0
 # The step list on fd 3, so nothing in the loop can read it from stdin.
 while IFS=$'\t' read -r -u 3 i file row_only; do

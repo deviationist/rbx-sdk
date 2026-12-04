@@ -40,8 +40,8 @@ tc_sandbox --db "$DB" --name "$NAME" --tool "$TOOL" --settle-secs "$SETTLE" "${p
 # ---- inside the sandbox ------------------------------------------------------
 
 tc_not_protected "$DB"
-BASES="$TC_ROOT/bases"
-BASE="$BASES/$NAME"
+BASES=$(tc_exact "$TC_ROOT/bases") || exit
+BASE=$(tc_exact "$BASES/$NAME") || exit
 [ -d "$BASES" ] || tc_mkdir "$BASES"
 [ ! -e "$BASE" ] || tc_die 1 "base $NAME exists at $BASE: bases are never written again"
 TMP=$(mktemp -d "$TMPDIR/take-base.XXXXXX")

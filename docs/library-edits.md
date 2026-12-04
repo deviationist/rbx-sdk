@@ -294,7 +294,10 @@ the sandbox (`lib/sandbox.sh`):
    ignores Landlock, stops.
 5. Every target goes through `tc_inside_root`: `realpath`, then a walk up
    the parents comparing (device, inode) with the root's, so a symlink out
-   of the root fails; then the protected list, the same way.
+   of the root fails; then the protected list, the same way. A working
+   copy's parts (`library/`, its `master.db` and `share/`, `audio/`,
+   `reports/`, `returned/`, `outbox/`) must also resolve to themselves, so
+   none of them can be a link to another library, even inside the root.
 6. A folder a script makes is one that did not exist; on failure it removes
    only what it made, newest first. Only `discard-work.sh` removes a folder
    it did not make in the same run.

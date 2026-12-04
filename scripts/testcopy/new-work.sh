@@ -27,8 +27,8 @@ tc_sandbox --base "$NAME" ${LABEL:+--label "$LABEL"}
 
 # ---- inside the sandbox ------------------------------------------------------
 
-BASE=$(tc_inside_root "$TC_ROOT/bases/$NAME") || exit
-if [ ! -d "$BASE" ] || [ -L "$TC_ROOT/bases/$NAME" ]; then tc_die 1 "no base named $NAME under $TC_ROOT/bases"; fi
+BASE=$(tc_exact "$TC_ROOT/bases/$NAME") || exit
+[ -d "$BASE" ] || tc_die 1 "no base named $NAME under $TC_ROOT/bases"
 if [ ! -f "$BASE/master.db" ] || [ ! -f "$BASE/SHA256SUMS" ]; then tc_die 1 "$BASE is not a base (no master.db or SHA256SUMS)"; fi
 (cd "$BASE" && sha256sum --quiet -c SHA256SUMS) >&2 || tc_die 1 "base $NAME does not match its SHA256SUMS"
 writable=$(find "$BASE" -perm /222 -print -quit)

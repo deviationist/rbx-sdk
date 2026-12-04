@@ -344,6 +344,37 @@ case_tc_targets_outside_the_root() {
   eq "$(ls -A "$W/audio")" "" "nothing generated"
 }
 
+case_tc_targets_through_a_symlink() {
+  tc_world
+  tc_work
+  echo '{}' >"$W/reports/accept-report.json"
+  # returned/ as a link to a library elsewhere: outside the root.
+  rmdir "$W/returned"
+  ln -s "$TC/live" "$W/returned"
+  tcrun compare-returned.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a returned/ that links outside the root is refused"
+  has "$OUT" "is outside the test-copy root" "named"
+  # returned/ as a link to another working copy's library, inside the root.
+  rm "$W/returned"
+  tcrun new-work.sh --base b1 --label other
+  local other
+  other=$(tail -n1 <<<"$OUT")
+  ln -s "$other/library" "$W/returned"
+  tcrun compare-returned.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a returned/ that links to another library is refused"
+  has "$OUT" "is reached through a symlink" "named"
+  # library/ or its share as a link: add and pack refuse.
+  mv "$other/library" "$other/library.real"
+  ln -s library.real "$other/library"
+  tcrun add.sh --work "$other" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "add with library/ as a link is refused"
+  has "$OUT" "is reached through a symlink" "named"
+  tcrun pack.sh --work "$other"
+  eq "$RC" 1 "pack with library/ as a link is refused"
+  has "$OUT" "is reached through a symlink" "named"
+  eq "$(ls -A "$other/audio")" "" "nothing generated"
+}
+
 case_tc_marker_states() {
   tc_world
   tc_work
