@@ -52,3 +52,6 @@ crates/rbx-sdk/src/library/edit/anlz_write.rs | permissions | 1 | [write] mode 0
 crates/rbx-sdk/src/library/edit/anlz_write.rs | open_options | 1 | [write] each analysis file, created new (never over a file), mode 0600
 crates/rbx-sdk/src/library/edit/anlz_write.rs | open_flag | 2 | [write] the same builder (write, create_new)
 crates/rbx-sdk/src/library/edit/anlz_write.rs | handle_write | 1 | [write] the analysis file's bytes, then synced
+
+# The add-track dev tool (tools/rbx-addtrack, never published; docs/library-edits.md, Test copies): the one workspace tool built with write. Its only grant is the add command's, on the working copy the test-copy scripts made, inside their Landlock sandbox; add_track itself refuses anything that is not a plain library copy. Everything else it does reads.
+tools/rbx-addtrack/src/main.rs | db_readwrite | 1 | AccessMode::ReadWrite for its add command, on the test working copy

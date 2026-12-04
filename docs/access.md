@@ -73,8 +73,10 @@ ancestor's, must carry `#[cfg(feature = "write")]`).
   nothing else; with `write` it must compile (the control). The probe names
   `write_tags`, `write_tags_files` and `add_track`: three of each error. It
   also requires that `rbx-analyze`, `rbx-golden` and `rbx-tagprobe` do not
-  turn `write` on. The add-track dev tool of the acceptance tooling is the
-  one workspace tool that may.
+  turn `write` on, and that the add-track dev tool (`tools/rbx-addtrack`,
+  never published; `library-edits.md`, *Test copies*) does: it is the one
+  workspace tool built with `write`. A tool under `tools/` the check does
+  not know fails it.
   `PROBE_FEATURES=probe,write` runs the first step with `write` on, which must
   fail the check.
 - `tests/write_access.rs` and `tests/write_access_no_events.rs` (built with

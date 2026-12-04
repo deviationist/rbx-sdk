@@ -1,0 +1,354 @@
+# shellcheck shell=bash
+# Cases for scripts/testcopy/ (sourced by run.sh): the sandbox's guards and
+# the scripts' own, with a stub tool. Each run goes through the real setpriv
+# and Landlock; the cases fail (they do not skip) without them. The whole
+# chain with the real tool is tools/rbx-addtrack/tests/acceptance.rs.
+
+TCS="$SCRIPTS/testcopy"
+
+# tc_world: $T/tc with a root, protected stand-ins, a source and a stub tool
+# whose behaviour the files in $T/tc/ctl set.
+tc_world() {
+  TC="$T/tc"
+  mkdir -p "$TC/state/root" "$TC/live/share" "$TC/music" "$TC/frozen" "$TC/ctl" "$TC/nosetpriv" "$TC/fakebin"
+  TCR="$TC/state/root"
+  printf 'not a real database\n' >"$TC/frozen/master.db"
+  cat >"$TC/tool" <<EOF
+#!/usr/bin/env python3
+import hashlib, json, os, sys
+ctl = "$TC/ctl"
+cmd, args = sys.argv[1], sys.argv[2:]
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+def on(name):
+    return os.path.exists(os.path.join(ctl, name))
+# The sandbox lets the stub write inside the root only: its own log goes to
+# the run's TMPDIR there.
+log = os.path.join(os.environ["TMPDIR"], "stub-calls.log")
+with open(log, "a") as f:
+    f.write(cmd + "\n")
+db = flag("--db")
+if cmd == "source-check":
+    m, d = os.stat(db), os.stat(os.path.dirname(db))
+    snap = lambda s: {"size": s.st_size, "mtime_ns": s.st_mtime_ns, "ctime_ns": s.st_ctime_ns,
+                      "inode": s.st_ino, "device": s.st_dev, "links": s.st_nlink}
+    n = len(open(log).read().split("source-check")) - 1
+    bad = on("source_fail") or (n == 2 and on("source_fail_after"))
+    print(json.dumps({"ok": not bad, "problems": [{"code": "stub", "message": "stub"}] if bad else [],
+                      "notes": [], "file": snap(m), "folder": snap(d), "companions": {},
+                      "sha256": hashlib.sha256(open(db, "rb").read()).hexdigest()}))
+    sys.exit(1 if bad else 0)
+if cmd == "quick-check":
+    if on("link_on_quick"):
+        os.link(db, os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "a-second-link"))
+    print(json.dumps({"ok": not on("quick_fail"), "quick_check": ["ok"], "tracks": 3}))
+    sys.exit(1 if on("quick_fail") else 0)
+if cmd == "keys":
+    keys = [{"pitch": p, "minor": m, "rows": 0, "classic": "Am", "camelot": "8A", "name": "Am",
+             "holding": None, "analysed": None} for p in range(12) for m in (True, False)]
+    print(json.dumps({"notation": "classic", "rows": [], "keys": keys}))
+    sys.exit(0)
+if cmd == "add":
+    mode = open(os.path.join(ctl, "add_mode")).read().strip() if on("add_mode") else "refuse"
+    local = args[-1]
+    if mode == "fail":
+        print(json.dumps({"outcomes": [{"status": "failed", "local_path": local,
+                          "error": {"message": "stub failure"}, "library_changed": True}]}))
+        sys.exit(2)
+    if mode == "refuse_and_change":
+        with open(db, "ab") as f:
+            f.write(b"x")
+    print(json.dumps({"outcomes": [{"status": "refused", "local_path": local,
+                      "reason": "unreadable", "message": "stub", "ids": []}]}))
+    sys.exit(1)
+print(json.dumps({"tracks": []}))
+EOF
+  chmod +x "$TC/tool"
+}
+
+# tcrun <script> <args...>: OUT (stdout and stderr) and RC. The environment is
+# the operator's: the root, the protected list, the partial suffixes.
+tcrun() {
+  local s=$1
+  shift
+  OUT=$(env -u RBX_TESTCOPY_SANDBOXED RBX_TESTCOPY_DIR="$TCR" \
+    RBX_TESTCOPY_PROTECTED="$TC/live:$TC/live/share:$TC/music" \
+    RBX_TESTCOPY_PARTIAL_SUFFIXES=none "${TC_ENV[@]}" bash "$TCS/$s" "$@" 2>&1)
+  RC=$?
+}
+TC_ENV=()
+
+# tc_base <name>: a base taken with the stub tool.
+tc_base() {
+  tcrun take-base.sh --db "$TC/frozen/master.db" --name "$1" --tool "$TC/tool" --settle-secs 0
+  eq "$RC" 0 "take-base $1 ($OUT)"
+}
+
+# tc_work: a working copy of base b1; sets W.
+tc_work() {
+  tc_base b1
+  tcrun new-work.sh --base b1 --label t
+  eq "$RC" 0 "new-work ($OUT)"
+  W=$(tail -n1 <<<"$OUT")
+}
+
+marker() { sed -n "s/^$1=//p" "$W/.rbx-work"; }
+
+case_tc_no_setpriv() {
+  tc_world
+  # A PATH without setpriv: every other command of /usr/bin and /bin.
+  local f
+  for f in /usr/bin/* /bin/*; do
+    [ "$(basename "$f")" != setpriv ] || continue
+    [ -e "$TC/nosetpriv/$(basename "$f")" ] || ln -s "$f" "$TC/nosetpriv/$(basename "$f")"
+  done
+  TC_ENV=(PATH="$TC/nosetpriv")
+  tcrun new-work.sh --base b1
+  TC_ENV=()
+  eq "$RC" 30 "no setpriv: exit 30"
+  has "$OUT" "setpriv is not installed" "it says why"
+}
+
+case_tc_setpriv_without_landlock() {
+  tc_world
+  printf '#!/bin/sh\necho "Usage: setpriv [options] <program>"\n' >"$TC/fakebin/setpriv"
+  chmod +x "$TC/fakebin/setpriv"
+  TC_ENV=(PATH="$TC/fakebin:$PATH")
+  tcrun new-work.sh --base b1
+  TC_ENV=()
+  eq "$RC" 30 "a setpriv without Landlock: exit 30"
+  has "$OUT" "no --landlock-access" "it says why"
+}
+
+case_tc_landlock_unavailable() {
+  tc_world
+  # shellcheck disable=SC2016 # the stub's own $1
+  printf '#!/bin/sh\nif [ "$1" = --help ]; then echo " --landlock-access <access>"; exit 0; fi\necho "setpriv: landlock_create_ruleset failed" >&2\nexit 1\n' >"$TC/fakebin/setpriv"
+  chmod +x "$TC/fakebin/setpriv"
+  TC_ENV=(PATH="$TC/fakebin:$PATH")
+  tcrun new-work.sh --base b1
+  TC_ENV=()
+  eq "$RC" 30 "Landlock unavailable: exit 30"
+  has "$OUT" "Landlock is not available" "it says why"
+}
+
+case_tc_self_test_catches_a_setpriv_that_ignores_landlock() {
+  tc_world
+  # Claims Landlock, then runs the command without it.
+  cat >"$TC/fakebin/setpriv" <<'EOF'
+#!/bin/bash
+if [ "$1" = --help ]; then echo " --landlock-access <access>"; exit 0; fi
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+EOF
+  chmod +x "$TC/fakebin/setpriv"
+  TC_ENV=(PATH="$TC/fakebin:$PATH")
+  tcrun new-work.sh --base b1
+  TC_ENV=()
+  eq "$RC" 30 "no Landlock in force: exit 30"
+  has "$OUT" "was allowed; Landlock is not in force" "the self-test says why"
+  eq "$(find "$TC/state" -maxdepth 1 -name '.rbx-testcopy-probe*' | wc -l)" 0 "the probe is removed"
+}
+
+case_tc_self_test_catches_the_flag_set_by_hand() {
+  tc_world
+  OUT=$(RBX_TESTCOPY_SANDBOXED=1 RBX_TESTCOPY_DIR="$TCR" RBX_TESTCOPY_PROTECTED="$TC/live" TMPDIR="$TCR" \
+    bash "$TCS/new-work.sh" --base b1 2>&1)
+  RC=$?
+  eq "$RC" 30 "the sandbox flag without the sandbox: exit 30"
+  has "$OUT" "Landlock is not in force" "the self-test says why"
+  eq "$(find "$TC/state" -maxdepth 1 -name '.rbx-testcopy-probe*' | wc -l)" 0 "the probe is removed"
+}
+
+case_tc_self_test_denies_a_write_outside_the_root() {
+  tc_world
+  tcrun new-work.sh --base none-yet
+  eq "$RC" 1 "no such base: exit 1, after the self-test"
+  has "$OUT" "a write to $TC/state was denied (self-test passed)" "the self-test ran and passed"
+  eq "$(find "$TC/state" -maxdepth 1 -name '.rbx-testcopy-probe*' | wc -l)" 0 "nothing written beside the root"
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder is gone"
+}
+
+case_tc_root_and_protected_list() {
+  tc_world
+  local saved_root=$TCR
+  TCR="$TC/missing"
+  tcrun new-work.sh --base b1
+  eq "$RC" 30 "a missing root: 30"; has "$OUT" "does not exist" "missing root named"
+  TCR=$saved_root
+  local p
+  for p in "" "relative/x" "$TC/live::$TC/music" "$TC/nope" "$TC/live:" "$TC/state" "$TCR/inside"; do
+    mkdir -p "$TCR/inside"
+    OUT=$(env RBX_TESTCOPY_DIR="$TCR" RBX_TESTCOPY_PROTECTED="$p" bash "$TCS/new-work.sh" --base b1 2>&1)
+    RC=$?
+    eq "$RC" 30 "protected '$p': 30 ($OUT)"
+  done
+  OUT=$(env -u RBX_TESTCOPY_PROTECTED RBX_TESTCOPY_DIR="$TCR" bash "$TCS/new-work.sh" --base b1 2>&1)
+  RC=$?
+  eq "$RC" 30 "protected unset: 30"; has "$OUT" "RBX_TESTCOPY_PROTECTED is not set" "named"
+  # The default root, under the state folder.
+  OUT=$(env -u RBX_TESTCOPY_DIR RBX_STATE_DIR="$TC/st" RBX_TESTCOPY_PROTECTED="$TC/live" bash "$TCS/new-work.sh" --base b1 2>&1)
+  RC=$?
+  eq "$RC" 30 "the default root must exist"; has "$OUT" "$TC/st/testcopy does not exist" "the default is RBX_STATE_DIR/testcopy"
+}
+
+case_tc_bad_names() {
+  tc_world
+  local n
+  for n in "a/b" ".." "." "a b" "x;y"; do
+    tcrun take-base.sh --db "$TC/frozen/master.db" --name "$n" --tool "$TC/tool"
+    eq "$RC" 2 "base name '$n' refused"
+    tcrun new-work.sh --base b1 --label "$n"
+    eq "$RC" 2 "label '$n' refused"
+  done
+  eq "$(ls -A "$TCR")" "" "nothing made"
+}
+
+case_tc_take_base() {
+  tc_world
+  tc_base b1
+  local base=$TCR/bases/b1
+  eq "$(tail -n1 <<<"$OUT")" "$base" "prints the base's path"
+  eq "$(find "$base" -perm /222 | wc -l)" 0 "the base is read-only"
+  if (cd "$base" && sha256sum --quiet -c SHA256SUMS); then pass; else fail "SHA256SUMS matches"; fi
+  has "$(cat "$base/base.json")" '"tracks": 3' "base.json has the track count"
+  if cmp -s "$base/master.db" "$TC/frozen/master.db"; then pass; else fail "the copy is the source"; fi
+  tcrun take-base.sh --db "$TC/frozen/master.db" --name b1 --tool "$TC/tool" --settle-secs 0
+  eq "$RC" 1 "a base is never taken twice"
+  # The partial suffixes are required.
+  OUT=$(env -u RBX_TESTCOPY_PARTIAL_SUFFIXES RBX_TESTCOPY_DIR="$TCR" RBX_TESTCOPY_PROTECTED="$TC/live" \
+    bash "$TCS/take-base.sh" --db "$TC/frozen/master.db" --name b2 --tool "$TC/tool" 2>&1)
+  RC=$?
+  eq "$RC" 30 "RBX_TESTCOPY_PARTIAL_SUFFIXES unset: 30"
+  # A source in a protected folder, or the stub's source-check saying no.
+  cp "$TC/frozen/master.db" "$TC/live/master.db"
+  tcrun take-base.sh --db "$TC/live/master.db" --name b3 --tool "$TC/tool" --settle-secs 0
+  eq "$RC" 1 "a protected source is refused"; has "$OUT" "is inside the protected" "named"
+  : >"$TC/ctl/source_fail"
+  tcrun take-base.sh --db "$TC/frozen/master.db" --name b4 --tool "$TC/tool" --settle-secs 0
+  rm "$TC/ctl/source_fail"
+  eq "$RC" 1 "a source that is not at rest is refused"
+  if [ ! -e "$TCR/bases/b3" ] && [ ! -e "$TCR/bases/b4" ]; then pass; else fail "refused bases are not made"; fi
+}
+
+case_tc_take_base_removes_only_what_it_made() {
+  tc_world
+  tc_base b1
+  : >"$TC/ctl/source_fail_after"
+  tcrun take-base.sh --db "$TC/frozen/master.db" --name b2 --tool "$TC/tool" --settle-secs 0
+  eq "$RC" 1 "a source-check that fails after the copy stops the run"
+  if [ ! -e "$TCR/bases/b2" ]; then pass; else fail "the new base is removed"; fi
+  if [ -f "$TCR/bases/b1/master.db" ]; then pass; else fail "the other base stays"; fi
+  rm "$TC/ctl/source_fail_after"
+}
+
+case_tc_take_base_refuses_a_hard_link_before_chmod() {
+  tc_world
+  : >"$TC/ctl/link_on_quick"
+  tcrun take-base.sh --db "$TC/frozen/master.db" --name b1 --tool "$TC/tool" --settle-secs 0
+  eq "$RC" 1 "a second hard link stops the run"
+  has "$OUT" "hard links" "it says why"
+  if [ ! -e "$TCR/bases/b1" ]; then pass; else fail "the base is removed"; fi
+}
+
+case_tc_new_work_verifies_the_base() {
+  tc_world
+  tc_work
+  eq "$(marker state)" ready "the marker says ready"
+  eq "$(marker adds)" 0 "no adds yet"
+  if [ -d "$W/library/share/PIONEER/USBANLZ" ]; then pass; else fail "the share folder is made"; fi
+  chmod u+w "$TCR/bases/b1" "$TCR/bases/b1/master.db"
+  printf 'changed' >>"$TCR/bases/b1/master.db"
+  tcrun new-work.sh --base b1
+  eq "$RC" 1 "a changed base is refused"; has "$OUT" "does not match its SHA256SUMS" "named"
+}
+
+case_tc_targets_outside_the_root() {
+  tc_world
+  tc_work
+  mkdir -p "$TC/elsewhere"
+  : >"$TC/elsewhere/.rbx-work"
+  tcrun discard-work.sh --work "$TC/elsewhere"
+  eq "$RC" 1 "a folder outside the root is refused"
+  if [ -f "$TC/elsewhere/.rbx-work" ]; then pass; else fail "it stays"; fi
+  ln -s "$TC/elsewhere" "$TCR/work/link"
+  tcrun discard-work.sh --work "$TCR/work/link"
+  eq "$RC" 1 "a symlink out of the root is refused"
+  if [ -f "$TC/elsewhere/.rbx-work" ]; then pass; else fail "its target stays"; fi
+  tcrun add.sh --work "$TCR/work/link" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "add through a symlink out of the root is refused"
+  tcrun pack.sh --work "$TCR/bases/b1"
+  eq "$RC" 1 "an outbox is never built from a base"
+  tcrun pack.sh --work "$W"
+  eq "$RC" 1 "pack without an accepted add is refused"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix relative/x
+  eq "$RC" 2 "a relative library prefix is refused"
+  mkdir -p "$TC/a" "$TC/b"
+  : >"$TC/a/x.wav"
+  : >"$TC/b/x.wav"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T --audio "$TC/a/x.wav" --audio "$TC/b/x.wav"
+  eq "$RC" 2 "two --audio files of one name are refused"
+  eq "$(ls -A "$W/audio")" "" "nothing generated"
+}
+
+case_tc_marker_states() {
+  tc_world
+  tc_work
+  local before
+  before=$(marker master_sha256)
+  # Refusals that leave master.db unchanged: ready (the mismatches fail the run).
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "unexpected refusals fail the acceptance"
+  eq "$(marker state)" ready "refusals leave the marker ready"
+  eq "$(marker master_sha256)" "$before" "and the digest as it was"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "a second run on the same working copy is refused"
+  has "$OUT" "already ran the acceptance" "it says why"
+  # A failure: the marker stays at adding, and the next run refuses.
+  tcrun new-work.sh --base b1 --label f
+  W=$(tail -n1 <<<"$OUT")
+  echo fail >"$TC/ctl/add_mode"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "a failed add stops the run"
+  eq "$(marker state)" adding "a failure leaves adding"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "a working copy marked adding is refused"
+  has "$OUT" "marked 'adding'" "it says why"
+  # A refusal that changed master.db: adding.
+  tcrun new-work.sh --base b1 --label g
+  W=$(tail -n1 <<<"$OUT")
+  echo refuse_and_change >"$TC/ctl/add_mode"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "a refusal that changed master.db stops the run"
+  eq "$(marker state)" adding "and leaves adding"
+  # master.db changed outside the scripts: refused.
+  tcrun new-work.sh --base b1 --label h
+  W=$(tail -n1 <<<"$OUT")
+  printf 'x' >>"$W/library/master.db"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "a master.db changed outside the scripts is refused"
+  has "$OUT" "changed outside these scripts" "it says why"
+}
+
+case_tc_discard_work() {
+  tc_world
+  tc_work
+  local first=$W
+  tcrun new-work.sh --base b1 --label second
+  local second
+  second=$(tail -n1 <<<"$OUT")
+  tcrun discard-work.sh --work "$first"
+  eq "$RC" 0 "a working copy is discarded"
+  if [ ! -e "$first" ] && [ -d "$second" ]; then pass; else fail "only that one"; fi
+  mkdir "$TCR/work/no-marker"
+  tcrun discard-work.sh --work "$TCR/work/no-marker"
+  eq "$RC" 1 "a folder without .rbx-work is refused"
+  touch -d '3 days ago' "$second/.rbx-work"
+  tcrun discard-work.sh --older-than 5
+  if [ -d "$second" ]; then pass; else fail "a younger working copy stays"; fi
+  tcrun discard-work.sh --older-than 2
+  eq "$RC" 0 "--older-than runs"
+  if [ ! -e "$second" ] && [ -d "$TCR/work/no-marker" ]; then pass; else fail "only the older working copy goes"; fi
+  if [ -d "$TCR/bases/b1" ]; then pass; else fail "bases are never discarded"; fi
+}

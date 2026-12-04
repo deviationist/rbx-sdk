@@ -5,8 +5,9 @@
 #      expected errors (one E0432 per imported item, one E0425 per full-path
 #      call) and no other error.
 #   2. With `write` it compiles (the control: the probe is not blind).
-# And no workspace tool turns `write` on (the add-track dev tool, when it is in
-# the workspace, is the one that may).
+# And exactly one workspace tool turns `write` on: the add-track dev tool
+# (tools/rbx-addtrack), which must; every other tool must not, and a tool this
+# script does not know fails it.
 # PROBE_FEATURES=probe,write turns step 1 into the negative case: the check
 # must then fail.
 set -euo pipefail
@@ -50,6 +51,24 @@ if ! ctl=$(cargo check --locked -p write-api-probe --features probe,write --mess
     status=1
 fi
 
+known="rbx-addtrack rbx-analyze rbx-golden rbx-tagprobe write-api-probe"
+for manifest in tools/*/Cargo.toml; do
+    name=$(sed -nE 's/^name *= *"([^"]*)".*/\1/p' "$manifest" | head -n1)
+    case " $known " in
+        *" $name "*) ;;
+        *)
+            echo "check-write-api: tools/ has ${name:-$manifest}, which this check does not know: say whether it may turn write on" >&2
+            status=1
+            ;;
+    esac
+done
+
+tree=$(cargo tree --locked -e features -p rbx-addtrack -i rbx-sdk)
+if ! grep -q 'rbx-sdk feature "write"' <<<"$tree"; then
+    echo "check-write-api: rbx-addtrack (the add-track dev tool) does not show rbx-sdk's write feature" >&2
+    status=1
+fi
+
 for tool in rbx-analyze rbx-golden rbx-tagprobe; do
     tree=$(cargo tree --locked -e features -p "$tool" -i rbx-sdk)
     # Positive control: the output must show rbx-sdk's features at all, so a
@@ -77,6 +96,6 @@ for tool in rbx-analyze rbx-golden rbx-tagprobe; do
 done
 
 if [ "$status" -eq 0 ]; then
-    echo "check-write-api: ok (the probe fails without write with ${expected_e0432}x E0432 and ${expected_e0425}x E0425 only, compiles with it; no tool enables write)"
+    echo "check-write-api: ok (the probe fails without write with ${expected_e0432}x E0432 and ${expected_e0425}x E0425 only, compiles with it; write is on in rbx-addtrack only)"
 fi
 exit "$status"

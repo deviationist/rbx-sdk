@@ -25,7 +25,9 @@ feature, are refused in read-only mode (the default), and otherwise return an
 touch nothing. See `docs/access.md` and `docs/plans/`. Unreleased on `main`:
 the first library edit, `add_track` (feature `write`), which adds a track
 and its analysis to a library copy the caller owns, for the prove-first
-round of `docs/plans/add-track.md` (`docs/library-edits.md`).
+round of `docs/plans/add-track.md` (`docs/library-edits.md`), and the
+tooling that proves it on test copies: the dev tool `rbx-addtrack` and the
+sandboxed scripts in `scripts/testcopy/`.
 
 ## Scope, in order
 
@@ -80,10 +82,12 @@ make check
 (`cargo fmt --check`; `cargo clippy -D warnings` on the default build and,
 over all targets, on the library, the golden tool and the tag probe with
 `rekordbox`; clippy again with `write`; `scripts/check-write-api.sh` (the write API is absent
-without `write`, and no tool turns it on); `scripts/check-default-tree.sh`;
+without `write`, and only the add-track dev tool turns it on); `scripts/check-default-tree.sh`;
 `scripts/check-write-surface.py`; `cargo test` on the default build and with
 `rekordbox` (under `RBXPORT_TEST=1`), and the access and edit tests with
-`write`; and
+`write`; clippy and the tests of the add-track dev tool (`tools/rbx-addtrack`),
+whose end-to-end test runs the test-copy scripts on fixture libraries and needs
+Landlock (`setpriv` from util-linux 2.40 or later); and
 the script tests; and `make public-check`, last) and puts the result in the PR. The
 reviewer reruns it before approving.
 
@@ -154,6 +158,9 @@ Every variable, once. The same list with placeholder values is in
 | `RBX_MAILTO` | canary | recipient; unset = print the report, send nothing |
 | `RBX_CANARY_KEEP_TARGETS` | canary | target dirs kept, one per toolchain; default 2 |
 | `RBX_CANARY_MAX_TARGET_GB` | canary | a target dir larger than this many GB is removed whole, at the start and the end of a run (not when a signal ends it); default 15. Set it above one full build of a candidate, or every run starts cold |
+| `RBX_TESTCOPY_DIR` | `scripts/testcopy/` | the test-copy root, the only place those scripts write (a Landlock allow-list); default `$RBX_STATE_DIR/testcopy`. Make it once; a missing root fails closed (`docs/library-edits.md`, *Test copies*) |
+| `RBX_TESTCOPY_PROTECTED` | `scripts/testcopy/` | required: `:`-separated folders never to write (the live library's folder, its share folder, the music folders); each absolute and existing. Unset, empty or a bad entry fails closed |
+| `RBX_TESTCOPY_PARTIAL_SUFFIXES` | `take-base.sh` | required: `:`-separated suffixes of a sync tool's partial files, or `none`; a file with one beside the source refuses it. Empty fails closed |
 
 ## Building
 
@@ -177,7 +184,9 @@ read a dependency's `.cargo/config.toml`.
   (both directions, the `mapped` flag), lookup by local path, the path check
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`):
   the target, the stored path, the steps, keys, duplicates and spelling,
-  the read-back
+  the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
+  `scripts/testcopy/` and their sandbox) and the operator's check on the
+  rekordbox machine
 - `docs/tag-probe.md`: the read-only probe of real files (placeholder)
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows
