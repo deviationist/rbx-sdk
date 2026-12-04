@@ -162,6 +162,12 @@ fn by_listing(
             );
         }
     }
+    if let Some(suffix) = suffixes.iter().find(|s| name.ends_with(**s)) {
+        report.problem(
+            "partial_file",
+            &format!("{name} itself is a partial file (suffix {suffix})"),
+        );
+    }
     if !listing.iter().any(|e| e == name) {
         report.problem("missing", &format!("{name} is not in its folder's listing"));
     }
@@ -329,5 +335,18 @@ mod tests {
         }
         let (_, codes) = listed(&["master.db", "master.db.part"], &[]);
         assert!(codes.is_empty(), "no suffixes given: none checked");
+    }
+
+    #[test]
+    fn a_source_whose_own_name_has_a_partial_suffix_is_refused() {
+        let listing = vec!["master.db.part".to_string()];
+        let mut report = Report::default();
+        by_listing(&listing, "master.db.part", &[".part"], &mut report);
+        let codes: Vec<&str> = report
+            .problems
+            .iter()
+            .map(|p| p["code"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(codes, ["partial_file"]);
     }
 }
