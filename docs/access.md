@@ -75,8 +75,10 @@ ancestor's, must carry `#[cfg(feature = "write")]`).
   also requires that `rbx-analyze`, `rbx-golden` and `rbx-tagprobe` do not
   turn `write` on, and that the add-track dev tool (`tools/rbx-addtrack`,
   never published; `library-edits.md`, *Test copies*) does: it is the one
-  workspace tool built with `write`. A tool under `tools/` the check does
-  not know fails it.
+  workspace tool built with `write`. Every other tool under `tools/` is
+  checked, whatever its name. A build that selects `rbx-addtrack` with other
+  packages (`cargo build --workspace`) turns `write` on for them too, through
+  cargo's feature unification: build the other tools with `-p`.
   `PROBE_FEATURES=probe,write` runs the first step with `write` on, which must
   fail the check.
 - `tests/write_access.rs` and `tests/write_access_no_events.rs` (built with
