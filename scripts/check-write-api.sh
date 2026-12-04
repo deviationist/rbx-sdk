@@ -69,7 +69,9 @@ for manifest in tools/*/Cargo.toml; do
     fi
     case $tool in rbx-addtrack | write-api-probe) continue ;; esac
     n_tools=$((n_tools + 1))
-    if ! tree=$(cargo tree --locked -e normal,features -p "$tool" -i rbx-sdk 2>&1); then
+    # All dependency kinds (dev-dependencies too): a tool's tests must not get
+    # write either.
+    if ! tree=$(cargo tree --locked -e features -p "$tool" -i rbx-sdk 2>&1); then
         echo "check-write-api: cargo tree failed for ${tool}: $tree" >&2
         status=1
         continue
@@ -85,10 +87,16 @@ for manifest in tools/*/Cargo.toml; do
         echo "check-write-api: ${tool} turns the write feature on" >&2
         status=1
     fi
-    # The helper takes the SDK's default features only.
-    if [ "$tool" = rbx-analyze ] && grep -q 'rbx-sdk feature "rekordbox"' <<<"$tree"; then
-        echo "check-write-api: ${tool} turns the rekordbox feature on" >&2
-        status=1
+    # The helper takes the SDK's default features only (normal dependencies:
+    # what the shipped binary links).
+    if [ "$tool" = rbx-analyze ]; then
+        if ! ntree=$(cargo tree --locked -e normal,features -p "$tool" -i rbx-sdk 2>&1); then
+            echo "check-write-api: cargo tree failed for ${tool}: $ntree" >&2
+            status=1
+        elif grep -q 'rbx-sdk feature "rekordbox"' <<<"$ntree"; then
+            echo "check-write-api: ${tool} turns the rekordbox feature on" >&2
+            status=1
+        fi
     fi
 done
 if [ "$n_tools" -eq 0 ]; then
