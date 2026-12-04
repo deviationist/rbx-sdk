@@ -8,12 +8,14 @@ each with its own schema version and its own fixture:
 | Analysis (below) | `SCHEMA_VERSION` (1) | `src/model.rs` | `tests/fixtures/schema-v1.json` |
 | Tags (feature `rekordbox`) | `TAGS_SCHEMA_VERSION` (1) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v1.json` |
 | Library (feature `rekordbox`) | `LIBRARY_SCHEMA_VERSION` (1) | `src/library/model.rs` | `tests/fixtures/schema-library-v1.json` |
+| Edits (feature `rekordbox`; `add_track` needs `write`) | `EDIT_SCHEMA_VERSION` (1) | `src/library/edit/model.rs`, `LibraryPathFor` in `src/path_map.rs` | `tests/fixtures/schema-edit-v1.json` |
 
 Field names are `snake_case`. No upstream type appears in the shape. Times are
 milliseconds (analysis) or whole seconds (`duration_sec`, tags and library). A
 key written `a | b` means one of the two.
 
-The analysis surface comes first; *Tags* and *Library* follow *Versioning rule*.
+The analysis surface comes first; *Tags*, *Library* and *Edits* follow
+*Versioning rule*.
 
 ## File outcome
 
@@ -351,3 +353,78 @@ means it exists and is not a folder; its tracks then count `missing`.
 ```
 
 (Abridged: only one example is shown for the pair.)
+
+## Edits
+
+Feature `rekordbox` for the types; `add_track` itself needs `write`.
+`schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
+`library-edits.md`.
+
+### Add outcome
+
+One per `add_track` call; `status` is `added`, `refused` or `failed`.
+
+| `status` | Fields |
+|---|---|
+| `added` | below |
+| `refused` | `schema_version`, `local_path` (as given, lossy UTF-8), `reason`, `message`, `ids` (the rows behind the refusal: the ones already at the path; usually empty) |
+| `failed` | `schema_version`, `local_path`, `error` (`{ kind, message }`), `library_changed` (true once the import has started: discard the copy) |
+
+`reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`,
+`share_missing`, `not_absolute`, `unsupported_format`, `unreadable`,
+`unreadable_tag_key`, `drive_substitution`, `already_in_library`. The set may
+grow (the Rust enum is `#[non_exhaustive]`).
+
+`added`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `local_path` | string | as given |
+| `stored_path` | string | `FolderPath` as stored and read back |
+| `pair` | object or `null` | `{ index, from, to }`: the map's pair that maps `stored_path` to the local path (index in map order, sides as stored); `null` when the local path is stored as it is |
+| `path_rewritten` | bool | the reviewed `UPDATE` of `FolderPath` ran (the map changed the path the import stored) |
+| `id`, `uuid` | string | the new row's |
+| `row_only` | bool | the row alone: no analysis, no files |
+| `analysis_path` | string or `null` | the `.DAT`'s share-relative path |
+| `files` | array | `{ path, size, sha256 }` per file written (`.DAT`, `.EXT`, `.2EX`, in that order; share-relative path; SHA-256 in lowercase hex of the bytes read back); empty for the row alone |
+| `bpm`, `bpm_x100` | number, integer or `null` | the analysed tempo |
+| `key` | string or `null` | the name of the track's `djmdKey` row, read back |
+| `key_note` | object or `null` | why the analysed key is not on the track: `{ reason: "no_matching_row" \| "not_detected", detected, message }` (`detected` is the analysed classic name, or `null`) |
+| `spelling_note` | object or `null` | `{ message, folders }`; each folder `{ folder, library, letter_case, unicode_form }`: the folder as stored, the library's spellings of it, and how they differ |
+| `length_sec` | integer | `djmdContent.Length`, read back |
+| `beats`, `first_beat_ms` | integer or `null` | the grid written; `null` for the row alone |
+| `artwork_path` | string or `null` | `ImagePath`: the local file's embedded artwork as the import filed it |
+
+```json
+{ "status": "added", "schema_version": 1,
+  "local_path": "/local/music/set/click 120.wav",
+  "stored_path": "/Volumes/Music/set/click 120.wav",
+  "pair": { "index": 0, "from": "/Volumes/Music", "to": "/local/music" },
+  "path_rewritten": true, "id": "123456789",
+  "uuid": "1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d", "row_only": false,
+  "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+  "files": [{ "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+              "size": 1932, "sha256": "<64 hex digits>" }],
+  "bpm": 120.0, "bpm_x100": 12000, "key": "Am", "key_note": null,
+  "spelling_note": null, "length_sec": 90, "beats": 180, "first_beat_ms": 3,
+  "artwork_path": null }
+```
+
+(Abridged: `files` has all three.)
+
+### The stored path
+
+`LibraryPathFor` (`PathMap::library_path_for`): `{ path, pair_index }`, the
+library path in normal form and the pair's index in map order, or `null`
+when the local path is stored as it is.
+
+### Read-back
+
+| Type | Fields |
+|---|---|
+| row snapshot | `schema_version`, `id`, `folder_path`, `file_name_l`, `rb_file_id` (decimal text), `uuid`, `analysed`, `analysis_data_path`, `content_link`, `analysis_updated`, `track_info_updated`, `key_id`, `key_name`, `image_path`. Text as stored; numbers as integers; `null` for NULL (and for a number column holding something that is not a number) |
+| analysis files summary | `schema_version`, `analysis_path` (as given), `files` (`.DAT`, `.EXT`, `.2EX`, each `{ extension, path, present, size, sections, ppth }`), `beats`, `first_beat_ms`, `grid_bpm_x100`, `waveforms` (an object: section tag to its entries), `has_3ex` |
+
+The table dump behind `LibraryCopy::tables` (`{ name, columns, rows }`) is
+doc-hidden tooling, not part of the versioned shape.
