@@ -982,6 +982,8 @@ case_bump() {
   has "$(cat "$T/ctl/calls.log")" "cargo update -p rbl-analysis" "cargo update ran"
   has "$(cat "$T/ctl/calls.log")" "features reference" "reference build ran"
   eq "$(calls 'compare')" 0 "no compare without a corpus"
+  has "$OUT" "make release-tag" "the closing line names the next step"
+  has "$OUT" "docs/releasing.md" "the closing line points at the procedure"
 }
 
 case_bump_changed() {
@@ -1398,12 +1400,6 @@ case_make_targets() {
   rc=$?
   eq "$rc" 2 "bump-consumers without TAG exits 2"
   has "$out" "usage: make bump-consumers TAG=" "bump-consumers says how to call it"
-  if [ ! -x "$SCRIPTS/release.sh" ]; then
-    out=$(make -s -C "$SCRIPTS/.." release-tag VERSION=0.5.0 2>&1)
-    rc=$?
-    eq "$rc" 2 "release-tag without its script exits 2"
-    has "$out" "release.sh does not exist yet" "one clear line"
-  fi
   if [ ! -x "$SCRIPTS/bump-consumers.sh" ]; then
     out=$(make -s -C "$SCRIPTS/.." bump-consumers TAG=v0.5.0 2>&1)
     rc=$?
