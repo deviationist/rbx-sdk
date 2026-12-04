@@ -994,7 +994,7 @@ case_rekordbox_tests_and_sets() {
   eq "$RC" 0 "clean"
   eq "$(calls 'cargo test --locked -p rbx-sdk |')" 1 "plain test run once"
   eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support |')" 1 "rekordbox test run once"
-  eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support,write --test edit_add')" 1 "edit tests run once, with write"
+  eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support,write --lib --test write_access --test write_access_no_events --test edit_add ')" 1 "the write run once: the library, access and edit tests"
   eq "$(calls 'compare set=')" 4 "default+rbxport compared for control and candidate"
   hasnt "$(cat "$T/ctl/calls.log")" "set=library" "no library compare without a baseline"
   # only the second test run fails
@@ -1005,12 +1005,12 @@ case_rekordbox_tests_and_sets() {
   has "$(report)" "BROKEN (cargo test (rekordbox) failed)" "cause"
   has "$(cat "$T"/ctl/mail/mail-0.txt)" "tags::read::reads_title" "mail names the failing test"
   rm -f "$T/ctl/test_rk.$s"
-  # only the edit tests fail
+  # only the write run fails
   clear_cache
   setrc "test_write.$s" 1
   canary --only v1.12.0
   eq "$RC" 20 "an edit test failure is BROKEN"
-  has "$(report)" "BROKEN (cargo test (write: the edit tests) failed)" "cause"
+  has "$(report)" "BROKEN (cargo test (write: the library, access and edit tests) failed)" "cause"
   rm -f "$T/ctl/test_write.$s"
   # library baseline present: a third compare per build
   clear_cache

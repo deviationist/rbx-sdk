@@ -69,10 +69,12 @@ is never touched): `pin_rewrite` with a `rev`, `cargo update -p rbl-analysis`,
 so every crate must be in the cache first; a failed fetch is infrastructure:
 CONFIG, not cached, retried next run; the control and the cause-detection
 tree fetch the same way), then three test runs, `cargo test --locked -p rbx-sdk`,
-`cargo test --locked -p rbx-sdk --features rekordbox,test-support`, and the
-edit tests with `write` under `RBXPORT_TEST=1` (`edit_add`,
-`edit_add_no_events`, `edit_names`, `edit_upstream_pins`, `schema_edit`, on
-fixtures only; `library-edits.md`), then `rbx-golden compare` for every
+`cargo test --locked -p rbx-sdk --features rekordbox,test-support`, and a
+`write` build under `RBXPORT_TEST=1`: the library's own tests (`--lib`), the
+access tests (`write_access`, `write_access_no_events`) and the edit tests
+(`edit_add`, `edit_add_no_events`, `edit_names`, `edit_upstream_pins`,
+`schema_edit`), on fixtures only (`access.md`, `library-edits.md`), then
+`rbx-golden compare` for every
 golden set that has a baseline. Verdicts:
 
 | Verdict | Meaning |

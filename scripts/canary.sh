@@ -367,13 +367,15 @@ eval_candidate() {
     CAUSE="cargo test (rekordbox) failed"
     return 0
   fi
-  # The edit tests, with `write`: an upstream change to what the import, the
-  # analysis files or the key rows look like fails them, and the pins test
-  # names what moved (docs/library-edits.md). On fixtures only.
+  # The write build: the library's own tests, the access tests and the edit
+  # tests. An upstream change to what the import, the analysis files or the
+  # key rows look like fails them, and the pins test names what moved
+  # (docs/library-edits.md). On fixtures only.
   if ! run_in_tree "$tree" "$chan" "$LOGF" env RBXPORT_TEST=1 cargo test --locked -p rbx-sdk \
-    --features rekordbox,test-support,write --test edit_add --test edit_add_no_events \
-    --test edit_names --test edit_upstream_pins --test schema_edit; then
-    CAUSE="cargo test (write: the edit tests) failed"
+    --features rekordbox,test-support,write --lib --test write_access --test write_access_no_events \
+    --test edit_add --test edit_add_no_events --test edit_names --test edit_upstream_pins \
+    --test schema_edit; then
+    CAUSE="cargo test (write: the library, access and edit tests) failed"
     return 0
   fi
   compare_sets "$tree" "$chan" "$LOGF" "cand" tag "$PIN_VAL" || r=$?
