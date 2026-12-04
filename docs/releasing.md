@@ -187,7 +187,9 @@ it is only a **backstop**: `git push --no-verify` or a `core.hooksPath`
 setting skips it.
 
 `lock` and `gate` commands from a declaration run with `bash -c` in the
-consumer clone's root, under `nice -n 10`, with every `RBX_*` variable unset.
+consumer clone's root, under `nice -n 10` and `timeout $RBX_GATE_TIMEOUT` (default
+`3h`; a gate that times out counts as failed, a lock command that does is
+`CONFIG`), with every `RBX_*` variable and the GitHub tokens unset.
 The trust is the same as running that repo's `make check` by hand, and the
 registry is what limits which repos are trusted. After lock and gate,
 `git status --porcelain` may list only the pin files, the copy targets and

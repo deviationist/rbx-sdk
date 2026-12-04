@@ -42,6 +42,8 @@ done
 if [ -n "$TAG" ]; then
   [[ $TAG =~ ^v${_SEMVER_RE}$ ]] || die 2 "'$TAG' is not a tag of the form v<N>.<N>.<N>[-<pre>]"
 fi
+RBX_GATE_TIMEOUT=${RBX_GATE_TIMEOUT:-3h}
+[[ $RBX_GATE_TIMEOUT =~ ^[0-9]+(\.[0-9]+)?[smhd]?$ ]] || die 30 "RBX_GATE_TIMEOUT must be a duration like 90m (got '$RBX_GATE_TIMEOUT')"
 [[ $RBX_MIN_FREE_GB =~ ^[0-9]+$ ]] || die 30 "RBX_MIN_FREE_GB must be a whole number (got '$RBX_MIN_FREE_GB')"
 # Read by push_new_ref (lib/remote.sh).
 # shellcheck disable=SC2034
@@ -121,14 +123,20 @@ cfg() {
   res CONFIG - "$*" 30
 }
 
-# run_cmd <dir> <logfile> <command>: bash -c in <dir>, niced, with every RBX_*
-# variable unset (the lock marker would otherwise leak into the consumer's own
-# scripts).
+# run_cmd <dir> <logfile> <command>: bash -c in <dir>, niced, under a timeout,
+# with every RBX_* variable and the GitHub tokens unset (the lock marker would
+# otherwise leak into the consumer's own scripts). The lock's fd 9 is closed
+# for the child, so a daemon it starts cannot keep the lock after the run.
 run_cmd() {
-  local dir=$1 logfile=$2 cmd=$3 v
-  local -a un=()
+  local dir=$1 logfile=$2 cmd=$3 v rc
+  local -a un=(-u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN)
   for v in $(compgen -v RBX_); do un+=(-u "$v"); done
-  (cd "$dir" && env ${un[@]+"${un[@]}"} nice -n 10 bash -c "$cmd") >>"$logfile" 2>&1
+  (cd "$dir" && exec env "${un[@]}" nice -n 10 timeout -k 10 "$RBX_GATE_TIMEOUT" bash -c "$cmd") 9>&- >>"$logfile" 2>&1
+  rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    printf '== timed out after %s\n' "$RBX_GATE_TIMEOUT" >>"$logfile"
+  fi
+  return "$rc"
 }
 
 free_gb() { df -Pk "$1" | awk 'NR == 2 { printf "%d", $4 / 1048576 }'; }
@@ -137,8 +145,9 @@ free_gb() { df -Pk "$1" | awk 'NR == 2 { printf "%d", $4 / 1048576 }'; }
 # read does not merge neighbouring tabs.
 fill_tsv() { awk -F'\t' -v OFS='\t' '{ for (i = 1; i <= NF; i++) if ($i == "") $i = "-"; print }'; }
 
-# names_of_changes <dir> <from> <to>: name-status lines, for the body.
-tc_changed() { # <dir> <from> <to>: yes|no, did a toolchain file change
+# tc_changed <dir> <from> <to>: yes|no, did a toolchain file change between
+# the two revisions (for the PR body).
+tc_changed() {
   local f
   while IFS= read -r f; do
     case ${f##*/} in rust-toolchain.toml | rust-toolchain) echo yes; return ;; esac
@@ -146,9 +155,9 @@ tc_changed() { # <dir> <from> <to>: yes|no, did a toolchain file change
   echo no
 }
 
-# open_pr <dir> <slug> <base> <draft 0|1> <body file>: gh pr create.
+# open_pr <slug> <base> <draft 0|1> <body file>: gh pr create.
 open_pr() {
-  local slug=$2 base=$3 draft=$4 body=$5
+  local slug=$1 base=$2 draft=$3 body=$4
   local -a extra=()
   [ "$draft" -eq 1 ] && extra+=(--draft)
   "$RBX_GH" pr create --repo "$slug" --base "$base" --head "$BRANCH" \
@@ -165,6 +174,32 @@ show_dry() {
     git -C "$1" diff "$3" HEAD
   fi
   printf -- '== end of %s\n' "$C_NAME"
+}
+
+# finish_pr <dir> <slug> <base> <baseref> <head> <gate> <gate rc> <body file>:
+# the tail of a new bump: the push and the PR, or in a dry run what they would
+# have been. A failed gate gives a draft.
+finish_pr() {
+  local dir=$1 slug=$2 base=$3 baseref=$4 head=$5 gate=$6 gate_rc=$7 body=$8 draft=0
+  [ "$gate" != fail ] || draft=1
+  push_new_ref "$dir" "$head" "refs/heads/$BRANCH" "$base" || {
+    cfg "push refused or lost a race ($BRANCH may exist on the remote now); nothing overwritten"
+    return
+  }
+  if [ "$DRY" -eq 1 ]; then
+    show_dry "$dir" "$body" "$baseref"
+    if [ "$draft" -eq 1 ]; then res WOULD-OPEN fail "draft, gate exit $gate_rc" 20; else res WOULD-OPEN "$gate" "$BRANCH" 0; fi
+    return
+  fi
+  open_pr "$slug" "$base" "$draft" "$body" || {
+    cfg "gh pr create failed; $BRANCH is on the remote, rerun to open the PR"
+    return
+  }
+  if [ "$draft" -eq 1 ]; then
+    res OPENED-DRAFT fail "gate exit $gate_rc; see the draft PR" 20
+  else
+    res OPENED "$gate" "$BRANCH" 0
+  fi
 }
 
 process_consumer() {
@@ -276,7 +311,9 @@ process_consumer() {
     return
   fi
 
+  # shellcheck disable=SC2034  # the B_* globals are read by body_write
   B_OLD=$old B_NEW=$TAG B_SDK_DIR=$SDK_DIR B_SDK_SLUG=$SDK_SLUG
+  # shellcheck disable=SC2034
   B_FILES=$tmp/files B_TAIL=$tmp/tail B_RECOVER=0 B_GATE_RC=0
   : >"$B_TAIL"
 
@@ -291,6 +328,7 @@ process_consumer() {
       return
     fi
     git -C "$dir" diff --name-status "$rsha^" "$rsha" >"$B_FILES"
+    # shellcheck disable=SC2034
     B_GATE_CMD=$DECL_GATE B_GATE=unknown B_HEAD=$rsha B_RECOVER=1
     B_TC=$(tc_changed "$dir" "$rsha^" "$rsha")
     body_write "$tmp/body"
@@ -299,7 +337,7 @@ process_consumer() {
       res WOULD-OPEN unknown "recover $BRANCH without pushing" 0
       return
     fi
-    open_pr "$dir" "$slug" "$base" 1 "$tmp/body" || {
+    open_pr "$slug" "$base" 1 "$tmp/body" || {
       cfg "gh pr create failed (the branch is on the remote)"
       return
     }
@@ -328,23 +366,33 @@ process_consumer() {
     return
   }
   changed_copy=0
-  for entry in "${DECL_COPIES[@]}"; do
+  for entry in ${DECL_COPIES[@]+"${DECL_COPIES[@]}"}; do
     IFS=$'\t' read -r src dst <<<"$entry"
     if ! inside_repo "$dir" "$dst" || [ -L "$dir/$dst" ]; then
       cfg "$dst leaves the repo or is a symlink"
       return
     fi
-    git -C "$SDK_DIR" show "$TAG:$src" >"$tmp/copy" 2>/dev/null || {
+    if [ -d "$dir/$dst" ]; then
+      cfg "$dst is a directory"
+      return
+    fi
+    git -C "$SDK_DIR" show "refs/tags/$TAG:$src" >"$tmp/copy" 2>/dev/null || {
       cfg "the SDK has no $src at $TAG"
       return
     }
     if ! cmp -s "$tmp/copy" "$dir/$dst"; then
       case ${dst##*/} in rust-toolchain.toml | rust-toolchain) changed_copy=1 ;; esac
     fi
-    mkdir -p "$(dirname "$dir/$dst")"
-    cat "$tmp/copy" >"$dir/$dst"
+    mkdir -p "$(dirname "$dir/$dst")" || {
+      cfg "cannot make the folder for $dst"
+      return
+    }
+    cat "$tmp/copy" >"$dir/$dst" || {
+      cfg "cannot write $dst"
+      return
+    }
   done
-  for entry in "${DECL_LOCKS[@]}"; do
+  for entry in ${DECL_LOCKS[@]+"${DECL_LOCKS[@]}"}; do
     file=${entry%%$'\t'*}
     inside_repo "$dir" "$file" && [ ! -L "$dir/$file" ] || {
       cfg "$file leaves the repo or is a symlink"
@@ -365,12 +413,12 @@ process_consumer() {
       return
     fi
   fi
-  for entry in "${DECL_LOCKS[@]}"; do
+  for entry in ${DECL_LOCKS[@]+"${DECL_LOCKS[@]}"}; do
     IFS=$'\t' read -r file src <<<"$entry"
     printf '== lock (%s): %s\n' "$file" "$src" >>"$log_file"
     run_cmd "$dir" "$log_file" "$src" || {
       tail -n 40 "$log_file" >&2
-      cfg "lock command failed: $src"
+      cfg "lock command failed or timed out: $src"
       return
     }
   done
@@ -381,6 +429,11 @@ process_consumer() {
     if [ "$gate_rc" -eq 0 ]; then gate=pass; else gate=fail; fi
   fi
 
+  # The lock and gate commands must leave the clone on the branch.
+  if [ "$(git -C "$dir" rev-parse --abbrev-ref HEAD)" != "$BRANCH" ]; then
+    cfg "the lock or gate left the clone off $BRANCH; nothing committed"
+    return
+  fi
   # Only declared files may have changed.
   changed=()
   while IFS= read -r line; do
@@ -407,37 +460,18 @@ process_consumer() {
   fi
   head=$(git -C "$dir" rev-parse HEAD)
   git -C "$dir" diff --name-status "$baseref" HEAD >"$B_FILES"
+  # shellcheck disable=SC2034
   B_GATE_CMD=$DECL_GATE B_GATE=$gate B_GATE_RC=$gate_rc B_HEAD=$head
   B_TC=$(tc_changed "$dir" "$baseref" HEAD)
   [ "$gate" != fail ] || tail -n 40 "$log_file" >"$B_TAIL"
   body_write "$tmp/body"
 
-  if [ "$DRY" -eq 1 ]; then
-    push_new_ref "$dir" "$head" "refs/heads/$BRANCH" "$base" || {
-      cfg "push refused"
-      return
-    }
-    show_dry "$dir" "$tmp/body" "$baseref"
-    if [ "$gate" = fail ]; then res WOULD-OPEN fail "draft, gate exit $gate_rc" 20; else res WOULD-OPEN "$gate" "$BRANCH" 0; fi
+  # Nothing but the script's own commit may be pushed.
+  if ! is_script_commit "$dir" "$head" "$baseref" "$TAG"; then
+    cfg "the clone holds more than the script's own commit ($SC_WHY); nothing pushed"
     return
   fi
-  push_new_ref "$dir" "$head" "refs/heads/$BRANCH" "$base" || {
-    cfg "push refused or lost a race ($BRANCH may exist on the remote now); nothing overwritten"
-    return
-  }
-  if [ "$gate" = fail ]; then
-    open_pr "$dir" "$slug" "$base" 1 "$tmp/body" || {
-      cfg "gh pr create failed; $BRANCH is on the remote, rerun to open the PR"
-      return
-    }
-    res OPENED-DRAFT fail "gate exit $gate_rc; see the draft PR" 20
-  else
-    open_pr "$dir" "$slug" "$base" 0 "$tmp/body" || {
-      cfg "gh pr create failed; $BRANCH is on the remote, rerun to open the PR"
-      return
-    }
-    res OPENED "$gate" "$BRANCH" 0
-  fi
+  finish_pr "$dir" "$slug" "$base" "$baseref" "$head" "$gate" "$gate_rc" "$tmp/body"
 }
 
 SEEN=""

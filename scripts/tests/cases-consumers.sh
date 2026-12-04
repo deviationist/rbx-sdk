@@ -24,6 +24,7 @@ for i in \$(seq 1 60); do echo "gate line \$i"; done
 echo "gate end"
 [ -f "$T/ctl/make_stray" ] && echo x >stray.txt
 [ -f "$T/ctl/make_race" ] && git --git-dir="$T/github.com/$OWNER/\$(basename "\$PWD").git" branch chore/rbx-sdk-v0.5.0 main
+[ -f "$T/ctl/make_eval" ] && eval "\$(cat "$T/ctl/make_eval")"
 [ -f "$T/ctl/make_rc" ] && exit "\$(cat "$T/ctl/make_rc")"
 exit 0
 EOF
@@ -31,6 +32,7 @@ EOF
 #!/usr/bin/env bash
 echo "cargo \$* pwd=\$PWD" >>"$T/ctl/calls.log"
 if [ "\$1" = update ]; then
+  [ -f "$T/ctl/cargo_sleep" ] && sleep "\$(cat "$T/ctl/cargo_sleep")"
   [ -f "$T/ctl/cargo_rc" ] && exit "\$(cat "$T/ctl/cargo_rc")"
   echo "# updated \$(date +%s%N)" >>Cargo.lock
 fi
@@ -68,6 +70,7 @@ EOF
   echo "# lock" >"$w/Cargo.lock"
   echo "/target/" >"$w/.gitignore"
   echo "fn main() {}" >"$w/src/main.rs"
+  [ -z "${CONS_NONL:-}" ] || truncate -s -1 "$w/Cargo.toml"
   if [ -z "${CONS_NODECL:-}" ]; then
     if [ -n "${CONS_DECL:-}" ]; then
       printf '%s\n' "$CONS_DECL" >"$w/rbx-sdk.consumer"
@@ -82,6 +85,7 @@ gate make check
 EOF
     fi
   fi
+  [ -z "${CONS_EXTRA:-}" ] || (cd "$w" && eval "$CONS_EXTRA")
   git -C "$w" add -A
   git -C "$w" commit -q -m init
   git init -q --bare -b main "$T/github.com/$OWNER/$repo.git"
@@ -101,7 +105,7 @@ reg() {
 
 BENV=()
 bump() {
-  run env RBX_CONSUMERS_FILE="$T/consumers.txt" RBX_MIN_FREE_GB=0 ${BENV[@]+"${BENV[@]}"} "$T/sdk/scripts/bump-consumers.sh" "$@"
+  run timeout 120 env RBX_CONSUMERS_FILE="$T/consumers.txt" RBX_MIN_FREE_GB=0 ${BENV[@]+"${BENV[@]}"} "$T/sdk/scripts/bump-consumers.sh" "$@"
 }
 
 # One consumer c1 at v0.4.0, registered, stubs in place.
@@ -549,7 +553,7 @@ case_consumers_lock() {
   flock "$T/cache/lock" sleep 2 &
   local holder=$!
   sleep 0.3
-  envrun env RBX_CONSUMERS_FILE="$T/consumers.txt" RBX_MIN_FREE_GB=0 "$T/sdk/scripts/bump-consumers.sh" --check v0.5.0 >"$T/lock.out" 2>&1 &
+  envrun timeout 120 env RBX_CONSUMERS_FILE="$T/consumers.txt" RBX_MIN_FREE_GB=0 "$T/sdk/scripts/bump-consumers.sh" --check v0.5.0 >"$T/lock.out" 2>&1 &
   local waiter=$!
   sleep 1
   if kill -0 "$waiter" 2>/dev/null; then pass; else fail "the run should wait on the lock"; fi
@@ -566,4 +570,150 @@ case_consumers_clone_without_marker() {
   bump v0.5.0
   eq "$RC" 30 "a clone without the marker is refused ($OUT)"
   eq "$(pushes)" 0 "nothing pushed"
+}
+
+# ---- review round: what the gate may and may not do -----------------------
+
+gate_tamper() { # <label> <shell code the gate runs in the clone>
+  one
+  printf '%s\n' "$2" >"$T/ctl/make_eval"
+  bump v0.5.0
+  eq "$RC" 30 "$1: CONFIG exit 30 ($OUT)"
+  has "$OUT" "CONFIG" "$1: CONFIG"
+  eq "$(pushes)" 0 "$1: nothing pushed"
+  eq "$(created)" 0 "$1: no PR"
+  eq "$(rgit c1 branch --list 'chore/*' | wc -l)" 0 "$1: no branch on the remote"
+}
+case_consumers_gate_commits_empty() { gate_tamper "an empty commit by the gate" 'git commit -q --allow-empty -m sneaky'; }
+case_consumers_gate_commits_file() { gate_tamper "an undeclared file committed by the gate" 'echo z >src/main.rs; git add src/main.rs; git commit -qm sneaky'; }
+case_consumers_gate_switches_branch() { gate_tamper "a branch switch by the gate" 'git checkout -q -b other'; }
+case_consumers_gate_quoted_path() { gate_tamper "a quoted path in porcelain" 'echo q >"we ird.txt"'; }
+case_consumers_gate_renames() { gate_tamper "a rename in porcelain" 'git mv src/main.rs src/other.rs'; }
+
+case_consumers_gate_cannot_keep_the_lock() {
+  one
+  printf '%s\n' 'sleep 30 & echo $! >"'"$T"'/ctl/sleep.pid"' >"$T/ctl/make_eval"
+  bump v0.5.0
+  local first=$RC pid
+  rm -f "$T/ctl/make_eval"
+  eq "$first" 0 "the first run finishes ($OUT)"
+  run timeout 20 env RBX_CONSUMERS_FILE="$T/consumers.txt" RBX_MIN_FREE_GB=0 "$T/sdk/scripts/bump-consumers.sh" --check v0.5.0
+  pid=$(cat "$T/ctl/sleep.pid" 2>/dev/null || true)
+  [ -z "$pid" ] || kill "$pid" 2>/dev/null
+  eq "$RC" 10 "a second run is not blocked by a daemon the gate started ($OUT)"
+}
+
+case_consumers_gate_timeout() {
+  one
+  echo 'sleep 30' >"$T/ctl/make_eval"
+  BENV=(RBX_GATE_TIMEOUT=1)
+  bump v0.5.0
+  BENV=()
+  eq "$RC" 20 "a timed-out gate counts as failed ($OUT)"
+  has "$OUT" "OPENED-DRAFT" "a draft PR"
+  has "$(cat "$T/state/consumers/c1-v0.5.0.log")" "timed out" "the log says so"
+  BENV=(RBX_GATE_TIMEOUT=soon)
+  bump v0.5.0
+  BENV=()
+  eq "$RC" 30 "a bad RBX_GATE_TIMEOUT is refused"
+}
+
+case_consumers_lock_timeout() {
+  one
+  echo 5 >"$T/ctl/cargo_sleep"
+  BENV=(RBX_GATE_TIMEOUT=1)
+  bump v0.5.0
+  BENV=()
+  eq "$RC" 30 "a timed-out lock command is CONFIG ($OUT)"
+  eq "$(pushes)" 0 "nothing pushed"
+}
+
+case_consumers_gate_env() {
+  one
+  # shellcheck disable=SC2016  # the gate expands these, not this shell
+  echo 'echo "tokens=${GH_TOKEN-}${GITHUB_TOKEN-}${GH_ENTERPRISE_TOKEN-}." >>"'"$T"'/ctl/calls.log"' >"$T/ctl/make_eval"
+  run timeout 120 env GH_TOKEN=a GITHUB_TOKEN=b GH_ENTERPRISE_TOKEN=c RBX_CONSUMERS_FILE="$T/consumers.txt" RBX_MIN_FREE_GB=0 "$T/sdk/scripts/bump-consumers.sh" v0.5.0
+  eq "$RC" 0 "run with tokens set ($OUT)"
+  has "$(grep '^tokens=' "$T/ctl/calls.log")" "^tokens=\.$" "the gate sees no GitHub token"
+}
+
+case_consumers_copy_destination() {
+  consumer_stubs
+  CONS_DECL='version 1
+pin Cargo.toml 2 rbx-sdk.git
+copy rust-toolchain.toml src
+gate make check' mk_consumer dir1
+  CONS_DECL='version 1
+pin Cargo.toml 2 rbx-sdk.git
+copy rust-toolchain.toml Cargo.toml/x.txt
+gate make check' mk_consumer dir2
+  reg dir1:dir1 dir2:dir2
+  bump v0.5.0
+  eq "$RC" 30 "bad copy destinations exit 30 ($OUT)"
+  has "$OUT" "^dir1  *CONFIG.*directory" "a directory destination is refused"
+  has "$OUT" "^dir2  *CONFIG" "a folder that cannot be made is refused"
+  eq "$(pushes)" 0 "nothing pushed"
+}
+
+case_consumers_symlinks() {
+  consumer_stubs
+  mkdir -p "$T/outside"
+  CONS_EXTRA='mv Cargo.toml real.toml; ln -s real.toml Cargo.toml' mk_consumer s1
+  CONS_EXTRA='echo x >other.txt; rm rust-toolchain.toml; ln -s other.txt rust-toolchain.toml' mk_consumer s2
+  CONS_EXTRA='mv Cargo.lock real.lock; ln -s real.lock Cargo.lock' mk_consumer s3
+  CONS_DECL='version 1
+pin Cargo.toml 2 rbx-sdk.git
+copy rust-toolchain.toml link/out.txt
+gate make check' CONS_EXTRA="ln -s '$T/outside' link" mk_consumer s4
+  reg s1:s1 s2:s2 s3:s3 s4:s4
+  bump v0.5.0
+  eq "$RC" 30 "symlinks exit 30 ($OUT)"
+  local n
+  for n in s1 s2 s3 s4; do has "$OUT" "^$n  *CONFIG" "$n: CONFIG"; done
+  eq "$(find "$T/outside" -type f | wc -l)" 0 "nothing written outside the clone"
+  eq "$(pushes)" 0 "nothing pushed"
+}
+
+case_consumers_pin_file_without_newline() {
+  consumer_stubs
+  CONS_NONL=1 mk_consumer c1
+  reg c1:c1
+  bump v0.5.0
+  eq "$RC" 0 "a pin file without a final newline ($OUT)"
+  eq "$(rgit c1 show chore/rbx-sdk-v0.5.0:Cargo.toml | tail -c1)" "}" "no newline added"
+  eq "$(rgit c1 show chore/rbx-sdk-v0.5.0:Cargo.toml | grep -c v0.5.0)" 2 "both pins rewritten"
+}
+
+case_consumers_branch_other_pins() {
+  stranded_edit "pins that differ from the tag" 'sed -i s/v0.5.0/v0.5.1/ Cargo.toml && git commit -qa --amend --no-edit && git push -q -f origin HEAD'
+}
+
+case_consumers_missing_identity() {
+  one
+  run timeout 120 env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true \
+    RBX_CONSUMERS_FILE="$T/consumers.txt" RBX_MIN_FREE_GB=0 "$T/sdk/scripts/bump-consumers.sh" v0.5.0
+  eq "$RC" 30 "no git identity is CONFIG ($OUT)"
+  has "$OUT" "user.name" "the hint names the setting"
+  eq "$(pushes)" 0 "nothing pushed"
+}
+
+case_consumers_body_is_sanitised() {
+  one
+  setrc make_rc 3
+  printf '%s\n' "printf 'red \\033[31mALERT\\033[0m @mallory ~~~~ end\\n'" >"$T/ctl/make_eval"
+  add_sdk_tag 0.5.1 1.100.0
+  git -C "$T/sdkwork" commit -q --allow-empty -m "$(printf 'fix @bob ~~~~ \033[31mX')"
+  sdk_ver_commit "$T/sdkwork" 0.5.2 1.100.0 "$(printf 'fix @bob ~~~~ \033[31mX')"
+  git -C "$T/sdkwork" tag -a -m x v0.5.2
+  git -C "$T/sdkwork" push -q "$(SDKREMOTE)" main:main --tags
+  bump v0.5.2
+  local body
+  body=$(cat "$T/ctl/gh/body.1")
+  has "$body" "ALERT @ mallory ~ ~~ ~ end" "the log tail is neutralised"
+  hasnt "$body" "@mallory" "no working mention in the tail"
+  hasnt "$body" "@bob" "no working mention in a subject"
+  has "$body" "fix @ bob" "the subject is kept, neutralised"
+  eq "$(printf '%s' "$body" | grep -c "$(printf '\033')")" 0 "no escape character"
+  eq "$(printf '%s' "$body" | grep -c '^~~~')" 4 "only the body's own fences"
 }

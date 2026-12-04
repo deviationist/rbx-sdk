@@ -211,7 +211,9 @@ inside_repo() {
 
 # pins_rewrite <root> <tag> <stage>: rewrites every pin line under <root> in a
 # copy under <stage>, checks the copy, and only then writes it over <root>.
-# Non-zero with PIN_ERR set on any problem; <root> is then untouched.
+# Non-zero with PIN_ERR set on any problem. Nothing is written before the
+# staged copy is valid, but a failure while writing the pin files (a full
+# disk, say) can leave the clone dirty; the next run resets the clone first.
 pins_rewrite() {
   local root=$1 tag=$2 stage=$3 entry file marker src
   rm -rf "$stage"
@@ -303,6 +305,15 @@ is_script_commit() {
   return 0
 }
 
+# sanitize: a filter for text that goes into the PR body from a log or a
+# commit subject: no ANSI escapes or control characters, no run of tildes
+# that could close the fence, no working @mention.
+sanitize() {
+  local esc
+  esc=$(printf '\033')
+  LC_ALL=C sed "s#${esc}\[[0-9;?]*[ -/]*[@-~]##g" | LC_ALL=C tr -d '\000-\010\013\014\016-\037' | sed -e 's/~~/~ ~/g' -e 's/@/@ /g'
+}
+
 # body_write <file>: the PR body, written once. Reads these globals:
 # B_OLD B_NEW B_GATE_CMD B_GATE (pass|fail|none|unknown) B_GATE_RC B_HEAD
 # B_TC (yes|no) B_RECOVER (0|1) B_SDK_DIR B_SDK_SLUG B_FILES (a file with
@@ -325,7 +336,7 @@ body_write() {
     fi
     if [ "$B_GATE" = fail ]; then
       printf 'The gate failed with exit code %s. Last lines of its log:\n\n~~~~text\n' "$B_GATE_RC"
-      cat "$B_TAIL"
+      sanitize <"$B_TAIL"
       printf '~~~~\n\n'
     fi
     printf '## SDK changes\n\n'
@@ -337,7 +348,7 @@ body_write() {
           printf -- '- (more in the compare link)\n'
           break
         }
-        printf -- '- `` %s ``\n' "$line"
+        printf -- '- `` %s ``\n' "$(printf '%s' "$line" | sanitize)"
       done < <(git -C "$B_SDK_DIR" log --first-parent --format=%s "refs/tags/$B_OLD..refs/tags/$B_NEW")
       [ "$n" -gt 0 ] || printf -- '- (no commits between the tags on the first-parent line)\n'
     else
