@@ -130,8 +130,12 @@ Every variable, once. The same list with placeholder values is in
 | `RBX_GOLDEN_PATH_MAP` | rbx-golden `reference` | `;`-separated `from=to` pairs: a library path prefix and the local prefix it maps to (`<library prefix>=<local prefix>`) |
 | `RBX_UPSTREAM_URL` | scripts | upstream repo; default its public GitHub URL |
 | `RBX_MIRROR_URL` | scripts | the maintainers' mirror, used by `mirror-sync`; default `ssh://git@github.com/deviationist/rbxport-mirror.git` |
-| `RBX_CACHE_DIR` | scripts | default `${XDG_CACHE_HOME:-$HOME/.cache}/rbx-sdk` (bare upstream clone, canary target dirs, temp trees) |
-| `RBX_STATE_DIR` | canary | default `${XDG_STATE_HOME:-$HOME/.local/state}/rbx-sdk` (verdict cache, reports) |
+| `RBX_SDK_URL` | release, bump-consumers | the SDK's own repo; default `ssh://git@github.com/deviationist/rbx-sdk.git` |
+| `RBX_GH` | release, bump-consumers | the `gh` command; default `gh` |
+| `RBX_CONSUMERS_FILE` | bump-consumers | the registry; default `consumers.txt` in the checkout |
+| `RBX_MIN_FREE_GB` | bump-consumers | free space under `RBX_CACHE_DIR` required before a consumer's gate; default 20 |
+| `RBX_CACHE_DIR` | scripts | default `${XDG_CACHE_HOME:-$HOME/.cache}/rbx-sdk` (bare upstream clone, canary target dirs, temp trees; `sdk.git`, the bare SDK clone, and `consumers/<name>`, one clone per consumer, for release and bump-consumers) |
+| `RBX_STATE_DIR` | canary, bump-consumers | default `${XDG_STATE_HOME:-$HOME/.local/state}/rbx-sdk` (verdict cache, reports; `consumers/` holds the bump's table and gate logs) |
 | `RBX_SENDMAIL` | canary | a sendmail-compatible command, called as `<cmd> -t -i` with `To:` and `Subject:` headers; default `/usr/sbin/sendmail` |
 | `RBX_MAILTO` | canary | recipient; unset = print the report, send nothing |
 | `RBX_CANARY_KEEP_TARGETS` | canary | target dirs kept, one per toolchain; default 2 |
@@ -164,15 +168,16 @@ read a dependency's `.cargo/config.toml`.
 - `docs/golden.md`: the golden tool (corpus, baseline, compare, reference, agree)
 - `docs/upstream-tracking.md`: mirror sync, the canary, bumping the pin, the
   nightly unit and its post-merge setup
+- `docs/releasing.md`: the release rule, the version PR, tagging, carrying a
+  new tag to the consumers (`consumers.txt`, `rbx-sdk.consumer`), and the
+  whole chain from an upstream tag to consumer PRs
 
 ## Releasing
 
-A release is a tag `v<version>` on `main`, where `<version>` equals
-`[workspace.package] version` in `Cargo.toml` at that commit: `SDK_VERSION`
-and every result's `provenance.sdk_version` come from it. Bump the version in
-a PR, merge it, then tag the merge commit. Tags are never moved; a wrong
-release is fixed by the next version (`v0.1.0` reports `0.1.0-alpha.1` for
-that reason, and `v0.1.1` replaces it).
+A release is an annotated tag `v<version>` on `main` that equals
+`[workspace.package] version` at that commit. Tags are never moved.
+The whole procedure, and how the consumers are carried to a new tag, is in
+`docs/releasing.md`.
 
 ## Licence
 

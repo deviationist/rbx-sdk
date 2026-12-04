@@ -28,13 +28,14 @@ hasnt() { if grep -q -- "$2" <<<"$1"; then fail "$3 (found '$2')"; else pass; fi
 world() {
   T="$(mktemp -d "$TMP_BASE/rbx-script-test.XXXXXX")"
   T="$(cd "$T" && pwd -P)"
-  mkdir -p "$T/bin" "$T/ctl/mail" "$T/golden/baselines/v1.11.0" "$T/cache" "$T/state" "$T/home"
+  mkdir -p "$T/bin" "$T/ctl/mail" "$T/ctl/gh" "$T/golden/baselines/v1.11.0" "$T/cache" "$T/state" "$T/home"
   : >"$T/ctl/calls.log"
   echo "1.99.0-x86_64-unknown-linux-gnu" >"$T/ctl/toolchains"
   build_stubs
   build_upstream
   git init -q --bare -b main "$T/mirror.git"
   build_sdk
+  build_sdk_remote
   echo '{"results":{}}' >"$T/golden/baselines/v1.11.0/default.json"
   echo '{"results":{"a":1}}' >"$T/golden/baselines/v1.11.0/rbxport.json"
 }
@@ -94,6 +95,38 @@ build_sdk() {
   rm -rf "$s/scripts/tests"
   git -C "$s" add -A
   git -C "$s" commit -q -m init
+}
+
+# A bare rbx-sdk remote in the registry's layout: $T/github.com/<owner>/<repo>.git.
+# main: v0.4.0 (annotated), v0.4.1 (lightweight), v0.5.0 (annotated, with a
+# different toolchain file), v0.6.0-rc.1 (annotated). v0.4.2 (annotated) sits
+# on a side branch, off main. Every commit's [workspace.package] version
+# equals its tag. A case that needs a final v0.6.0 adds it itself.
+sdk_ver_commit() { # <dir> <version> <channel> <message>
+  printf '[workspace.package]\nversion = "%s"\n' "$2" >"$1/Cargo.toml"
+  printf '[toolchain]\nchannel = "%s"\n' "$3" >"$1/rust-toolchain.toml"
+  git -C "$1" add -A
+  git -C "$1" commit -q -m "$4"
+}
+
+build_sdk_remote() {
+  local w="$T/sdkwork" r="$T/github.com/deviationist/rbx-sdk.git"
+  mkdir -p "$T/github.com/deviationist"
+  git init -q -b main "$w"
+  sdk_ver_commit "$w" 0.4.0 1.99.0 "release 0.4.0"
+  git -C "$w" tag -a -m "rbx-sdk 0.4.0" v0.4.0
+  git -C "$w" checkout -q -b side
+  sdk_ver_commit "$w" 0.4.2 1.99.0 "side 0.4.2"
+  git -C "$w" tag -a -m "rbx-sdk 0.4.2" v0.4.2
+  git -C "$w" checkout -q main
+  sdk_ver_commit "$w" 0.4.1 1.99.0 "release 0.4.1"
+  git -C "$w" tag v0.4.1
+  sdk_ver_commit "$w" 0.5.0 1.100.0 "release 0.5.0"
+  git -C "$w" tag -a -m "rbx-sdk 0.5.0" v0.5.0
+  sdk_ver_commit "$w" 0.6.0-rc.1 1.100.0 "release 0.6.0-rc.1"
+  git -C "$w" tag -a -m "rbx-sdk 0.6.0-rc.1" v0.6.0-rc.1
+  git init -q --bare -b main "$r"
+  git -C "$w" push -q "$r" main:main side:side --tags
 }
 
 build_stubs() {
@@ -177,12 +210,83 @@ cat >"$d/mail-$n.txt"
 [ -f "$RBX_STUB_CTL/sendmail_rc" ] && exit "$(cat "$RBX_STUB_CTL/sendmail_rc")"
 exit 0
 EOF
+  # The fake gh: exactly the surface docs/releasing.md lists, exit 99 on
+  # anything else. PR state lives in $T/ctl/gh/pr.<owner>__<repo>.<branch with
+  # / as _> as one TSV line (number, url, state, isDraft, headRefOid,
+  # mergeCommit oid, mergeable); `pr create` writes one. Every call goes to
+  # calls.log. A file $T/ctl/gh/create_fail_once makes the next `pr create`
+  # fail once.
+  cat >"$T/bin/gh" <<EOF
+#!/usr/bin/env bash
+ctl=$T/ctl
+root=$T
+EOF
+  cat >>"$T/bin/gh" <<'EOF'
+echo "gh $*" >>"$ctl/calls.log"
+JQ='.[] | [.number, .url, .state, .isDraft, .headRefOid, (.mergeCommit.oid // ""), .mergeable] | @tsv'
+JSON='number,url,state,isDraft,headRefOid,mergeCommit,mergeable'
+unknown() { echo "fake gh: unsupported call: $*" >&2; exit 99; }
+[ $# -ge 2 ] || unknown "$@"
+cmd="$1 $2"
+shift 2
+repo="" head="" state="" json="" jq="" base="" title="" bodyfile="" draft=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --repo) repo=${2-}; shift 2 ;;
+    --head) head=${2-}; shift 2 ;;
+    --state) state=${2-}; shift 2 ;;
+    --json) json=${2-}; shift 2 ;;
+    --jq) jq=${2-}; shift 2 ;;
+    --base) base=${2-}; shift 2 ;;
+    --title) title=${2-}; shift 2 ;;
+    --body-file) bodyfile=${2-}; shift 2 ;;
+    --draft) draft=1; shift ;;
+    *) unknown "$cmd $1" ;;
+  esac
+done
+[ -n "$repo" ] || unknown "$cmd without --repo"
+key="$ctl/gh/pr.${repo/\//__}.${head//\//_}"
+case $cmd in
+  "pr list")
+    { [ -n "$head" ] && [ "$json" = "$JSON" ] && [ "$jq" = "$JQ" ]; } || unknown "pr list with other flags"
+    case $state in all | open | closed | merged) ;; *) unknown "pr list --state $state" ;; esac
+    [ -f "$key" ] || exit 0
+    st=$(cut -f3 "$key")
+    case $state in
+      open) [ "$st" = OPEN ] || exit 0 ;;
+      closed) [ "$st" = CLOSED ] || exit 0 ;;
+      merged) [ "$st" = MERGED ] || exit 0 ;;
+    esac
+    cat "$key"
+    ;;
+  "pr create")
+    { [ -n "$base" ] && [ -n "$head" ] && [ -n "$title" ] && [ -f "$bodyfile" ]; } || unknown "pr create with other flags"
+    if [ -f "$ctl/gh/create_fail_once" ]; then
+      rm -f "$ctl/gh/create_fail_once"
+      echo "fake gh: pr create failed (switch)" >&2
+      exit 1
+    fi
+    n=$(($(cat "$ctl/gh/counter" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$ctl/gh/counter"
+    oid=$(git --git-dir="$root/github.com/$repo.git" rev-parse "refs/heads/$head" 2>/dev/null || true)
+    url="https://github.example.test/$repo/pull/$n"
+    isdraft=false
+    [ "$draft" = 1 ] && isdraft=true
+    printf '%s\t%s\tOPEN\t%s\t%s\t\tMERGEABLE\n' "$n" "$url" "$isdraft" "$oid" >"$key"
+    printf 'repo=%s base=%s head=%s draft=%s\ntitle=%s\n' "$repo" "$base" "$head" "$draft" "$title" >"$ctl/gh/created.$n"
+    cat "$bodyfile" >"$ctl/gh/body.$n"
+    echo "$url"
+    ;;
+  *) unknown "$cmd" ;;
+esac
+EOF
   chmod +x "$T/bin/"*
 }
 
 envrun() {
-  env RBX_TEST=1 RBX_TEST_ROOT="$T" \
+  env -u GH_TOKEN -u GITHUB_TOKEN RBX_TEST=1 RBX_TEST_ROOT="$T" \
     RBX_UPSTREAM_URL="file://$T/up.git" RBX_MIRROR_URL="file://$T/mirror.git" \
+    RBX_SDK_URL="file://$T/github.com/deviationist/rbx-sdk.git" RBX_GH="$T/bin/gh" \
     RBX_CACHE_DIR="$T/cache" RBX_STATE_DIR="$T/state" RBX_SENDMAIL="$T/bin/sendmail" \
     RBX_MAILTO=ops@example.test RBX_GOLDEN_DIR="$T/golden" RBX_STUB_CTL="$T/ctl" \
     HOME="$T/home" PATH="$T/bin:$PATH" "$@"
@@ -195,6 +299,12 @@ mails() { find "$T/ctl/mail" -name 'mail-*.txt' | wc -l; }
 calls() { grep -c -- "$1" "$T/ctl/calls.log" || true; }
 report() { cat "$T/state/canary/latest.txt" 2>/dev/null; }
 canary() { run "$T/sdk/scripts/canary.sh" "$@"; }
+# Fake gh state: gh_pr <owner/repo> <branch> <number> <OPEN|CLOSED|MERGED> <isDraft> <headRefOid> <mergeCommit oid or ""> <mergeable>
+gh_pr() {
+  printf '%s\thttps://github.example.test/%s/pull/%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$3" "$1" "$3" "$4" "$5" "$6" "$7" "$8" >"$T/ctl/gh/pr.${1/\//__}.${2//\//_}"
+}
+gh_fail_create_once() { : >"$T/ctl/gh/create_fail_once"; }
 clear_cache() { rm -f "$T/state/canary/verdicts.tsv"; }
 # v1.12.0 (the stable candidate) counts as already mailed, for cases about other mail.
 seed_clean_mailed() { mkdir -p "$T/state/canary"; printf "v1.12.0\tseeded\n" >"$T/state/canary/clean-mailed.tsv"; }
@@ -820,6 +930,7 @@ case_temp_trees_removed() {
   echo 30 >"$T/ctl/compare_sleep"
   : >"$T/ctl/calls.log"
   setsid env RBX_TEST=1 RBX_TEST_ROOT="$T" RBX_UPSTREAM_URL="file://$T/up.git" \
+    RBX_SDK_URL="file://$T/github.com/deviationist/rbx-sdk.git" RBX_GH="$T/bin/gh" \
     RBX_MIRROR_URL="file://$T/mirror.git" RBX_CACHE_DIR="$T/cache" RBX_STATE_DIR="$T/state" \
     RBX_SENDMAIL="$T/bin/sendmail" RBX_GOLDEN_DIR="$T/golden" RBX_STUB_CTL="$T/ctl" \
     HOME="$T/home" PATH="$T/bin:$PATH" "$T/sdk/scripts/canary.sh" --only v1.12.0 >"$T/term.out" 2>&1 &
@@ -997,6 +1108,312 @@ case_guard() {
   run env RBX_SENDMAIL=/usr/sbin/sendmail "$T/sdk/scripts/mirror-sync.sh"
   eq "$RC" 30 "sendmail outside the temp root refused"
   has "$OUT" "RBX_SENDMAIL" "guard names the variable"
+  run env RBX_SDK_URL=ssh://git@github.com/deviationist/rbx-sdk.git "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "non-file SDK URL refused"
+  has "$OUT" "RBX_SDK_URL" "guard names RBX_SDK_URL"
+  run env RBX_GH=/usr/bin/gh "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "gh outside the temp root refused"
+  has "$OUT" "RBX_GH" "guard names RBX_GH"
+  printf '# name base url\nrb-cli main ssh://git@github.com/deviationist/rb-cli.git\n' >"$T/registry.txt"
+  run env RBX_CONSUMERS_FILE="$T/registry.txt" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "a real registry URL is refused in test mode"
+  has "$OUT" "registry URL" "guard says why"
+  printf '# name base url\nrb-cli main file://%s/github.com/deviationist/rb-cli.git\n' "$T" >"$T/registry.txt"
+  run env RBX_CONSUMERS_FILE="$T/registry.txt" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 0 "a file:// registry under the test root passes"
+  hasnt "$OUT" "test guard" "no guard message for a good registry"
+  printf 'rb-cli main ssh://git@github.com/deviationist/rb-cli.git' >"$T/registry.txt"
+  run env RBX_CONSUMERS_FILE="$T/registry.txt" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "an unterminated last registry line is checked too"
+  has "$OUT" "registry URL" "the unterminated line is named a bad URL"
+  run env RBX_GH="$T/bin/../bin/gh" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "RBX_GH with /../ is refused"
+  has "$OUT" "/../" "guard names the /../ rule for RBX_GH"
+  run env RBX_SENDMAIL="$T/bin/../bin/sendmail" "$T/sdk/scripts/mirror-sync.sh"
+  eq "$RC" 30 "RBX_SENDMAIL with /../ is refused"
+  has "$OUT" "/../" "guard names the /../ rule for RBX_SENDMAIL"
+}
+
+# ---- lib/remote.sh ----------------------------------------------------------
+
+# rsh <bash code>: run it with common.sh and remote.sh sourced, in test mode.
+rsh() { run bash -c ". '$T/sdk/scripts/lib/common.sh'; . '$T/sdk/scripts/lib/remote.sh'; $1"; }
+# rsh_live <bash code>: the same outside test mode (real URL forms).
+rsh_live() { run env RBX_TEST=0 bash -c ". '$T/sdk/scripts/lib/common.sh'; . '$T/sdk/scripts/lib/remote.sh'; $1"; }
+
+case_remote_github_slug() {
+  rsh_live "github_slug git@github.com:deviationist/rb-cli.git"
+  eq "$RC.$OUT" "0.deviationist/rb-cli" "scp-style URL"
+  rsh_live "github_slug ssh://git@github.com/deviationist/rbx-sdk.git"
+  eq "$RC.$OUT" "0.deviationist/rbx-sdk" "ssh:// URL"
+  rsh_live "github_slug ssh://git@github.com/some-org/a.b_c-d.git"
+  eq "$RC.$OUT" "0.some-org/a.b_c-d" "dots, dashes and underscores in the repo"
+  local bad
+  for bad in https://github.com/deviationist/rb-cli.git \
+    ssh://git@example.test/deviationist/rb-cli.git \
+    git@gitlab.com:deviationist/rb-cli.git \
+    git@github.com:deviationist/rb-cli \
+    git@github.com:deviationist/rb-cli.git.old \
+    git@github.com:deviationist/a/b.git \
+    ssh://git@github.com/deviationist/a/b.git \
+    git@github.com:deviationist/.git \
+    "file://$T/github.com/deviationist/rb-cli.git" ""; do
+    rsh_live "github_slug '$bad'"
+    if [ "$RC" -ne 0 ] && [ -z "$OUT" ]; then pass; else fail "github_slug must refuse '$bad' (rc $RC, out '$OUT')"; fi
+  done
+  rsh "github_slug 'file://$T/github.com/deviationist/forky.git'"
+  eq "$RC.$OUT" "0.deviationist/forky" "test form"
+  for bad in ssh://git@github.com/deviationist/rb-cli.git git@github.com:deviationist/rb-cli.git \
+    "file://$T/other/deviationist/rb-cli.git" "file://$T/github.com/deviationist/a/b.git" \
+    "file://$T/github.com/deviationist/rb-cli" https://github.com/deviationist/rb-cli.git; do
+    rsh "github_slug '$bad'"
+    if [ "$RC" -ne 0 ] && [ -z "$OUT" ]; then pass; else fail "test-mode github_slug must refuse '$bad' (rc $RC, out '$OUT')"; fi
+  done
+}
+
+case_remote_semver_cmp() {
+  local a b want
+  while read -r a b want; do
+    rsh "semver_cmp $a $b"
+    eq "$RC.$OUT" "0.$want" "semver_cmp $a $b"
+  done <<'EOF'
+v0.6.0-rc.1 v0.6.0 -1
+v0.6.0 v0.6.0-rc.1 1
+v0.6.0 v0.10.0 -1
+v0.10.0 v0.6.0 1
+v0.6.0-rc.2 v0.6.0-rc.1 1
+v0.6.0-rc.1 v0.6.0-rc.2 -1
+v0.6.0-rc.10 v0.6.0-rc.2 1
+v0.6.0-rc v0.6.0-rc.1 -1
+v0.6.0-1 v0.6.0-rc -1
+v0.6.0-alpha v0.6.0-beta -1
+v1.0.0 v0.99.99 1
+v0.5.0 v0.5.0 0
+v0.5.0+build.1 v0.5.0 0
+0.5.0 v0.5.0 0
+EOF
+  rsh "semver_cmp v1.0.0-RC.1 v1.0.0-rc.1"
+  eq "$RC.$OUT" "0.-1" "uppercase sorts before lowercase, whatever the locale"
+  rsh "semver_cmp v0.6 v0.6.0"
+  eq "$RC" 2 "a value that is not semver returns 2"
+  rsh "semver_cmp latest v0.6.0"
+  eq "$RC" 2 "a word is not semver"
+}
+
+# A scratch clone of the fake SDK remote with one extra commit, for push tests.
+remote_clone() {
+  rsh "own_clone 'file://$T/github.com/deviationist/rbx-sdk.git' '$T/cache/consumers/x'"
+  eq "$RC" 0 "own_clone: $OUT"
+  git -C "$T/cache/consumers/x" checkout -q -B work origin/main
+  echo extra >"$T/cache/consumers/x/extra.txt"
+  git -C "$T/cache/consumers/x" add -A
+  git -C "$T/cache/consumers/x" commit -q -m "extra"
+  SHA=$(git -C "$T/cache/consumers/x" rev-parse HEAD)
+  REMOTE="$T/github.com/deviationist/rbx-sdk.git"
+}
+
+case_remote_push_new_ref() {
+  remote_clone
+  local c="$T/cache/consumers/x" main_before refs_before
+  main_before=$(git -C "$REMOTE" rev-parse refs/heads/main)
+  refs_before=$(git -C "$REMOTE" for-each-ref)
+  local ref
+  for ref in refs/heads/main refs/heads/side refs/heads/feature refs/heads/chore/rbx-sdk-latest \
+    refs/heads/chore/rbx-sdk-v0.5 refs/tags/foo refs/tags/v1 refs/tags/v0.7.0/x refs/remotes/origin/main; do
+    rsh "push_new_ref '$c' $SHA $ref main"
+    if [ "$RC" -ne 0 ]; then pass; else fail "push_new_ref must refuse $ref"; fi
+  done
+  eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "refused refs change nothing"
+  rsh "push_new_ref '$c' $SHA refs/heads/chore/rbx-sdk-v0.7.0 chore/rbx-sdk-v0.7.0"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a branch equal to the base is refused"; fi
+  rsh "push_new_ref '$c' work refs/heads/chore/rbx-sdk-v0.7.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a non-sha is refused"; fi
+  eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "still nothing changed"
+
+  rsh "DRY_RUN=1 push_new_ref '$c' $SHA refs/heads/chore/rbx-sdk-v0.7.0 main"
+  eq "$RC" 0 "dry run succeeds"
+  has "$OUT" "dry run" "dry run says so"
+  eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "dry run pushes nothing"
+  local dr
+  for dr in true yes 2 ""; do
+    rsh "DRY_RUN='$dr' push_new_ref '$c' $SHA refs/heads/chore/rbx-sdk-v0.7.0 main"
+    if [ "$RC" -ne 0 ]; then pass; else fail "DRY_RUN='$dr' must be refused"; fi
+  done
+  eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "a bad DRY_RUN pushes nothing"
+  git clone -q "$REMOTE" "$T/plain-clone"
+  git -C "$T/plain-clone" commit -q --allow-empty -m e
+  rsh "push_new_ref '$T/plain-clone' $(git -C "$T/plain-clone" rev-parse HEAD) refs/heads/chore/rbx-sdk-v0.7.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a folder that is not an own clone is refused"; fi
+  has "$OUT" "own clone" "it says why"
+  rsh "push_new_ref '$T/nowhere' $SHA refs/heads/chore/rbx-sdk-v0.7.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a missing folder is refused"; fi
+  eq "$(git -C "$REMOTE" for-each-ref)" "$refs_before" "refused folders push nothing"
+
+  rsh "push_new_ref '$c' $SHA refs/heads/chore/rbx-sdk-v0.7.0 main"
+  eq "$RC" 0 "a new branch is pushed: $OUT"
+  eq "$(git -C "$REMOTE" rev-parse refs/heads/chore/rbx-sdk-v0.7.0)" "$SHA" "the branch holds the sha"
+  eq "$(git -C "$REMOTE" rev-parse refs/heads/main)" "$main_before" "main unchanged"
+  # the branch now exists: the lease rejects another push, even a fast-forward
+  echo more >"$c/extra.txt"
+  git -C "$c" commit -q -am more
+  local sha2
+  sha2=$(git -C "$c" rev-parse HEAD)
+  rsh "push_new_ref '$c' $sha2 refs/heads/chore/rbx-sdk-v0.7.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a push to an existing branch must fail"; fi
+  eq "$(git -C "$REMOTE" rev-parse refs/heads/chore/rbx-sdk-v0.7.0)" "$SHA" "the existing branch is unchanged"
+  # tags
+  rsh "push_new_ref '$c' $SHA refs/tags/v0.7.0 main"
+  eq "$RC" 0 "a new tag is pushed: $OUT"
+  eq "$(git -C "$REMOTE" rev-parse 'refs/tags/v0.7.0^{commit}')" "$SHA" "the tag holds the sha"
+  rsh "push_new_ref '$c' $sha2 refs/tags/v0.7.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a push to an existing tag must fail"; fi
+  eq "$(git -C "$REMOTE" rev-parse 'refs/tags/v0.7.0^{commit}')" "$SHA" "the existing tag is unchanged"
+  rsh "push_new_ref '$c' $sha2 refs/tags/v0.4.0 main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "an existing annotated tag is not overwritten"; fi
+  eq "$(git -C "$REMOTE" rev-parse refs/heads/main)" "$main_before" "main still unchanged"
+}
+
+case_remote_pre_push_hook_is_a_backstop() {
+  remote_clone
+  local c="$T/cache/consumers/x" main_before
+  main_before=$(git -C "$REMOTE" rev-parse refs/heads/main)
+  if [ -x "$c/.git/hooks/pre-push" ]; then pass; else fail "own_clone installs an executable pre-push hook"; fi
+  if git -C "$c" push -q origin HEAD:refs/heads/main 2>/dev/null; then fail "the hook must reject HEAD:main"; else pass; fi
+  if git -C "$c" push -q origin HEAD:refs/heads/feature 2>/dev/null; then fail "the hook must reject another branch"; else pass; fi
+  if git -C "$c" push -q origin ':refs/heads/side' 2>/dev/null; then fail "the hook must reject a delete"; else pass; fi
+  eq "$(git -C "$REMOTE" rev-parse refs/heads/main)" "$main_before" "main unchanged after hook rejections"
+  if git -C "$c" push -q origin HEAD:refs/heads/chore/rbx-sdk-v0.7.1 2>/dev/null; then pass; else fail "the hook allows a chore/rbx-sdk-<tag> branch"; fi
+  # --no-verify gets past the hook ...
+  if git -C "$c" push -q --no-verify origin HEAD:refs/heads/main 2>/dev/null; then pass; else fail "--no-verify should skip the hook (documented backstop)"; fi
+  eq "$(git -C "$REMOTE" rev-parse refs/heads/main)" "$SHA" "the hook alone did not hold"
+  # ... but not past push_new_ref
+  echo more >"$c/extra.txt"
+  git -C "$c" commit -q -am more
+  local sha2
+  sha2=$(git -C "$c" rev-parse HEAD)
+  rsh "push_new_ref '$c' $sha2 refs/heads/main main"
+  if [ "$RC" -ne 0 ]; then pass; else fail "push_new_ref refuses main whatever the hook does"; fi
+  eq "$(git -C "$REMOTE" rev-parse refs/heads/main)" "$SHA" "main unchanged by push_new_ref"
+}
+
+case_remote_own_clone() {
+  local url="file://$T/github.com/deviationist/rbx-sdk.git" d="$T/cache/sdk.git"
+  rsh "own_clone '$url' '$d' --bare"
+  eq "$RC" 0 "bare clone: $OUT"
+  eq "$(git -C "$d" rev-parse --is-bare-repository)" true "it is bare"
+  if [ -f "$d/rbx-sdk-own-clone" ] && [ -x "$d/hooks/pre-push" ]; then pass; else fail "marker and hook in the bare clone"; fi
+  # a new tag arrives with the next call; a moved tag is never forced
+  git -C "$T/sdkwork" tag -a -m new v0.5.1 main
+  git -C "$T/sdkwork" push -q "$url" v0.5.1
+  rsh "own_clone '$url' '$d' --bare"
+  eq "$RC" 0 "second call fetches"
+  has "$(git -C "$d" tag)" "v0.5.1" "the new tag arrived"
+  local before
+  before=$(git -C "$d" rev-parse v0.4.0)
+  git -C "$T/sdkwork" tag -f -a -m moved v0.4.0 main >/dev/null
+  git -C "$T/sdkwork" push -q -f "$url" v0.4.0
+  rsh "own_clone '$url' '$d' --bare"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a moved tag must make own_clone fail"; fi
+  eq "$(git -C "$d" rev-parse v0.4.0)" "$before" "the local tag was not moved"
+  # a folder without the marker is refused, and left alone
+  git init -q "$T/cache/foreign"
+  rsh "own_clone '$url' '$T/cache/foreign'"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a folder without the marker is refused"; fi
+  has "$OUT" "marker" "it says why"
+  eq "$(git -C "$T/cache/foreign" remote | wc -l | tr -d ' ')" 0 "the foreign folder was not touched"
+  mkdir "$T/cache/plain"
+  rsh "own_clone '$url' '$T/cache/plain'"
+  if [ "$RC" -ne 0 ]; then pass; else fail "a plain folder is refused"; fi
+  # atomic: a failed clone leaves neither the folder nor the temp folder
+  rsh "own_clone 'file://$T/github.com/deviationist/missing.git' '$T/cache/consumers/z'"
+  if [ "$RC" -ne 0 ]; then pass; else fail "cloning a missing repo fails"; fi
+  if [ -e "$T/cache/consumers/z" ] || [ -e "$T/cache/consumers/z.tmp" ]; then fail "a failed clone leaves nothing behind"; else pass; fi
+  # a leftover temp folder is removed first
+  mkdir -p "$T/cache/consumers/w.tmp"
+  : >"$T/cache/consumers/w.tmp/junk"
+  rsh "own_clone '$url' '$T/cache/consumers/w'"
+  eq "$RC" 0 "clone over a leftover temp folder: $OUT"
+  if [ -e "$T/cache/consumers/w.tmp" ] || [ -e "$T/cache/consumers/w/junk" ]; then fail "the leftover was removed"; else pass; fi
+  if [ -f "$T/cache/consumers/w/.git/rbx-sdk-own-clone" ]; then pass; else fail "the finished clone has its marker"; fi
+  rsh "own_clone '$url' '$T/cache/consumers/y'"
+  eq "$RC" 0 "non-bare clone: $OUT"
+  eq "$(git -C "$T/cache/consumers/y" rev-parse --abbrev-ref HEAD)" main "it checks out main"
+}
+
+# ---- the fake gh --------------------------------------------------------------
+
+case_fake_gh_surface() {
+  local gh="$T/bin/gh" jq out
+  jq=$(sed -n "s/^JQ='\\(.*\\)'\$/\\1/p" "$gh")
+  if [ -n "$jq" ]; then pass; else fail "the fake gh holds the jq expression"; fi
+  if grep -qF -- "$jq" "$SCRIPTS/../docs/releasing.md"; then pass; else fail "docs/releasing.md lists the exact --jq expression the fake implements"; fi
+  local json=number,url,state,isDraft,headRefOid,mergeCommit,mergeable
+  out=$("$gh" issue list --repo a/b 2>&1)
+  eq "$?" 99 "an unknown command exits 99"
+  out=$("$gh" pr list --repo a/b --head h --state all --json number --jq . 2>&1)
+  eq "$?" 99 "pr list with other fields exits 99"
+  out=$("$gh" pr list --repo a/b --head h --state all --json "$json" --jq "$jq" --limit 5 2>&1)
+  eq "$?" 99 "an unknown flag exits 99"
+  out=$("$gh" pr list --head h --state all --json "$json" --jq "$jq" 2>&1)
+  eq "$?" 99 "a call without --repo exits 99"
+  out=$("$gh" pr merge --repo a/b 1 2>&1)
+  eq "$?" 99 "pr merge exits 99"
+  out=$("$gh" pr create --repo a/b --base main --head h 2>&1)
+  eq "$?" 99 "pr create without title and body exits 99"
+  hasnt "$(ls "$T/ctl/gh")" "pr\\." "nothing was created by the refused calls"
+  # the supported calls
+  out=$("$gh" pr list --repo a/b --head chore/rbx-sdk-v0.5.0 --state all --json "$json" --jq "$jq" 2>&1)
+  eq "$?.$out" "0." "no PR: no output"
+  gh_pr a/b chore/rbx-sdk-v0.5.0 7 OPEN true abc123 "" CONFLICTING
+  out=$("$gh" pr list --repo a/b --head chore/rbx-sdk-v0.5.0 --state all --json "$json" --jq "$jq")
+  eq "$out" "$(printf '7\thttps://github.example.test/a/b/pull/7\tOPEN\ttrue\tabc123\t\tCONFLICTING')" "an open PR as one TSV line"
+  out=$("$gh" pr list --repo a/b --head chore/rbx-sdk-v0.5.0 --state merged --json "$json" --jq "$jq")
+  eq "$out" "" "--state merged hides an open PR"
+  gh_pr a/b chore/release-0.5.0 8 MERGED false def456 0123abc MERGEABLE
+  out=$("$gh" pr list --repo a/b --head chore/release-0.5.0 --state merged --json "$json" --jq "$jq")
+  has "$out" "MERGED.*0123abc" "a merged PR carries its merge commit"
+  # pr create, and the switch that fails it once
+  printf 'body\n' >"$T/body.md"
+  gh_fail_create_once
+  if "$gh" pr create --repo a/b --base main --head h2 --title t --body-file "$T/body.md" >/dev/null 2>&1; then
+    fail "the switch makes pr create fail once"
+  else pass; fi
+  out=$("$gh" pr create --repo a/b --base main --head h2 --title t --body-file "$T/body.md" --draft)
+  eq "$?" 0 "the next pr create works"
+  has "$out" "^https://github.example.test/a/b/pull/1\$" "it prints the PR URL"
+  has "$(cat "$T/ctl/gh/created.1")" "draft=1" "the draft flag is recorded"
+  eq "$(cut -f3,4 "$T/ctl/gh/pr.a__b.h2")" "$(printf 'OPEN\ttrue')" "the new PR is open and a draft"
+  has "$(cat "$T/ctl/calls.log")" "^gh pr create --repo a/b" "every call is logged"
+}
+
+# ---- make targets -------------------------------------------------------------
+
+case_make_targets() {
+  local out rc
+  out=$(make -s -C "$SCRIPTS/.." release-tag 2>&1)
+  rc=$?
+  eq "$rc" 2 "release-tag without VERSION exits 2"
+  has "$out" "usage: make release-tag VERSION=" "release-tag says how to call it"
+  out=$(make -s -C "$SCRIPTS/.." bump-consumers 2>&1)
+  rc=$?
+  eq "$rc" 2 "bump-consumers without TAG exits 2"
+  has "$out" "usage: make bump-consumers TAG=" "bump-consumers says how to call it"
+  if [ ! -x "$SCRIPTS/release.sh" ]; then
+    out=$(make -s -C "$SCRIPTS/.." release-tag VERSION=0.5.0 2>&1)
+    rc=$?
+    eq "$rc" 2 "release-tag without its script exits 2"
+    has "$out" "release.sh does not exist yet" "one clear line"
+  fi
+  if [ ! -x "$SCRIPTS/bump-consumers.sh" ]; then
+    out=$(make -s -C "$SCRIPTS/.." bump-consumers TAG=v0.5.0 2>&1)
+    rc=$?
+    eq "$rc" 2 "bump-consumers without its script exits 2"
+    has "$out" "bump-consumers.sh does not exist yet" "one clear line"
+  fi
+  out=$(make -n -C "$SCRIPTS/.." release-tag VERSION=0.5.0 2>&1)
+  has "$out" "scripts/release.sh --tag 0.5.0" "release-tag runs release.sh --tag"
+  out=$(make -n -C "$SCRIPTS/.." bump-consumers TAG=v0.5.0 ARGS="--dry-run" 2>&1)
+  has "$out" "scripts/bump-consumers.sh v0.5.0 --dry-run" "bump-consumers passes the tag and ARGS"
 }
 
 case_units() {
@@ -1234,7 +1651,10 @@ case_build_helper_args() {
 }
 
 case_shellcheck() {
-  files=("$SCRIPTS"/*.sh "$SCRIPTS"/lib/common.sh "$SCRIPTS"/tests/run.sh)
+  files=("$SCRIPTS"/*.sh "$SCRIPTS"/lib/*.sh "$SCRIPTS"/tests/run.sh)
+  for f in "$HERE"/cases-*.sh; do
+    [ -e "$f" ] && files+=("$f")
+  done
   for f in "${files[@]}"; do
     if bash -n "$f"; then pass; else fail "syntax: $f"; fi
   done
@@ -1369,6 +1789,13 @@ case_git_env() {
 }
 
 # ---- runner ---------------------------------------------------------------
+
+# Cases that belong to one script live beside it: tests/cases-<name>.sh.
+for f in "$HERE"/cases-*.sh; do
+  [ -e "$f" ] || continue
+  # shellcheck source=/dev/null
+  . "$f"
+done
 
 only="${1:-}"
 for fn in $(declare -F | awk '{print $3}' | grep '^case_'); do
