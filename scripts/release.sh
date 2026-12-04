@@ -65,7 +65,8 @@ next_steps() {
 # A tag already on the remote is never moved: same commit is done, any other is an error.
 remote_tag=$(git -C "$SDK_GIT" ls-remote origin "refs/tags/$TAG" | awk '{print $1}')
 if [ -n "$remote_tag" ]; then
-  [ "$(git -C "$SDK_GIT" cat-file -t "refs/tags/$TAG")" = tag ] || die 30 "$TAG on the remote is not an annotated tag"
+  kind=$(git -C "$SDK_GIT" cat-file -t "refs/tags/$TAG") || die 30 "$TAG is on the remote but not in the clone (it appeared after the fetch); run again"
+  [ "$kind" = tag ] || die 30 "$TAG on the remote is not an annotated tag"
   on=$(git -C "$SDK_GIT" rev-parse "refs/tags/$TAG^{commit}")
   [ "$on" = "$MERGE_SHA" ] || die 30 "$TAG is already on $on, not on the merge commit $MERGE_SHA; tags are never moved"
   log "$TAG is already on $MERGE_SHA; nothing to push"

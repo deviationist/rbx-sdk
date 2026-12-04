@@ -78,8 +78,8 @@ Locally and in CI it is the same command, with no choices inside it:
    `sha256sum -c` / `shasum -a 256 -c` format). `<out>` defaults to `dist/`.
 
 It exits non-zero with one `build-helper:` line on any failure. It needs
-`cargo`, `python3` (or `python`, as on Windows; standard library only) and `sha256sum` or `shasum`. It
-touches only `target/`, `<out>` and a temp dir it removes.
+`cargo`, `python3` (or `python`, as on Windows; standard library only) and
+`sha256sum` or `shasum`. It touches only `target/`, `<out>` and a temp dir it removes.
 
 `make check` builds, lints and tests the helper too; `scripts/tests/run.sh`
 covers the script's argument errors (not a full build).

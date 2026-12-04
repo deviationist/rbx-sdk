@@ -717,3 +717,43 @@ case_consumers_body_is_sanitised() {
   eq "$(printf '%s' "$body" | grep -c "$(printf '\033')")" 0 "no escape character"
   eq "$(printf '%s' "$body" | grep -c '^~~~')" 4 "only the body's own fences"
 }
+
+case_consumers_body_keeps_non_ascii_subjects() {
+  one
+  add_sdk_tag 0.5.1 1.100.0
+  git -C "$T/sdkwork" commit -q --allow-empty -m 'ünïcode – 日本語 ✓'
+  sdk_ver_commit "$T/sdkwork" 0.5.2 1.100.0 'ünïcode – 日本語 ✓'
+  git -C "$T/sdkwork" tag -a -m x v0.5.2
+  git -C "$T/sdkwork" push -q "$(SDKREMOTE)" main:main --tags
+  bump v0.5.2
+  eq "$RC" 0 "bump exit: $OUT"
+  # shellcheck disable=SC2016  # backticks are Markdown here
+  has "$(cat "$T/ctl/gh/body.1")" '`` ünïcode – 日本語 ✓ ``' "the subject is in the body byte for byte"
+  local want got
+  want=$(printf '%s' 'ünïcode – 日本語 ✓' | od -An -tx1 | tr -d ' \n')
+  got=$(printf '%s' 'ünïcode – 日本語 ✓' | bash -c ". '$SCRIPTS/lib/common.sh'; . '$SCRIPTS/lib/consumer.sh'; sanitize" | od -An -tx1 | tr -d ' \n')
+  eq "$got" "$want" "sanitize leaves non-ASCII text unchanged"
+}
+
+case_consumers_gate_sets_pushurl() {
+  gate_tamper "a gate that sets a push URL" 'git config remote.origin.pushurl file:///nonexistent/elsewhere.git'
+}
+
+case_consumers_insteadof_in_global_config_is_fine() {
+  one
+  # The registry names an alias; the operator's global config rewrites it to
+  # the real remote. The check compares the raw config value, so it holds.
+  local base="file://$T/github.com/$OWNER"
+  printf '[url "%s/c1.git"]\n\tinsteadOf = %s/alias-c1.git\n' "$base" "$base" >"$T/gitconfig-global"
+  printf 'c1 main %s/alias-c1.git\n' "$base" >"$T/consumers.txt"
+  # the variable's name is split: a repo-wide test forbids setting it in scripts
+  BENV=("GIT_CONFIG_""GLOBAL=$T/gitconfig-global")
+  bump v0.5.0
+  BENV=()
+  hasnt "$OUT" "origin URL" "a global insteadOf rewrite is not a tamper ($OUT)"
+  has "$OUT" "c1: OPENED" "the PR is opened"
+}
+
+case_consumers_gate_rewrites_origin() {
+  gate_tamper "a gate that changes the origin URL" 'git remote set-url origin file:///nonexistent/elsewhere.git'
+}

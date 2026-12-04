@@ -27,15 +27,39 @@ acquire_lock
 UP=$(upstream_dir)
 CANARY_STATE=$RBX_STATE_DIR/canary
 CANARY_CACHE=$RBX_CACHE_DIR/canary
+[[ $RBX_CANARY_MAX_TARGET_GB =~ ^[0-9]+(\.[0-9]+)?$ ]] ||
+  die 30 "RBX_CANARY_MAX_TARGET_GB is '$RBX_CANARY_MAX_TARGET_GB', not a number of GB"
 mkdir -p "$CANARY_STATE" "$CANARY_CACHE" "$RBX_CACHE_DIR/tmp"
 # Sweep temp trees a killed run (SIGKILL, power loss) left behind.
 find "$RBX_CACHE_DIR/tmp" -maxdepth 1 -name 'canary.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
 WORK=$(mktemp -d "$RBX_CACHE_DIR/tmp/canary.XXXXXX")
 mkdir -p "$WORK/res"
 
+# Every candidate changes the crate hashes, so one toolchain's target dir grows
+# without limit. Remove, whole, each target-* dir above RBX_CANARY_MAX_TARGET_GB
+# (du in KiB, symlinks not followed); the next build refills it from the
+# compile cache.
+cap_targets() {
+  local d kib cap_kib
+  cap_kib=$(awk -v g="$RBX_CANARY_MAX_TARGET_GB" 'BEGIN { printf "%d", g * 1048576 }')
+  for d in "$CANARY_CACHE"/target-*; do
+    { [ -d "$d" ] && [ ! -L "$d" ]; } || continue
+    kib=$(du -sk "$d" 2>/dev/null | cut -f1) || continue
+    [[ $kib =~ ^[0-9]+$ ]] || continue
+    if [ "$kib" -gt "$cap_kib" ]; then
+      log "removing $d (${kib} KiB, above RBX_CANARY_MAX_TARGET_GB=$RBX_CANARY_MAX_TARGET_GB)"
+      rm -rf "$d"
+    fi
+  done
+}
+cap_targets
+
 # shellcheck disable=SC2329  # called through the EXIT trap
 cleanup() {
+  local rc=$?
   rm -rf "$WORK"
+  # Not when a signal ends the run: a cargo still running may be writing there.
+  case $rc in 129 | 130 | 143) ;; *) cap_targets ;; esac
   # Keep the newest RBX_CANARY_KEEP_TARGETS target dirs (one per toolchain).
   find "$CANARY_CACHE" -maxdepth 1 -name 'target-*' -printf '%T@ %p\n' 2>/dev/null |
     sort -rn | tail -n +$((RBX_CANARY_KEEP_TARGETS + 1)) | cut -d' ' -f2- |

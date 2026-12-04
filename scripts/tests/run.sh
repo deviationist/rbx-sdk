@@ -139,6 +139,10 @@ echo "cargo $* | pin=$ident chan=$chan target=${CARGO_TARGET_DIR:-}" >>"$ctl/cal
 rc_for() { # <name> <key>
   if [ -f "$ctl/$1.$2" ]; then cat "$ctl/$1.$2"; elif [ -f "$ctl/$1" ]; then cat "$ctl/$1"; else echo 0; fi
 }
+if [ -f "$ctl/cargo_grow" ] && [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  mkdir -p "$CARGO_TARGET_DIR"
+  dd if=/dev/zero of="$CARGO_TARGET_DIR/grown.bin" bs=1024 count="$(cat "$ctl/cargo_grow")" 2>/dev/null
+fi
 case $1 in
   update)
     rc=$(rc_for update "$ident")
@@ -251,13 +255,12 @@ case $cmd in
     { [ -n "$head" ] && [ "$json" = "$JSON" ] && [ "$jq" = "$JQ" ]; } || unknown "pr list with other flags"
     case $state in all | open | closed | merged) ;; *) unknown "pr list --state $state" ;; esac
     [ -f "$key" ] || exit 0
-    st=$(cut -f3 "$key")
     case $state in
-      open) [ "$st" = OPEN ] || exit 0 ;;
-      closed) [ "$st" = CLOSED ] || exit 0 ;;
-      merged) [ "$st" = MERGED ] || exit 0 ;;
+      open) awk -F'\t' '$3 == "OPEN"' "$key" ;;
+      closed) awk -F'\t' '$3 == "CLOSED"' "$key" ;;
+      merged) awk -F'\t' '$3 == "MERGED"' "$key" ;;
+      *) cat "$key" ;;
     esac
-    cat "$key"
     ;;
   "pr create")
     { [ -n "$base" ] && [ -n "$head" ] && [ -n "$title" ] && [ -f "$bodyfile" ]; } || unknown "pr create with other flags"
@@ -717,6 +720,56 @@ case_upgrade_seeds_mailed_record() {
   hasnt "$(report)" "\[cached\]" "old keys miss: re-tested once"
   eq "$(mails)" 0 "first run after the upgrade mails nothing old"
   eq "$(grep -c '^v1.12.0	' "$T/state/canary/mailed.tsv")" 1 "seeded record"
+}
+
+# A target dir above RBX_CANARY_MAX_TARGET_GB is removed whole; one below it, or
+# a symlink, stays. 0.001 GB is about 1 MiB.
+canary_capped() { run env RBX_CANARY_MAX_TARGET_GB=0.001 RBX_CANARY_KEEP_TARGETS=50 "$T/sdk/scripts/canary.sh" "$@"; }
+mk_target() { # <name> <KiB>
+  mkdir -p "$T/cache/canary/target-$1/deep"
+  dd if=/dev/zero of="$T/cache/canary/target-$1/deep/f.bin" bs=1024 count="$2" 2>/dev/null
+}
+case_canary_caps_target_dirs() {
+  seed_clean_mailed
+  mk_target big 2048
+  mk_target small 16
+  mkdir -p "$T/outside"
+  dd if=/dev/zero of="$T/outside/f.bin" bs=1024 count=2048 2>/dev/null
+  ln -s "$T/outside" "$T/cache/canary/target-link"
+  canary_capped --only v1.12.0
+  eq "$RC" 0 "run exit: $OUT"
+  absent "$T/cache/canary/target-big" "a dir over the cap is removed at the start"
+  present "$T/cache/canary/target-small" "a dir under the cap is kept"
+  present "$T/cache/canary/target-link" "a symlink is not followed or removed"
+  present "$T/outside/f.bin" "what a symlink points at is untouched"
+  has "$OUT" "removing .*target-big" "the removal is logged"
+}
+
+case_canary_caps_target_dir_that_grew_in_the_run() {
+  seed_clean_mailed
+  echo 4096 >"$T/ctl/cargo_grow"
+  canary_capped --only v1.12.0
+  eq "$RC" 0 "run exit: $OUT"
+  eq "$(find "$T/cache/canary" -maxdepth 1 -name 'target-*' | wc -l)" 0 "the dir the run grew past the cap is removed on exit"
+  run env RBX_CANARY_MAX_TARGET_GB=lots "$T/sdk/scripts/canary.sh" --only v1.12.0
+  eq "$RC" 30 "a non-number cap is a configuration error"
+}
+
+case_canary_signal_skips_the_cap() {
+  seed_clean_mailed
+  echo 4096 >"$T/ctl/cargo_grow"
+  echo 30 >"$T/ctl/compare_sleep"
+  : >"$T/ctl/calls.log"
+  setsid env RBX_TEST=1 RBX_TEST_ROOT="$T" RBX_UPSTREAM_URL="file://$T/up.git"     RBX_SDK_URL="file://$T/github.com/deviationist/rbx-sdk.git" RBX_GH="$T/bin/gh"     RBX_MIRROR_URL="file://$T/mirror.git" RBX_CACHE_DIR="$T/cache" RBX_STATE_DIR="$T/state"     RBX_SENDMAIL="$T/bin/sendmail" RBX_GOLDEN_DIR="$T/golden" RBX_STUB_CTL="$T/ctl"     RBX_CANARY_MAX_TARGET_GB=0.001 RBX_CANARY_KEEP_TARGETS=50     HOME="$T/home" PATH="$T/bin:$PATH" "$T/sdk/scripts/canary.sh" --only v1.12.0 >"$T/term.out" 2>&1 &
+  local pid=$!
+  for _ in $(seq 100); do
+    grep -q 'compare' "$T/ctl/calls.log" && break
+    sleep 0.1
+  done
+  kill -TERM -- "-$pid"
+  wait "$pid" 2>/dev/null
+  eq "$(find "$T/cache/canary" -name grown.bin | wc -l)" 1 "a signalled run leaves its over-cap target dir alone"
+  rm -f "$T/ctl/compare_sleep"
 }
 
 case_docs_commit_hits_cache_code_commit_retests() {
@@ -1638,6 +1691,40 @@ case_build_helper_args() {
   eq "$rc" 1 "a foreign target exits 1"
   has "$out" "is not the host" "a foreign target is explained"
   if [ -e "$T/dist" ]; then fail "a refused run creates no out dir"; else pass; fi
+}
+
+case_build_helper_targets() {
+  # BUILD_HELPER_HOST pretends to be another host; honoured only under RBX_TEST=1.
+  local out rc B="$SCRIPTS/build-helper.sh"
+  # Windows without a static runtime: one clear line, before anything is built.
+  out=$(envrun env RUSTFLAGS= "$B" --target x86_64-pc-windows-msvc --out "$T/dist" 2>&1); rc=$?
+  eq "$rc" 1 "a Windows target without crt-static exits 1"
+  has "$out" "^build-helper: .*+crt-static" "the static runtime is named"
+  eq "$(grep -c '^build-helper:' <<<"$out")" 1 "one build-helper line"
+  out=$(envrun env RUSTFLAGS='-C target-cpu=native' "$B" --target x86_64-pc-windows-msvc --out "$T/dist" 2>&1); rc=$?
+  eq "$rc" 1 "other flags do not satisfy it"
+  has "$out" "+crt-static" "still named"
+  # With the flag, a Windows target on a Mac host is refused as foreign.
+  out=$(envrun env BUILD_HELPER_HOST=aarch64-apple-darwin RUSTFLAGS='-C target-feature=+crt-static' "$B" --target x86_64-pc-windows-msvc --out "$T/dist" 2>&1); rc=$?
+  eq "$rc" 1 "a Windows target on a Mac host exits 1"
+  has "$out" "is not the host aarch64-apple-darwin" "it is refused as foreign"
+  hasnt "$out" "building rbx-analyze" "nothing is built"
+  # The Intel Mac target on an Apple Silicon host is accepted, up to Rosetta.
+  printf '#!/usr/bin/env bash\necho "arch $*" >>"%s/ctl/calls.log"\nexit 0\n' "$T" >"$T/bin/arch"
+  chmod +x "$T/bin/arch"
+  out=$(envrun env BUILD_HELPER_HOST=aarch64-apple-darwin "$B" --target x86_64-apple-darwin --out "$T/dist" 2>&1); rc=$?
+  hasnt "$out" "is not the host" "the Intel Mac target is not refused"
+  has "$out" "building rbx-analyze for x86_64-apple-darwin" "the build starts"
+  eq "$(calls 'arch -x86_64 /usr/bin/true')" 1 "Rosetta was probed"
+  # No Rosetta: a clear failure, not a skip.
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$T/bin/arch"
+  out=$(envrun env BUILD_HELPER_HOST=aarch64-apple-darwin "$B" --target x86_64-apple-darwin --out "$T/dist" 2>&1); rc=$?
+  eq "$rc" 1 "no Rosetta exits 1"
+  has "$out" "Rosetta 2 is not installed" "it says why"
+  # Without RBX_TEST the override is ignored.
+  out=$(env -u RBX_TEST BUILD_HELPER_HOST=aarch64-apple-darwin PATH="$T/bin:$PATH" "$B" --target x86_64-apple-darwin --out "$T/dist" 2>&1); rc=$?
+  has "$out" "is not the host" "the override needs RBX_TEST=1"
+  if [ -e "$T/dist" ]; then fail "refused runs create no out dir"; else pass; fi
 }
 
 case_shellcheck() {
