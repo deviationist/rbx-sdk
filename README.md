@@ -140,6 +140,7 @@ Every variable, once. The same list with placeholder values is in
 | `RBX_SENDMAIL` | canary | a sendmail-compatible command, called as `<cmd> -t -i` with `To:` and `Subject:` headers; default `/usr/sbin/sendmail` |
 | `RBX_MAILTO` | canary | recipient; unset = print the report, send nothing |
 | `RBX_CANARY_KEEP_TARGETS` | canary | target dirs kept, one per toolchain; default 2 |
+| `RBX_CANARY_MAX_TARGET_GB` | canary | a target dir larger than this many GB is removed whole, at the start and the end of a run; default 15 |
 
 ## Building
 

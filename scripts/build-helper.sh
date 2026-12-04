@@ -6,7 +6,8 @@
 #
 # 1. builds the helper in release for the target (default: the host's). Besides
 #    the host, one cross target is accepted: x86_64-apple-darwin on an Apple
-#    Silicon Mac, whose binary the self-check runs under Rosetta 2,
+#    Silicon Mac, whose binary the self-check runs under Rosetta 2. A Windows
+#    (msvc) target needs RUSTFLAGS with +crt-static (no VC++ redistributable),
 # 2. generates a click track at a known BPM (Python standard library, in a temp dir),
 # 3. runs the BUILT binary on it and checks the BPM (tolerance below) and the
 #    JSON shape, and that an undecodable file exits 1 with one stderr line,
@@ -54,7 +55,19 @@ fi
 
 host=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$host" ] || die "cannot read the host triple from rustc -vV"
+# Tests only: pretend to be another host, to reach the foreign-target rules.
+if [ "${RBX_TEST:-}" = 1 ] && [ -n "${BUILD_HELPER_HOST:-}" ]; then
+    host=$BUILD_HELPER_HOST
+fi
 [ -n "$target" ] || target="$host"
+# A Windows binary must not need the VC++ redistributable.
+case "$target" in
+    *windows-msvc*)
+        case "${RUSTFLAGS:-}" in
+            *+crt-static*) ;;
+            *) die "a $target build needs the C runtime linked statically: set RUSTFLAGS='-C target-feature=+crt-static'" ;;
+        esac ;;
+esac
 # How the built binary is run: directly, or (Intel Mac target on Apple Silicon)
 # through Rosetta 2. A check that cannot run is a failure, never a skip.
 run_prefix=""

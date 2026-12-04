@@ -462,6 +462,7 @@ process_consumer() {
   git -C "$dir" diff --name-status "$baseref" HEAD >"$B_FILES"
   # shellcheck disable=SC2034
   B_GATE_CMD=$DECL_GATE B_GATE=$gate B_GATE_RC=$gate_rc B_HEAD=$head
+  # shellcheck disable=SC2034
   B_TC=$(tc_changed "$dir" "$baseref" HEAD)
   [ "$gate" != fail ] || tail -n 40 "$log_file" >"$B_TAIL"
   body_write "$tmp/body"
@@ -471,6 +472,11 @@ process_consumer() {
     cfg "the clone holds more than the script's own commit ($SC_WHY); nothing pushed"
     return
   fi
+  # A gate that rewrote .git/config could aim the push elsewhere.
+  [ "$(git -C "$dir" remote get-url origin 2>/dev/null)" = "$url" ] || {
+    cfg "the clone's origin URL is not the registry URL any more; nothing pushed"
+    return
+  }
   finish_pr "$dir" "$slug" "$base" "$baseref" "$head" "$gate" "$gate_rc" "$tmp/body"
 }
 

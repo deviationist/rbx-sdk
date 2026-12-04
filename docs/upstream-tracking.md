@@ -186,7 +186,11 @@ Mail uses `RBX_SENDMAIL -t -i` and `RBX_MAILTO`; with no recipient the text is
 printed instead.
 
 Target dirs: `$RBX_CACHE_DIR/canary/target-<toolchain>`, the newest
-`RBX_CANARY_KEEP_TARGETS` kept. Temp trees are removed on every exit path,
+`RBX_CANARY_KEEP_TARGETS` kept. Every candidate changes the crate hashes, so one
+toolchain's dir grows without limit: at the start of a run and again on exit,
+any `target-*` dir larger than `RBX_CANARY_MAX_TARGET_GB` (default 15, measured
+with `du` in KiB, symlinks not followed) is removed whole, and the next build
+refills it from the compile cache. Temp trees are removed on every exit path,
 including SIGTERM.
 
 ### Bump

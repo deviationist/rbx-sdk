@@ -41,6 +41,10 @@ the annotated tag `v<version>` on it (`rbx-sdk <version>` as the message) and
 pushes the tag only, through `push_new_ref` (below).
 
 - The tag already on that commit: exit 0, nothing pushed.
+- A lightweight tag on the remote, or more than one merged PR for the branch:
+  exit 30 (it does not guess, and it never replaces a tag).
+- A leading `v` in `--tag` (`v0.5.0`): exit 2; the argument is the bare
+  version.
 - The tag on another commit, no merged PR (open or closed only), the merge
   commit not on `main`, or a version mismatch: exit 30, nothing pushed.
 - It builds nothing: the version PR was gated before its merge.

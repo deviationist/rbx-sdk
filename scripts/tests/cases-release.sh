@@ -104,12 +104,71 @@ case_release_no_merged_pr() {
 case_release_merge_commit_not_on_main() {
   local r="$T/github.com/deviationist/rbx-sdk.git" before side
   side=$(git -C "$r" rev-parse 'v0.4.2^{commit}')
+  if git -C "$r" merge-base --is-ancestor "$side" refs/heads/main; then fail "the fixture commit is on main"; else pass; fi
   git -C "$r" tag -d v0.4.2 >/dev/null
   gh_pr deviationist/rbx-sdk chore/release-0.4.2 32 MERGED false "$side" "$side" UNKNOWN
   before=$(remote_refs)
   release --tag 0.4.2
   eq "$RC" 30 "a merge commit off main: exit 30"
   has "$OUT" "not reachable from main" "it says why"
+  eq "$(remote_refs)" "$before" "nothing pushed"
+}
+
+case_release_two_merged_prs() {
+  local r="$T/github.com/deviationist/rbx-sdk.git" before
+  release_setup 0.5.0
+  local f="$T/ctl/gh/pr.deviationist__rbx-sdk.chore_release-0.5.0" first
+  first=$(cat "$f")
+  printf '%s\n%s\n' "$first" "$(printf '%s' "$first" | sed 's/^31/35/; s#/pull/31#/pull/35#')" >"$f"
+  eq "$(wc -l <"$f" | tr -d ' ')" 2 "two merged PRs in the fake gh"
+  before=$(remote_refs)
+  release --tag 0.5.0
+  eq "$RC" 30 "two merged PRs: exit 30"
+  has "$OUT" "more than one merged PR" "it says why"
+  eq "$(remote_refs)" "$before" "nothing pushed"
+}
+
+case_release_local_tag_on_another_commit() {
+  local r="$T/github.com/deviationist/rbx-sdk.git" other before
+  release_setup 0.5.0
+  other=$(git -C "$r" rev-parse 'v0.4.0^{commit}')
+  # a bare clone that holds v0.5.0 locally on another commit, never pushed
+  run bash -c ". '$T/sdk/scripts/lib/common.sh'; . '$T/sdk/scripts/lib/remote.sh'; own_clone 'file://$r' '$T/cache/sdk.git' --bare"
+  eq "$RC" 0 "the clone is made: $OUT"
+  git -C "$T/cache/sdk.git" tag -a -m "stale" v0.5.0 "$other"
+  before=$(remote_refs)
+  release --tag 0.5.0
+  eq "$RC" 30 "a leftover local tag on another commit: exit 30"
+  has "$OUT" "another commit" "it says why"
+  eq "$(remote_refs)" "$before" "nothing pushed"
+  eq "$(git -C "$T/cache/sdk.git" rev-parse 'refs/tags/v0.5.0^{commit}')" "$other" "the local tag was not moved"
+}
+
+case_release_empty_merge_commit() {
+  local r="$T/github.com/deviationist/rbx-sdk.git" c before
+  c=$(git -C "$r" rev-parse 'v0.5.0^{commit}')
+  git -C "$r" tag -d v0.5.0 >/dev/null
+  gh_pr deviationist/rbx-sdk chore/release-0.5.0 31 MERGED false "$c" "" UNKNOWN
+  before=$(remote_refs)
+  release --tag 0.5.0
+  eq "$RC" 30 "an empty mergeCommit: exit 30"
+  has "$OUT" "no usable merge commit" "it says why"
+  eq "$(remote_refs)" "$before" "nothing pushed"
+}
+
+case_release_no_version_at_the_merge_commit() {
+  local r="$T/github.com/deviationist/rbx-sdk.git" w="$T/nover" c before
+  git clone -q "$r" "$w"
+  git -C "$w" checkout -q main
+  printf '[workspace]\nmembers = []\n' >"$w/Cargo.toml"
+  git -C "$w" commit -q -am "no version"
+  git -C "$w" push -q origin main:main
+  c=$(git -C "$w" rev-parse HEAD)
+  gh_pr deviationist/rbx-sdk chore/release-0.7.0 36 MERGED false "$c" "$c" UNKNOWN
+  before=$(remote_refs)
+  release --tag 0.7.0
+  eq "$RC" 30 "no version at the merge commit: exit 30"
+  has "$OUT" "is 'none', not 0.7.0" "the none message"
   eq "$(remote_refs)" "$before" "nothing pushed"
 }
 
