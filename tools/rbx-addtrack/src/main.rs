@@ -1,0 +1,367 @@
+//! `rbx-addtrack`: the dev tool the test-copy scripts (`scripts/testcopy/`)
+//! drive. It adds tracks to a working copy of a library with the SDK's
+//! `add_track`, reads them back, and checks and diffs library copies. Never
+//! published; the plan is `docs/plans/add-track.md`, the procedure
+//! `docs/library-edits.md` (*Test copies*).
+//!
+//! Its own code reads no environment variable: every input is a flag. (Rust's
+//! standard library reads `TMPDIR`; upstream's installed-library detection
+//! reads `HOME`, `RBXPORT_OPTIONS` and `RBXPORT_TEST`. Under the scripts'
+//! `env -i` on Linux that detection cannot fire: the live library is guarded
+//! by the protected list and Landlock.) Output is JSON on
+//! stdout. Exit: 0 yes, 1 no (a refusal, a check that failed), 2 an error (an
+//! add that failed, a library that cannot be read), 30 usage.
+
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+mod diff;
+mod keys;
+mod source;
+
+// The SDK's own SHA-256 (FIPS 180-4, checked against the standard's
+// vectors), built here as well: it is private to the SDK, and no hash crate
+// is added for one function.
+#[allow(dead_code)]
+#[path = "../../../crates/rbx-sdk/src/sha256.rs"]
+mod sha256;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use rbx_sdk::{
+    add_track, summarize_analysis, AccessMode, AddOutcome, AddTrackOptions, AnalyzeOptions,
+    LibraryCopy, LibraryOptions, PathMap, Preset,
+};
+use serde_json::{json, Value};
+
+/// Exit codes.
+const YES: u8 = 0;
+const NO: u8 = 1;
+const ERROR: u8 = 2;
+const USAGE: u8 = 30;
+
+const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
+  source-check --db <file> --settle-secs N --partial-suffixes <a:b:...|none>
+  quick-check  --db <file> [--passphrase-file <file>]
+  add          --db <file> [--path-map <from=to;...>] [--row-only] [--preset rekordbox|rbxport]
+               [--passphrase-file <file>] <local path>...
+  keys         --db <file> [--passphrase-file <file>]
+  readback     --db <file> [--passphrase-file <file>] <id>...
+  diff         --db <file> --against <file> [--passphrase-file <file>]
+Every input is a flag; no environment variable is read. JSON on stdout.";
+
+/// The flags of one command line.
+#[derive(Debug, Default)]
+struct Args {
+    db: Option<PathBuf>,
+    against: Option<PathBuf>,
+    path_map: Option<String>,
+    preset: Option<String>,
+    passphrase_file: Option<PathBuf>,
+    settle_secs: Option<u64>,
+    partial_suffixes: Option<String>,
+    row_only: bool,
+    rest: Vec<String>,
+}
+
+/// Which flags each command takes.
+fn allowed(command: &str) -> Option<&'static [&'static str]> {
+    Some(match command {
+        "source-check" => &["--db", "--settle-secs", "--partial-suffixes"],
+        "quick-check" | "keys" | "readback" => &["--db", "--passphrase-file"],
+        "add" => &[
+            "--db",
+            "--path-map",
+            "--row-only",
+            "--preset",
+            "--passphrase-file",
+        ],
+        "diff" => &["--db", "--against", "--passphrase-file"],
+        _ => return None,
+    })
+}
+
+fn parse(command: &str, words: &[String]) -> Result<Args, String> {
+    let flags = allowed(command).ok_or_else(|| format!("unknown command `{command}`"))?;
+    let mut args = Args::default();
+    let mut it = words.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--json" {
+            continue;
+        }
+        if arg == "--" {
+            args.rest.extend(it.by_ref().cloned());
+            break;
+        }
+        if !arg.starts_with("--") {
+            args.rest.push(arg.clone());
+            continue;
+        }
+        if !flags.contains(&arg.as_str()) {
+            return Err(format!("{command} takes no flag `{arg}`"));
+        }
+        if arg == "--row-only" {
+            args.row_only = true;
+            continue;
+        }
+        let value = it
+            .next()
+            .cloned()
+            .ok_or_else(|| format!("{arg} needs a value"))?;
+        match arg.as_str() {
+            "--db" => args.db = Some(PathBuf::from(value)),
+            "--against" => args.against = Some(PathBuf::from(value)),
+            "--path-map" => args.path_map = Some(value),
+            "--preset" => args.preset = Some(value),
+            "--passphrase-file" => args.passphrase_file = Some(PathBuf::from(value)),
+            "--settle-secs" => {
+                args.settle_secs = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--settle-secs wants a number, not `{value}`"))?,
+                );
+            }
+            _ => args.partial_suffixes = Some(value),
+        }
+    }
+    if args.db.is_none() {
+        return Err(format!("{command} needs --db"));
+    }
+    Ok(args)
+}
+
+/// The passphrase from `--passphrase-file` (one line; the line end is not
+/// part of it), or `None` for rekordbox's own.
+fn passphrase(args: &Args) -> Result<Option<String>, String> {
+    let Some(file) = &args.passphrase_file else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| format!("cannot read --passphrase-file {}: {e}", file.display()))?;
+    let line = text.trim_end_matches(['\n', '\r']);
+    if line.is_empty() || line.contains('\n') {
+        return Err("--passphrase-file must hold one non-empty line".into());
+    }
+    Ok(Some(line.to_string()))
+}
+
+/// Opens a private copy of `db` (the SDK's copy rule: the file given is only
+/// read).
+fn open(db: &Path, passphrase: Option<&str>) -> Result<LibraryCopy, String> {
+    let options = LibraryOptions {
+        passphrase: passphrase.map(str::to_string),
+        ..LibraryOptions::default()
+    };
+    LibraryCopy::open(db, &options).map_err(|e| format!("cannot open {}: {e}", db.display()))
+}
+
+fn print(value: &Value) {
+    match serde_json::to_string_pretty(value) {
+        Ok(text) => println!("{text}"),
+        Err(e) => eprintln!("rbx-addtrack: cannot print JSON: {e}"),
+    }
+}
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn quick_check(args: &Args, db: &Path) -> Result<u8, String> {
+    let library = open(db, passphrase(args)?.as_deref())?;
+    let check = library
+        .quick_check()
+        .map_err(|e| format!("quick_check failed: {e}"))?;
+    let ok = check == ["ok"];
+    print(&json!({
+        "db": shown(db),
+        "ok": ok,
+        "quick_check": check,
+        "tracks": library.info().tracks,
+    }));
+    Ok(if ok { YES } else { NO })
+}
+
+fn add(args: &Args, db: &Path) -> Result<u8, String> {
+    if args.rest.is_empty() {
+        return Err("add needs at least one local path".into());
+    }
+    let path_map = args
+        .path_map
+        .as_deref()
+        .map(PathMap::parse)
+        .transpose()
+        .map_err(|e| format!("--path-map: {e}"))?;
+    let mut analyze = AnalyzeOptions::default();
+    if let Some(preset) = &args.preset {
+        analyze.preset = preset
+            .parse::<Preset>()
+            .map_err(|e| format!("--preset: {e}"))?;
+    }
+    let options = AddTrackOptions {
+        // The one grant in this tool: an add on the working copy the scripts
+        // made. `add_track` itself refuses anything that is not such a copy.
+        access: AccessMode::ReadWrite,
+        path_map,
+        passphrase: passphrase(args)?,
+        analyze,
+        analysis_files: !args.row_only,
+    };
+    let mut outcomes = Vec::new();
+    let mut code = YES;
+    for local in &args.rest {
+        let outcome = add_track(db, Path::new(local), &options);
+        let stop = match &outcome {
+            AddOutcome::Added(_) => false,
+            AddOutcome::Refused(_) => {
+                code = code.max(NO);
+                false
+            }
+            AddOutcome::Failed(failure) => {
+                code = ERROR;
+                failure.library_changed
+            }
+        };
+        outcomes.push(serde_json::to_value(&outcome).map_err(|e| e.to_string())?);
+        if stop {
+            break;
+        }
+    }
+    print(&json!({
+        "db": shown(db),
+        "row_only": args.row_only,
+        "outcomes": outcomes,
+    }));
+    Ok(code)
+}
+
+/// `<folder of master.db>/share`, as an add lays it out.
+fn share_of(db: &Path) -> PathBuf {
+    db.parent().unwrap_or(Path::new(".")).join("share")
+}
+
+fn readback(args: &Args, db: &Path) -> Result<u8, String> {
+    if args.rest.is_empty() {
+        return Err("readback needs at least one track id".into());
+    }
+    let library = open(db, passphrase(args)?.as_deref())?;
+    let share = share_of(db);
+    let mut code = YES;
+    let mut tracks = Vec::new();
+    for id in &args.rest {
+        let mut entry = BTreeMap::new();
+        entry.insert("id", json!(id));
+        match library.track(id) {
+            Ok(details) => {
+                entry.insert(
+                    "details",
+                    serde_json::to_value(&details).map_err(|e| e.to_string())?,
+                );
+            }
+            Err(e) => {
+                code = ERROR;
+                entry.insert("error", json!(format!("details: {e}")));
+            }
+        }
+        match library.row_snapshot(id) {
+            Ok(row) => {
+                if let Some(path) = row.analysis_data_path.as_deref().filter(|p| !p.is_empty()) {
+                    match summarize_analysis(&share, path) {
+                        Ok(summary) => {
+                            entry.insert(
+                                "analysis",
+                                serde_json::to_value(&summary).map_err(|e| e.to_string())?,
+                            );
+                        }
+                        Err(e) => {
+                            code = ERROR;
+                            entry.insert("analysis_error", json!(e.to_string()));
+                        }
+                    }
+                }
+                entry.insert(
+                    "row",
+                    serde_json::to_value(&row).map_err(|e| e.to_string())?,
+                );
+            }
+            Err(e) => {
+                code = ERROR;
+                entry.insert("row_error", json!(e.to_string()));
+            }
+        }
+        tracks.push(entry);
+    }
+    print(&json!({ "db": shown(db), "tracks": tracks }));
+    Ok(code)
+}
+
+fn run(command: &str, args: &Args) -> Result<u8, String> {
+    let db = args.db.clone().unwrap_or_default();
+    match command {
+        "source-check" => source::run(args, &db),
+        "quick-check" => quick_check(args, &db),
+        "add" => add(args, &db),
+        "keys" => keys::run(&open(&db, passphrase(args)?.as_deref())?, &db),
+        "readback" => readback(args, &db),
+        _ => {
+            let against = args.against.clone().ok_or("diff needs --against")?;
+            diff::run(&db, &against, passphrase(args)?.as_deref())
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let Some((command, rest)) = words.split_first() else {
+        eprintln!("{USAGE_TEXT}");
+        return ExitCode::from(USAGE);
+    };
+    if command == "--help" || command == "-h" {
+        println!("{USAGE_TEXT}");
+        return ExitCode::SUCCESS;
+    }
+    let args = match parse(command, rest) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("rbx-addtrack: {e}\n{USAGE_TEXT}");
+            return ExitCode::from(USAGE);
+        }
+    };
+    match run(command, &args) {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            print(&json!({ "error": e }));
+            eprintln!("rbx-addtrack: {e}");
+            ExitCode::from(ERROR)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn flags_belong_to_their_command() {
+        assert!(parse("add", &argv(&["--db", "x", "--row-only", "a.wav"])).is_ok());
+        assert!(parse("keys", &argv(&["--db", "x", "--row-only"])).is_err());
+        assert!(parse(
+            "source-check",
+            &argv(&["--db", "x", "--passphrase-file", "p"])
+        )
+        .is_err());
+        assert!(parse("nope", &argv(&["--db", "x"])).is_err());
+        assert!(parse("add", &argv(&["a.wav"])).is_err(), "--db is required");
+        assert!(
+            parse("add", &argv(&["--db"])).is_err(),
+            "a flag needs its value"
+        );
+        let a = parse("add", &argv(&["--db", "x", "--json", "--", "--odd.wav"])).unwrap();
+        assert_eq!(a.rest, ["--odd.wav"]);
+        assert!(parse("source-check", &argv(&["--db", "x", "--settle-secs", "-1"])).is_err());
+    }
+}

@@ -231,11 +231,209 @@ check fails if either file could be built without the feature (README,
 *Merge gate*). Upstream's `durable` helpers are not used for the files, so
 the guard sees each write.
 
+## Test copies
+
+Whether rekordbox accepts a track added this way is proved on test copies
+only. **Nothing here reads or writes the live library or its share folder.**
+The only library read is the golden tests' frozen copy (the file
+`RBX_GOLDEN_MASTER_DB` names), and only to take a base; every add writes a
+working copy. The plan is `plans/add-track.md`.
+
+### The dev tool: `tools/rbx-addtrack`
+
+Never published; the one workspace tool built with `write`
+(`scripts/check-write-api.sh` checks it). Its own code reads no
+environment variable: every input is a flag. Rust's standard library reads
+`TMPDIR` (the private copies), and upstream's installed-library detection
+reads `HOME`, `RBXPORT_OPTIONS` and `RBXPORT_TEST`; under the scripts'
+`env -i` on Linux those checks cannot fire, so the live library is guarded
+by the protected list and Landlock, not by them. JSON on stdout; exit 0
+yes, 1 no (a refusal, a check that failed), 2 an error, 30 usage.
+
+| Command | Does | Writes |
+|---|---|---|
+| `source-check --db <file> --settle-secs N --partial-suffixes <a:b or none>` | whether a file may be a base's source: the folder listed before any stat; a `-journal` or a non-empty `-wal` refused, an empty `-wal` and a `-shm` reported; rekordbox's other library files, a `share` folder, another database's companions and partial files (by suffix) refused; the file's and the folder's ctime older than the settle time; the installed library refused; a stat snapshot (size, mtime, ctime, inode, device, links) of the file, the folder and the companions; the SHA-256 | nothing |
+| `quick-check --db <file>` | `LibraryCopy::quick_check` and the track count | its private temp copy |
+| `add --db <file> [--path-map <pairs>] [--row-only] [--preset ...] <local path>...` | `add_track` per path, with `AccessMode::ReadWrite`; stops at a failure that changed the library | the target |
+| `keys --db <file>` | the `djmdKey` rows, the live tracks on each, the library's notation, and for each of the 24 keys the name it gets in this library and the row that holds it | its private temp copy |
+| `readback --db <file> <id>...` | the track's details, `row_snapshot`, `summarize_analysis` | its private temp copy |
+| `diff --db <a> --against <b>` | every table, rows matched by `ID` (or the first column) and compared over the columns both sides have (a column only one side has is listed, not compared), and the analysis files (`.DAT`, `.EXT`, `.2EX`, `.3EX`, byte for byte and parsed) of every track whose `.DAT` is in either share folder | its private temp copies |
+
+`--passphrase-file <file>` (the commands that open a library) gives a
+passphrase other than rekordbox's own: the fixture libraries' in the tests.
+
+### The scripts: `scripts/testcopy/`
+
+Bash, with Python's standard library for the generated audio and the JSON
+(`lib/tc.py`). Each script validates its inputs, then re-runs itself inside
+the sandbox (`lib/sandbox.sh`):
+
+1. It fails closed (exit 30) when `setpriv` has no `--landlock-access`, when
+   Landlock is not available, when the test-copy root does not exist (make
+   it once), when `RBX_TESTCOPY_PROTECTED` is unset or empty, holds a
+   newline, or has an entry that is empty, not absolute or missing, when
+   the root is `/` or inside a
+   protected folder or one is inside the root, or when the root's parent is
+   not writable by this user (the self-test below would prove nothing).
+2. The root and every protected entry are canonicalised (`realpath -e`).
+3. It re-runs under `env -i` with only `PATH`, `LANG`, `TMPDIR` (a new
+   folder under `<root>/tmp/`), `XDG_CONFIG_HOME` (an empty folder there),
+   the root, the protected list, the sandbox flag and the values the script
+   needs, through
+   `setpriv --landlock-access fs:W --landlock-rule path-beneath:W:<root> --landlock-rule path-beneath:write-file:/dev/null`,
+   where `W` is every write right (`write-file`, `remove-file`, `remove-dir`,
+   `make-reg`, `make-dir`, `make-sym`, `make-char`, `make-block`,
+   `make-sock`, `make-fifo`, `refer`, `truncate`). Writes anywhere else fail
+   in the kernel, whatever the code does. The run's temp folder is removed
+   when it ends.
+4. Inside, the sandbox flag alone proves nothing, so everything is checked
+   again (exit 30): the root (canonical, not `/`), the protected list (no
+   newline; each entry absolute and canonical), `TMPDIR` (this run's own
+   folder under `<root>/tmp/`), `no_new_privs` (set by `setpriv` before
+   Landlock), and that this user can write the root's parent (`access(2)`,
+   which Landlock does not mediate). Then the self-test: a file written in
+   the root's temp folder works; a file or a folder made in the root's
+   parent must be denied, or the script removes it and exits 30. So a script
+   started with the sandbox flag set by hand, or under a `setpriv` that
+   ignores Landlock, stops.
+5. Every target goes through `tc_inside_root`: `realpath`, then a walk up
+   the parents comparing (device, inode) with the root's, so a symlink out
+   of the root fails; then the protected list, the same way. A working
+   copy's parts (`library/`, its `master.db` and `share/`, `audio/`,
+   `reports/`, `returned/`, `outbox/`) must also resolve to themselves, so
+   none of them can be a link to another library, even inside the root.
+6. A folder a script makes is one that did not exist; on failure it removes
+   only what it made, newest first. Only `discard-work.sh` removes a folder
+   it did not make in the same run.
+
+Landlock confines what is created, written, renamed and removed, not
+metadata: `chmod`, `chown`, utimes and extended attributes are not mediated
+by the kernel here. The scripts change modes only on paths that passed
+`tc_inside_root` and that they made (a base's files after the one-link
+check; `discard-work.sh` only folders), and the end-to-end test's mode and
+ctime snapshots would catch a change outside the root.
+
+The tool is always called with `env -i` and only `PATH`, `LANG`, `TMPDIR`
+and the empty `XDG_CONFIG_HOME`: no `RB_*` or `RBX_*` variable reaches it,
+and every path is a flag.
+
+```
+<root>/                          RBX_TESTCOPY_DIR
+  bases/<name>/                  read-only (chmod a-w), never written after it is taken
+    master.db                    no -wal, -shm or -journal, ever
+    base.json                    the source as given, its stat snapshot, SHA-256, time (UTC), commit, track count
+    SHA256SUMS
+  work/<base>-<UTC stamp>[-<label>]/
+    .rbx-work                    the marker: base, base digest, state (ready | adding), master.db SHA-256, adds
+    library/master.db            a copy of the base
+    library/share/               new analysis and artwork files only
+    audio/  outbox/  returned/  reports/
+  tmp/<run>/                     each run's private TMPDIR and empty config folder
+```
+
+Names and labels match `[A-Za-z0-9._-]+` and are not `.` or `..`. Folders
+are 0700 and files 0600 (bases read-only): bases and working copies hold the
+whole library, personal data. Discard them when done.
+
+| Script | Does |
+|---|---|
+| `take-base.sh --db <copy> --name <name> --tool <path> [--settle-secs N]` | From the frozen copy only, on purpose. The source must not be inside a protected folder; `source-check` before, `cp --reflink=auto` of `master.db` alone (plain `cp` where GNU cp lacks it; an empty `-wal` and a `-shm` beside the source are reported and never copied), `source-check` after: the stat snapshots and SHA-256 equal, and the copy's SHA-256 the source's. `quick-check` of the copy alone. One hard link per file (before the `chmod`), then `base.json`, `SHA256SUMS`, `chmod -R a-w`. Prints the base's path. Needs `RBX_TESTCOPY_PARTIAL_SUFFIXES`. |
+| `new-work.sh --base <name> [--label <label>]` | Verifies the base (`sha256sum -c`, read-only, one link per file), makes the working copy, copies `master.db`, makes `library/share/PIONEER/USBANLZ`, writes `.rbx-work` (`ready`). Prints only the working copy's path. |
+| `add.sh --work <dir> --tool <path> --library-prefix <prefix> [--audio <file>]...` | Once per working copy, which must be `ready` with its recorded SHA-256. Generates the audio into `audio/` (below); maps `<prefix>=<work>/audio`, so each stored path is under a test folder on the rekordbox machine, never the music folders; marks `adding` before each add and `ready` after it (a refusal must leave the SHA-256 unchanged; anything else leaves `adding`, and the next run refuses: discard and start again); checks every outcome; reads every added track back; writes `reports/accept-report.json` and `reports/accept-summary.txt`. Exit 1 on any mismatch. |
+| `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only") and `SHA256SUMS`. Nothing renames over a `master.db`. |
+| `compare-returned.sh --work <dir> --tool <path>` | Diffs `returned/` (the library folder copied back) against the working copy: what rekordbox kept (the grid `PQTZ`, `BPM`, `KeyID`, `Analysed`), what it changed or added (expected: `.EXT` rewritten, `.2EX`, `.3EX`, `AnalysisUpdated`, `TrackInfoUpdated`; to learn: the control track), the `djmdKey` diff (the add's key row kept, none added by rekordbox), and everything else, table by table. "Kept" is said only of what was compared: a track the returned library lacks is "missing from the returned library", a column only one side has "not compared (columns differ)". Writes `reports/returned-<UTC stamp>.json` and `.txt`. |
+| `discard-work.sh --work <dir>` or `--older-than <days>` | Removes working copies: only folders directly under `<root>/work/` that hold `.rbx-work` and have no mount point under them. Only folders are made writable first, never files. |
+
+The scripts that open a library take `--passphrase-file` too, passed to the
+tool.
+
+**The acceptance set** (`add.sh`): click tracks of 90 s at 44.1 kHz (120
+and 128.5 BPM among them); a folder whose name has an accent, in NFC and
+in NFD (the second add gets a `spelling_note`, Unicode form); a folder in two
+letter cases (the second gets one, letter case); a file name that differs
+only in case from one already added, and a second add of the same file
+(both refused, `already_in_library`, naming the first add's id); a row-only
+control track; and an AIFF click track over a triad of its key, whose ID3
+`TKEY` names a key the base has no row for, spelled in the other notation
+(one row is made, named in the library's notation, and the track ends on
+it). When the base has a row for every key, the tag spells a key it has in
+the other notation, and the track ends on the existing row with no row made.
+Each `--audio` file is copied in, read only, to see real tags and artwork.
+
+**The end-to-end test**, `tools/rbx-addtrack/tests/acceptance.rs`, runs
+every script on fixture libraries: a live stand-in (with rekordbox's other
+files and a share folder) and a music folder stand-in as the protected list,
+a frozen-copy stand-in (with an empty `-wal` and a `-shm`) as the source,
+and `RB_MASTER_DB`, `RB_CONFIG`, `RB_PATH_MAP` and `RB_SHARE` pointing at
+the live stand-in. Before and after, every entry of the three stand-ins is
+stat'ed (size, mtime, `ctime_ns`, inode, link count) and read, and an
+inotify watch must see no write; no output names the live stand-in or the
+music folder. It needs Landlock and fails without it.
+
+### Running it
+
+On the writing machine, with the root made once
+(`mkdir -m 700 -p "$RBX_STATE_DIR/testcopy"`, or `RBX_TESTCOPY_DIR`) and the
+tool built (`cargo build --locked --release -p rbx-addtrack`):
+
+```
+export RBX_TESTCOPY_PROTECTED=<live library folder>:<its share folder>:<music folder>
+RBX_TESTCOPY_PARTIAL_SUFFIXES=<suffixes or none> scripts/testcopy/take-base.sh \
+  --db "$RBX_GOLDEN_MASTER_DB" --name <name> --tool target/release/rbx-addtrack
+work=$(scripts/testcopy/new-work.sh --base <name> --label <label>)
+scripts/testcopy/add.sh --work "$work" --tool target/release/rbx-addtrack \
+  --library-prefix <test folder on the rekordbox machine>
+scripts/testcopy/pack.sh --work "$work"
+```
+
+Then the check below, with `outbox/`; then
+`scripts/testcopy/compare-returned.sh --work "$work" --tool target/release/rbx-addtrack`
+and, once compared, `scripts/testcopy/discard-work.sh --work "$work"`.
+
+## The operator's check on the rekordbox machine
+
+Mandatory. On the writing machine: `new-work.sh`, `add.sh`, `pack.sh`; copy
+`outbox/` to the rekordbox machine. Then:
+
+1. **Use a separate user account** on the rekordbox machine, never the
+   everyday one.
+2. **In that account, launch rekordbox once online with an empty library**;
+   confirm that cloud library sync is off and that the account is not set up
+   to sync a library. Quit rekordbox and its agent.
+3. **Go offline, and unmount the music volume** (the drive the library's
+   paths point at), so nothing in the test can reach the real music files.
+4. **Copy the outbox in**: `library/master.db` and `library/share/` into that
+   account's rekordbox library folder, each `audio/` file at its stored path
+   as the checklist names it. Launch rekordbox and check: it opens without a
+   repair or restore prompt; the collection has the base's count plus the
+   added tracks; each added track is there with the listed title. Note the
+   rekordbox version.
+5. **Relaunch rekordbox twice**: nothing changes, and no duplicate track
+   appears.
+6. **Before loading any added track, note its analysis state** in the
+   browser (BPM, key, waveform preview; the control track is expected
+   unanalysed).
+7. **Open the missing-files list**: the base's tracks are expected there (the
+   music volume is unmounted); the new tracks must not be.
+8. Load each added track on a deck: its waveform and beat grid show without
+   analysing, and on the click tracks the grid lines fall on the clicks. Note
+   what happens with the control track.
+9. **The key track**: rekordbox shows the key the checklist lists for it, and
+   its key list shows no duplicate of that key (`compare-returned.sh` also
+   checks that rekordbox added no `djmdKey` row).
+10. Quit rekordbox and its agent; copy that account's rekordbox library
+    folder (`master.db` and `share/`) back to `<work>/returned/`.
+11. **Clean up**: delete the test library, the test audio and the outbox
+    from the rekordbox machine (the test library is personal data), and,
+    once compared, the working copy (`discard-work.sh`).
+
+Back on the writing machine: `compare-returned.sh`. Steps 4 to 9 and the
+report together are the answer. No later round starts without it.
+
 ## Not in this round
 
 Playlists, cues (no first-beat memory cue), My Tags, colour and rating;
 libraries with drive substitution; re-analysing or relocating a track
 already in the library; creating a `djmdKey` row for an analysed key in a
 library that has any; checking that the stored path is reachable on the
-rekordbox machine; installing into a live library. The dev tool and the
-scripts that drive the operator's check come with the tooling slice.
+rekordbox machine; installing into a live library.

@@ -1,0 +1,35 @@
+[package]
+name = "rbx-addtrack"
+description = "Dev-only: adds tracks to a test copy of a library and reads them back, for the add-track acceptance scripts (scripts/testcopy/)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The one workspace tool that turns `write` on (scripts/check-write-api.sh).
+rbx-sdk = { path = "../../crates/rbx-sdk", features = ["rekordbox", "write"] }
+# The installed-library check of `source-check`, as the SDK's library reads
+# make it (already in the tree through rbx-sdk).
+rbl-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The fixture libraries and generated audio of the end-to-end test.
+rbx-sdk = { path = "../../crates/rbx-sdk", features = ["rekordbox", "write", "test-support"] }
+rustix = { workspace = true, features = ["fs"] }
+tempfile.workspace = true
+
+# Keep this block in sync with `[workspace.lints]` in the root Cargo.toml
+# (only `print_stdout` differs: this is a command-line tool).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+# print_stdout is allowed here: this is a command-line tool.
