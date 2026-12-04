@@ -5,9 +5,9 @@ Variables: the table in `README.md`; placeholder values in
 `deploy/rbx-sdk.env.example`. The first half of the chain (upstream tag to a
 merged bump PR) is `docs/upstream-tracking.md`.
 
-Status: `scripts/release.sh` and `scripts/bump-consumers.sh` land in slices R
-and B of the plan; until then only section 1 (the rule and the version PR) and
-section 3 apply. B and R remove this line.
+Status: `scripts/release.sh` lands in slice R of the plan; until then the tag
+step (*The tag*, below) and `make release-tag` do not exist, and a person
+makes the tag by hand. R removes this line.
 
 ## 1. The release rule
 
