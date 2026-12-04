@@ -5,10 +5,6 @@ Variables: the table in `README.md`; placeholder values in
 `deploy/rbx-sdk.env.example`. The first half of the chain (upstream tag to a
 merged bump PR) is `docs/upstream-tracking.md`.
 
-Status: `scripts/release.sh` lands in slice R of the plan; until then the tag
-step (*The tag*, below) and `make release-tag` do not exist, and a person
-makes the tag by hand. R removes this line.
-
 ## 1. The release rule
 
 A release is an annotated tag `v<version>` on `main`, where `<version>` equals
