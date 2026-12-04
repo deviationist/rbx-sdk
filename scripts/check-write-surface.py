@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The write-surface guard (part of `make check`).
 
-Rule: no code writes audio files or a master.db. This fails when non-test
-Rust source contains a call that can write, create, rename, truncate, remove
-or change the permissions of a file, unless the file and rule are named in
-the allowlist (`scripts/write-surface-allowlist.txt`, one reviewed entry per
+Rule: no code writes audio files or a master.db, except the reviewed sites
+that exist only behind the `write` feature. This fails when non-test Rust
+source contains a call that can write, create, rename, truncate, remove or
+change the permissions of a file, unless the file and rule are named in the
+allowlist (`scripts/write-surface-allowlist.txt`, one reviewed entry per
 site with the reason).
 
 Exempt without an entry: `#[cfg(test)]` items (inline test modules and
@@ -16,6 +17,12 @@ feature and is allowlisted like any other site.
 Allowlist: `path | rule | count | reason`. The number of matches of that rule
 in that file must equal count, so a new write site in an allowlisted file
 needs its own reviewed allowlist change.
+
+The `[write]` marker: an entry whose reason starts with `[write]` is a site
+that may exist only behind the `write` feature. Its file must compile only
+with that feature: the `mod` line that declares it, or one of an ancestor
+module's, carries `#[cfg(feature = "write")]` (as its own attribute, not
+in a comment). Otherwise the check fails, naming the file.
 
 Usage: check-write-surface.py [--root DIR] [--allowlist FILE]
 Exit: 0 clean, 1 findings or a stale allowlist entry, 2 usage or allowlist
@@ -70,6 +77,9 @@ FS_IMPORT = re.compile(
     r"hard_link|set_permissions|set_len|symlink)\b"
 )
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:test\b|all\s*\(\s*test\b)")
+CFG_WRITE = re.compile(r'#\s*\[\s*cfg\s*\(\s*feature\s*=\s*"write"\s*\)\s*\]')
+ATTR = re.compile(r"#\s*\[[^\]]*\]")
+WRITE_MARK = "[write]"
 
 
 def blank(src):
@@ -250,9 +260,66 @@ def rust_files(root):
                 yield os.path.relpath(full, root).replace(os.sep, "/"), full
 
 
+def module_parent(root, rel):
+    """The file that declares `rel`'s module and the module's name, or None
+    for a crate root (`lib.rs`, `main.rs`) or a file with no declaring file
+    beside it."""
+    folder, fname = os.path.split(rel)
+    if fname in ("lib.rs", "main.rs"):
+        return None
+    if fname == "mod.rs":
+        name, parent = os.path.basename(folder), os.path.dirname(folder)
+    else:
+        name, parent = fname[:-3], folder
+    for candidate in (os.path.join(parent, "mod.rs"), os.path.join(parent, "lib.rs"),
+                      os.path.join(parent, "main.rs"), parent + ".rs"):
+        if os.path.isfile(os.path.join(root, candidate)):
+            return candidate.replace(os.sep, "/"), name
+    return None
+
+
+def gated_decl(source, code, decl):
+    """True when one of a `mod` declaration's own attributes is
+    `#[cfg(feature = "write")]`. The attributes are found in `code` (comments
+    and strings blanked, positions kept) and read from `source`."""
+    start = decl.start(1)
+    for attr in ATTR.finditer(code[start:decl.end(1)]):
+        if CFG_WRITE.fullmatch(source[start + attr.start():start + attr.end()]):
+            return True
+    return False
+
+
+def write_gated(root, rel):
+    """True when `rel` compiles only with the `write` feature: the `mod`
+    line declaring it, or an ancestor's, has `#[cfg(feature = "write")]`
+    among its attributes. Every declaration of the name at that level must
+    carry it. A file whose declaration is not found is not gated."""
+    seen = set()
+    while rel not in seen:
+        seen.add(rel)
+        found = module_parent(root, rel)
+        if found is None:
+            return False
+        parent, name = found
+        with open(os.path.join(root, parent), encoding="utf-8", errors="replace") as f:
+            source = f.read()
+        code = blank(source)
+        decl = re.compile(r"((?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?\bmod\s+"
+                          + re.escape(name) + r"\s*;")
+        decls = list(decl.finditer(code))
+        if not decls:
+            return False
+        if all(gated_decl(source, code, d) for d in decls):
+            return True
+        rel = parent
+    return False
+
+
 def load_allowlist(path):
-    """`path | rule | count | reason` per line; `#` starts a comment."""
+    """`path | rule | count | reason` per line; `#` starts a comment. Gives
+    the counts by (path, rule) and the reasons by (path, rule)."""
     entries = {}
+    reasons = {}
     with open(path, encoding="utf-8") as f:
         for no, raw in enumerate(f, 1):
             line = raw.strip()
@@ -267,7 +334,8 @@ def load_allowlist(path):
             if (path_, rule) in entries:
                 raise ValueError(f"{path}:{no}: duplicate entry for {path_} {rule}")
             entries[(path_, rule)] = int(count)
-    return entries
+            reasons[(path_, rule)] = _reason
+    return entries, reasons
 
 
 def main(argv):
@@ -282,7 +350,7 @@ def main(argv):
         print(f"check-write-surface: allowlist file missing: {allow_path}", file=sys.stderr)
         return 2
     try:
-        allowed = load_allowlist(allow_path)
+        allowed, reasons = load_allowlist(allow_path)
     except ValueError as e:
         print(f"check-write-surface: {e}", file=sys.stderr)
         return 2
@@ -308,20 +376,31 @@ def main(argv):
             )
     used = {k for k in seen if k in allowed}
     stale = [f"{p} {r}" for (p, r) in sorted(allowed) if (p, r) not in seen]
+    marked = sorted({p for (p, r), why in reasons.items() if why.startswith(WRITE_MARK)})
+    ungated = [p for p in marked if os.path.isfile(os.path.join(root, p)) and not write_gated(root, p)]
 
     for b in bad:
         print(f"check-write-surface: not allowlisted: {b}", file=sys.stderr)
     for s in stale:
         print(f"check-write-surface: allowlist entry matches nothing (remove it): {s}", file=sys.stderr)
+    for p in ungated:
+        print(
+            f"check-write-surface: {WRITE_MARK} site in a file that builds without the write "
+            f"feature: {p} (no #[cfg(feature = \"write\")] on its mod line or an ancestor's)",
+            file=sys.stderr,
+        )
     if bad:
         print(
             "check-write-surface: no code writes audio files or a master.db; a new write site "
             "needs a reviewed entry in scripts/write-surface-allowlist.txt",
             file=sys.stderr,
         )
-    if bad or stale:
+    if bad or stale or ungated:
         return 1
-    print(f"check-write-surface: ok ({len(used)} allowlisted site rules, no other write calls)")
+    print(
+        f"check-write-surface: ok ({len(used)} allowlisted site rules, {len(marked)} "
+        f"{WRITE_MARK} file(s) behind the write feature, no other write calls)"
+    )
     return 0
 
 

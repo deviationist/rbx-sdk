@@ -1745,6 +1745,69 @@ pub fn i() { std::fs::write("b", b"x").unwrap(); }'
     eq "$rc" 2 "malformed entry is an error: $bad"
   done
 
+  # The [write] marker: a marked site must sit in a file that compiles only
+  # with the write feature (its mod line, or an ancestor's, is gated).
+  local w='pub fn h() { std::fs::write("a", b"x").unwrap(); }'
+  printf 'crates/x/src/w.rs | fs_write | 1 | [write] test of the marker\n' >"$r/scripts/write-surface-allowlist.txt"
+  printf '%s\n' "$w" >"$r/crates/x/src/w.rs"
+  lib '#[cfg(feature = "write")]
+mod w;'
+  out="$(ws)"; rc=$?
+  eq "$rc" 0 "a marked site behind a gated mod line passes"
+  has "$out" "1 \[write\] file" "the gated file is counted"
+  lib '#[cfg(feature = "write")]
+/// Docs between the gate and the line.
+#[allow(dead_code)]
+pub(crate) mod w;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "a gate among other attributes and docs passes"
+  lib 'mod w;'
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "a marked site in an ungated file fails"
+  has "$out" "crates/x/src/w.rs" "the ungated file is named"
+  has "$out" "builds without the write feature" "the rule is stated"
+  lib '// #[cfg(feature = "write")]
+mod w;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "a gate in a comment is not a gate"
+  lib 'const G: &str = "#[cfg(feature = \"write\")]";
+mod w;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "a gate in a string is not a gate"
+  lib '#[cfg(feature = "writer")]
+mod w;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "another feature is not the write gate"
+  lib '#[cfg(feature = "write")]
+mod other;
+mod w;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "the gate on another mod line does not count"
+  lib '#[cfg(feature = "write")]
+mod w;
+#[cfg(not(feature = "write"))]
+mod w;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "every declaration of the module must be gated"
+  # An ancestor's gate covers the files below it.
+  rm -f "$r/crates/x/src/w.rs"
+  mkdir -p "$r/crates/x/src/a"
+  printf 'mod w;\n' >"$r/crates/x/src/a/mod.rs"
+  printf '%s\n' "$w" >"$r/crates/x/src/a/w.rs"
+  printf 'crates/x/src/a/w.rs | fs_write | 1 | [write] test of the marker\n' >"$r/scripts/write-surface-allowlist.txt"
+  lib '#[cfg(feature = "write")]
+mod a;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "an ancestor's gate covers a marked site"
+  lib 'mod a;'
+  ws >/dev/null; rc=$?
+  eq "$rc" 1 "no gate up to the crate root fails"
+  # The same site without the marker is an ordinary entry: no gate needed.
+  printf 'crates/x/src/a/w.rs | fs_write | 1 | test of the guard\n' >"$r/scripts/write-surface-allowlist.txt"
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "an unmarked entry needs no gate"
+  rm -rf "$r/crates/x/src/a"
+
   # The repo itself is clean against its own allowlist.
   "$g" >/dev/null 2>&1; rc=$?
   eq "$rc" 0 "this repo passes its own allowlist"
