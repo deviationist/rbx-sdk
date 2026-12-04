@@ -242,9 +242,13 @@ working copy. The plan is `plans/add-track.md`.
 ### The dev tool: `tools/rbx-addtrack`
 
 Never published; the one workspace tool built with `write`
-(`scripts/check-write-api.sh` checks it). It reads no environment variable:
-every input is a flag. JSON on stdout; exit 0 yes, 1 no (a refusal, a check
-that failed), 2 an error, 30 usage.
+(`scripts/check-write-api.sh` checks it). Its own code reads no
+environment variable: every input is a flag. Rust's standard library reads
+`TMPDIR` (the private copies), and upstream's installed-library detection
+reads `HOME`, `RBXPORT_OPTIONS` and `RBXPORT_TEST`; under the scripts'
+`env -i` on Linux those checks cannot fire, so the live library is guarded
+by the protected list and Landlock, not by them. JSON on stdout; exit 0
+yes, 1 no (a refusal, a check that failed), 2 an error, 30 usage.
 
 | Command | Does | Writes |
 |---|---|---|

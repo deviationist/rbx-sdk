@@ -4,7 +4,11 @@
 //! published; the plan is `docs/plans/add-track.md`, the procedure
 //! `docs/library-edits.md` (*Test copies*).
 //!
-//! It reads no environment variable: every input is a flag. Output is JSON on
+//! Its own code reads no environment variable: every input is a flag. (Rust's
+//! standard library reads `TMPDIR`; upstream's installed-library detection
+//! reads `HOME`, `RBXPORT_OPTIONS` and `RBXPORT_TEST`. Under the scripts'
+//! `env -i` on Linux that detection cannot fire: the live library is guarded
+//! by the protected list and Landlock.) Output is JSON on
 //! stdout. Exit: 0 yes, 1 no (a refusal, a check that failed), 2 an error (an
 //! add that failed, a library that cannot be read), 30 usage.
 
