@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Shared by mirror-sync.sh, canary.sh and bump-upstream.sh. Source it; do not run it.
+# Shared by mirror-sync.sh, canary.sh, bump-upstream.sh, bump-consumers.sh and
+# release.sh. Source it; do not run it.
 
 # Fail at once instead of prompting for credentials.
 export GIT_TERMINAL_PROMPT=0
@@ -13,8 +14,13 @@ RBX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 : "${RBX_SENDMAIL:=/usr/sbin/sendmail}"
 : "${RBX_CANARY_KEEP_TARGETS:=2}"
 : "${RBX_GOLDEN_DIR:=$RBX_ROOT/golden/local}"
+: "${RBX_SDK_URL:=ssh://git@github.com/deviationist/rbx-sdk.git}"
+: "${RBX_GH:=gh}"
+: "${RBX_CONSUMERS_FILE:=$RBX_ROOT/consumers.txt}"
+: "${RBX_MIN_FREE_GB:=20}"
 export RBX_UPSTREAM_URL RBX_MIRROR_URL RBX_CACHE_DIR RBX_STATE_DIR RBX_SENDMAIL \
-  RBX_CANARY_KEEP_TARGETS RBX_GOLDEN_DIR
+  RBX_CANARY_KEEP_TARGETS RBX_GOLDEN_DIR RBX_SDK_URL RBX_GH RBX_CONSUMERS_FILE \
+  RBX_MIN_FREE_GB
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -28,12 +34,13 @@ die() {
   exit "$code"
 }
 
-# With RBX_TEST=1 nothing may leave the test's temp root: only file:// repos,
-# and a sendmail command inside RBX_TEST_ROOT.
+# With RBX_TEST=1 nothing may leave the test's temp root: only file:// repos
+# (the SDK's own and every registry URL under $RBX_TEST_ROOT/github.com/), and
+# sendmail and gh commands inside RBX_TEST_ROOT.
 test_guard() {
   [ "${RBX_TEST:-}" = 1 ] || return 0
-  local v
-  for v in RBX_UPSTREAM_URL RBX_MIRROR_URL; do
+  local v url line
+  for v in RBX_UPSTREAM_URL RBX_MIRROR_URL RBX_SDK_URL; do
     case ${!v} in
       file://*) ;;
       *) die 30 "test guard: $v must be a file:// URL (got '${!v}')" ;;
@@ -44,6 +51,20 @@ test_guard() {
     "$RBX_TEST_ROOT"/*) ;;
     *) die 30 "test guard: RBX_SENDMAIL must be inside $RBX_TEST_ROOT (got '$RBX_SENDMAIL')" ;;
   esac
+  case ${RBX_GH%% *} in
+    "$RBX_TEST_ROOT"/*) ;;
+    *) die 30 "test guard: RBX_GH must be inside $RBX_TEST_ROOT (got '$RBX_GH')" ;;
+  esac
+  if [ -f "$RBX_CONSUMERS_FILE" ]; then
+    while read -r line; do
+      case $line in '' | '#'*) continue ;; esac
+      read -r _ _ url _ <<<"$line"
+      case $url in
+        "file://$RBX_TEST_ROOT/github.com/"*) ;;
+        *) die 30 "test guard: a registry URL must be file://$RBX_TEST_ROOT/github.com/<owner>/<repo>.git (got '$url')" ;;
+      esac
+    done <"$RBX_CONSUMERS_FILE"
+  fi
 }
 test_guard
 

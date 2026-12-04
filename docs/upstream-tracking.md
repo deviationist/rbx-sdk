@@ -200,6 +200,8 @@ exists) compares against the old pin's baselines. CHANGED without
 it writes baselines for the new pin and commits. It never pushes. On any failure it deletes the new branch and checks the
 original one out again (except CHANGED without `--accept-changes`, where the
 branch stays for inspection and the log prints how to give up).
+After the bump PR merges, release and carry it on to the consumers per
+`docs/releasing.md`.
 
 ## The nightly unit
 

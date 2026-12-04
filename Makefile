@@ -2,7 +2,7 @@ export GIT_TERMINAL_PROMPT=0
 
 .PHONY: check test test-scripts public-check fmt tag-probe helper \
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
-        mirror-sync canary bump
+        mirror-sync canary bump release-tag bump-consumers
 
 # Extra flags for rbx-golden: make golden-compare ARGS="--set rbxport"
 ARGS ?=
@@ -76,3 +76,14 @@ canary:
 bump:
 	@test -n "$(TAG)" || { echo "usage: make bump TAG=<upstream-tag>"; exit 2; }
 	scripts/bump-upstream.sh $(TAG)
+
+# Releases and consumers: docs/releasing.md.
+# make release-tag VERSION=0.5.0
+release-tag:
+	@test -n "$(VERSION)" || { echo "usage: make release-tag VERSION=<x.y.z>"; exit 2; }
+	scripts/release.sh --tag $(VERSION)
+
+# make bump-consumers TAG=v0.5.0 [ARGS="--dry-run"]
+bump-consumers:
+	@test -n "$(TAG)" || { echo "usage: make bump-consumers TAG=<tag> [ARGS=\"--dry-run\"]"; exit 2; }
+	scripts/bump-consumers.sh $(TAG) $(ARGS)

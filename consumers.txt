@@ -1,0 +1,3 @@
+# name    base  clone url
+# One line per repo that depends on rbx-sdk. Format and procedure: docs/releasing.md.
+rb-cli    main  ssh://git@github.com/deviationist/rb-cli.git
