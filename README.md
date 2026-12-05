@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.5.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.6.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -19,7 +19,10 @@ Since `0.5.0`, with the `write` feature, `add_track` adds a track and its
 analysis files to a library copy (`docs/library-edits.md`), proved on test
 copies with the dev tool `rbx-addtrack` and the sandboxed scripts in
 `scripts/testcopy/`, with an empty fixture base for local tests
-(`make-fixture-base.sh`).
+(`make-fixture-base.sh`). Since `0.6.0` tag writing mirrors upstream: the key
+only (`write_key`, `swap_key`, `read_key`, as rekordbox's "Write the value to
+the ID3 tag"); the general tag writer and `TagsRead.writable` are retired, and
+the tags JSON is schema version 2 (`docs/tags.md`).
 Path mapping works both ways: a library path to a local one (`local_path`, with
 a per-track `mapped` flag), a local path back to its library track (lookup by
 local path), and a stat-only path check that reports which library prefixes a
