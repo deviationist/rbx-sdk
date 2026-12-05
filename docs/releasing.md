@@ -5,6 +5,39 @@ Variables: the table in `README.md`; placeholder values in
 `deploy/rbx-sdk.env.example`. The first half of the chain (upstream tag to a
 merged bump PR) is `docs/upstream-tracking.md`.
 
+## Development cycles
+
+Work is released in cycles: one or more features, then one SDK release, one
+carry to each consumer and one consumer release. The checks are sized to that.
+
+- **During a cycle, targeted checks.** A slice or a review fix runs
+  `cargo fmt --check`, clippy for the builds it touches and the tests it
+  touches or adds, plus the script tests only when it changes a script. Its PR
+  says which checks ran. The full `make check` is not run per slice or per fix
+  round.
+- **SDK feature PRs merge into `main` during the cycle**, after review. Between
+  releases `main` has had targeted checks only, so a nightly BROKEN during a
+  cycle is checked against the cycle's own merges first.
+- **A consumer change that needs unreleased SDK work** goes on the consumer's
+  branch `chore/rbx-sdk-v<next>` (the branch the bump would open for the coming
+  release), as a draft PR. During the cycle it pins the SDK by
+  `rev = "<a commit on the SDK's main>"` with `cargo update -p rbx-sdk`, moved
+  forward as SDK work merges.
+- **At the end of the cycle**, in order:
+  1. The version PR (section 1). Its `make check` is the cycle's one full SDK
+     gate.
+  2. `make release-tag VERSION=<x.y.z>`.
+  3. On each consumer's cycle branch: the pin moved from `rev` to
+     `tag = "v<x.y.z>"`, the lockfile updated, the consumer's own version
+     bumped when it releases with this cycle, and its full gate run once. Then
+     the PR is marked ready.
+  4. `make bump-consumers TAG=v<x.y.z>`. A consumer with a cycle branch is
+     reported `PR-OPEN` (exit 10) and left alone; the others get a bump PR, and
+     the gate the bump runs is their one full gate.
+  5. Review and merge each consumer PR, then tag each consumer release.
+- **The nightly is not run by hand after a release.** Its timer checks the new
+  tag the same night.
+
 ## 1. The release rule
 
 A release is an annotated tag `v<version>` on `main`, where `<version>` equals
@@ -21,7 +54,8 @@ Branch `chore/release-<version>`. It holds:
 1. `[workspace.package] version` set to `<version>`;
 2. `cargo update --workspace`, so `Cargo.lock` carries the version;
 3. the status line in `README.md` and `TODO.md`, in prose a person writes;
-4. `make check`, with its result in the PR.
+4. `make check`, with its result in the PR: the cycle's one full gate
+   (*Development cycles*).
 
 The PR changes `Cargo.toml` and `Cargo.lock`, so the helper workflow
 (`.github/workflows/helper.yml`, no secret) runs on it and proves the helper
@@ -49,10 +83,7 @@ pushes the tag only, through `push_new_ref` (below).
   commit not on `main`, or a version mismatch: exit 30, nothing pushed.
 - It builds nothing: the version PR was gated before its merge.
 - It ends by printing `make bump-consumers TAG=v<version>` (it does not run
-  it) and a reminder to run the nightly once by hand.
-
-Then run the nightly once by hand (`docs/upstream-tracking.md`, *The nightly
-unit*), so a fresh tag is checked against the golden results at once.
+  it).
 
 ## 2. `bump-consumers.sh`: the carry to every consumer
 
@@ -281,7 +312,7 @@ On a machine with an SDK checkout, SSH access to the consumer repos, and a
 logged-in `gh`:
 
 1. The version PR, by hand (above). Merge it.
-2. `make release-tag VERSION=<x.y.z>`; run the nightly once by hand.
+2. `make release-tag VERSION=<x.y.z>`.
 3. `make bump-consumers TAG=v<x.y.z>` (or with `ARGS="--dry-run"` first).
 4. Review and merge each consumer PR from the table. A draft means its gate
    failed and needs a code change on that branch first. Exit 10 lists PRs that
@@ -299,8 +330,8 @@ logged-in `gh`:
 5. A person pushes the branch, opens the PR and merges it.
 6. The version PR, by hand (section 1). Merge it.
 7. `make release-tag VERSION=<x.y.z>`: the annotated tag on the merge commit.
-8. The nightly, once by hand.
-9. `make bump-consumers TAG=v<x.y.z>`: one PR per consumer.
-10. A person reviews and merges each consumer PR.
+8. `make bump-consumers TAG=v<x.y.z>`: one PR per consumer, or `PR-OPEN` for a
+   consumer whose cycle branch is already open.
+9. A person reviews and merges each consumer PR.
 
-Steps 1 to 5 are `docs/upstream-tracking.md`; 6 to 10 are this file.
+Steps 1 to 5 are `docs/upstream-tracking.md`; 6 to 9 are this file.
