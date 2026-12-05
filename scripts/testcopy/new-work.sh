@@ -3,8 +3,9 @@
 #   new-work.sh --base <name> [--label <label>]
 # Verifies the base, then makes <root>/work/<base>-<UTC stamp>[-<label>]/
 # with library/master.db (a copy of the base), library/share/PIONEER/USBANLZ,
-# audio/, returned/, reports/ and the marker .rbx-work. Prints only the
-# working copy's path. docs/library-edits.md, *Test copies*.
+# audio/, returned/, reports/ and the marker .rbx-work; from a fixture base
+# (make-fixture-base.sh) also fixture.passphrase, marked fixture=1. Prints
+# only the working copy's path. docs/library-edits.md, *Test copies*.
 set -euo pipefail
 # shellcheck source=lib/sandbox.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/sandbox.sh"
@@ -38,6 +39,14 @@ find "$BASE" -type f -print0 >"$list" || tc_die 1 "cannot list every file of bas
 while IFS= read -r -d '' f; do
   [ "$(stat -c %h -- "$f")" -eq 1 ] || tc_die 1 "$f has more than one hard link"
 done <"$list"
+# A fixture base (base.json, checked above, says so) carries its passphrase
+# file, which its SHA256SUMS must cover.
+fixture=0
+if [ -f "$BASE/base.json" ] && [ "$(tc_py field "$BASE/base.json" fixture)" = true ]; then
+  grep -qE '^[0-9a-f]{64}  fixture\.passphrase$' "$BASE/SHA256SUMS" ||
+    tc_die 1 "fixture base $NAME has no fixture.passphrase in its SHA256SUMS"
+  fixture=1
+fi
 
 WORKS="$TC_ROOT/work"
 [ -d "$WORKS" ] || tc_mkdir "$WORKS"
@@ -48,9 +57,13 @@ for d in library library/share library/share/PIONEER library/share/PIONEER/USBAN
 done
 tc_copy "$BASE/master.db" "$WORK/library/master.db"
 chmod 600 -- "$WORK/library/master.db"
+if [ "$fixture" = 1 ]; then
+  tc_copy "$BASE/fixture.passphrase" "$WORK/fixture.passphrase"
+  chmod 600 -- "$WORK/fixture.passphrase"
+fi
 sha=$(tc_sha "$WORK/library/master.db")
 tc_made "$WORK/.rbx-work"
-printf 'base=%s\nbase_sha256=%s\nstate=ready\nmaster_sha256=%s\nadds=0\n' \
-  "$NAME" "$(tc_sha "$BASE/master.db")" "$sha" >"$WORK/.rbx-work"
+printf 'base=%s\nbase_sha256=%s\nfixture=%s\nstate=ready\nmaster_sha256=%s\nadds=0\n' \
+  "$NAME" "$(tc_sha "$BASE/master.db")" "$fixture" "$sha" >"$WORK/.rbx-work"
 TC_DONE=1
 printf '%s\n' "$WORK"

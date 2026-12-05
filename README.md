@@ -27,7 +27,8 @@ the first library edit, `add_track` (feature `write`), which adds a track
 and its analysis to a library copy the caller owns, for the prove-first
 round of `docs/plans/add-track.md` (`docs/library-edits.md`), and the
 tooling that proves it on test copies: the dev tool `rbx-addtrack` and the
-sandboxed scripts in `scripts/testcopy/`.
+sandboxed scripts in `scripts/testcopy/`, with an empty fixture base for
+local tests (`make-fixture-base.sh`).
 
 ## Scope, in order
 
@@ -185,8 +186,8 @@ read a dependency's `.cargo/config.toml`.
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`):
   the target, the stored path, the steps, keys, duplicates and spelling,
   the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
-  `scripts/testcopy/` and their sandbox) and the operator's check on the
-  rekordbox machine
+  `scripts/testcopy/` and their sandbox, the empty fixture base) and the
+  operator's check on the rekordbox machine
 - `docs/tag-probe.md`: the read-only probe of real files (placeholder)
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows

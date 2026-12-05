@@ -294,6 +294,44 @@ _tc_on_exit() {
 # tc_sha <file>: its SHA-256.
 tc_sha() { sha256sum -- "$1" | cut -d' ' -f1; }
 
+# tc_one_link <base>: every file under the base has one hard link (checked
+# before a chmod, so a link could never carry the mode change to another
+# file). The list first, so a find that fails (an unreadable folder) stops
+# the run.
+tc_one_link() {
+  local f n list
+  list=$(mktemp "$TMPDIR/files.XXXXXX")
+  find "$1" -type f -print0 >"$list" || tc_die 1 "cannot list every file of $1"
+  while IFS= read -r -d '' f; do
+    n=$(stat -c %h -- "$f")
+    [ "$n" -eq 1 ] || tc_die 1 "$f has $n hard links: a mode change would reach another file"
+  done <"$list"
+  rm -f -- "$list"
+}
+
+# tc_seal_base <base> <file>...: how a base is frozen, by take-base.sh and
+# make-fixture-base.sh alike: SHA256SUMS of the files named (relative to the
+# base), one link per file again, then the whole base read-only (chmod -R a-w).
+tc_seal_base() {
+  local base=$1
+  shift
+  tc_made "$base/SHA256SUMS"
+  (cd "$base" && sha256sum -- "$@" >SHA256SUMS)
+  tc_one_link "$base"
+  chmod -R a-w -- "$base"
+}
+
+# tc_work_passphrase <work> <marker>: for a working copy of a fixture base
+# (the marker says fixture=1; new-work.sh), prints its passphrase file,
+# <work>/fixture.passphrase; for any other, nothing.
+tc_work_passphrase() {
+  local p
+  [ "$(tc_marker_get "$2" fixture)" = 1 ] || return 0
+  p=$(tc_exact "$1/fixture.passphrase") || exit
+  [ -f "$p" ] || tc_die 1 "$1 is a working copy of a fixture base, but holds no fixture.passphrase"
+  printf '%s\n' "$p"
+}
+
 # tc_cp <args...>: cp sharing blocks where the file system can
 # (--reflink=auto), a plain cp where GNU cp lacks the flag.
 tc_cp() {

@@ -11,6 +11,7 @@ Commands:
   field <json> <path>                    print one value (dotted path, list indexes as numbers)
   same-source <before> <after>           source-check snapshots and SHA-256 equal, or exit 1
   base-json ...                          write base.json (see the code)
+  fixture-base-json ...                  write a fixture base's base.json (see the code)
   gen-audio <audio> <keys> <prefix> <manifest> [<extra file>...]
                                          the acceptance set and its expectations
   steps <manifest>                       <index> TAB <file> TAB <row only 0|1> per add
@@ -124,6 +125,26 @@ def cmd_base_json(out, name, source, before_path, quick_path, copy_sha, commit, 
         "source_notes": before["notes"],
         "sha256": copy_sha,
         "taken_utc": taken,
+        "commit": commit,
+        "tracks": quick["tracks"],
+        "quick_check": quick["quick_check"],
+    })
+
+
+def cmd_fixture_base_json(out, name, record_path, quick_path, sha, commit, made):
+    """A fixture base's base.json: marked a fixture, with the tool's record of
+    how the library was made and the passphrase file new-work.sh carries over.
+    The fields new-work.sh and pack.sh read are the same as a copy's."""
+    record, quick = load(record_path), load(quick_path)
+    dump(out, {
+        "name": name,
+        "fixture": True,
+        "source": None,
+        "made_by": record,
+        "passphrase": record.get("passphrase"),
+        "passphrase_file": record.get("passphrase_file"),
+        "sha256": sha,
+        "taken_utc": made,
         "commit": commit,
         "tracks": quick["tracks"],
         "quick_check": quick["quick_check"],
@@ -425,14 +446,24 @@ def cmd_report(manifest_path, results_path, readback_path, keys_before, keys_aft
             "analysis_path": o.get("analysis_path"),
             "files": o.get("files"),
         })
-    # The key rows: exactly the expected new row, none touched.
+    # The key rows: exactly the expected new rows, none touched.
     names_before = {r["id"]: r["name"] for r in before["rows"]}
     names_after = {r["id"]: r["name"] for r in after["rows"]}
     new_rows = sorted(names_after[i] for i in names_after if i not in names_before)
     gone = sorted(names_before[i] for i in names_before if i not in names_after)
     renamed = sorted(i for i in names_before if i in names_after and names_before[i] != names_after[i])
     key = manifest["key"]
-    want_new = [key["expect_name"]] if key["new_row"] else []
+    want = {key["expect_name"]} if key["new_row"] else set()
+    if not before["rows"]:
+        # An empty djmdKey table (a fixture base): the first analysed add
+        # that finds a key also makes that key's row, named as the analysis
+        # names it (docs/library-edits.md, *Keys*); the track ends on it.
+        first = next((r["outcome"].get("key") for r in results
+                      if r["status"] == "added" and not r["outcome"].get("row_only")
+                      and r["outcome"].get("key")), None)
+        if first:
+            want.add(first)
+    want_new = sorted(want)
     if new_rows != want_new:
         problems.append(f"djmdKey rows made: {new_rows}, expected {want_new}")
     if gone or renamed:
@@ -652,6 +683,7 @@ COMMANDS = {
     "field": (cmd_field, 2),
     "same-source": (cmd_same_source, 2),
     "base-json": (cmd_base_json, 8),
+    "fixture-base-json": (cmd_fixture_base_json, 7),
     "gen-audio": (cmd_gen_audio, None),
     "steps": (cmd_steps, 1),
     "ids": (cmd_ids, 1),
