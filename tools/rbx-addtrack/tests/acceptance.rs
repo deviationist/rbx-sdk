@@ -23,6 +23,12 @@
 //! run in the scripts' sandbox, then discard-work), and `add.sh` and
 //! `compare-returned.sh` on it with no `--passphrase-file`.
 //!
+//! So does the end-to-end fixture flow on the populated base
+//! (`--shape default`): add (the analysed click tracks), edit, delete, each
+//! followed by the tool's `quick-check` and `readback`, then `readback` and
+//! `diff` against the base (docs/plans/edit-delete-tracks.md, *The
+//! end-to-end flow*).
+//!
 //! Linux only. Needs `setpriv` with Landlock: without it the scripts exit 30
 //! and this test fails; it does not skip.
 #![cfg(target_os = "linux")]
@@ -695,9 +701,19 @@ impl World {
             .unwrap()
     }
 
-    /// make-fixture-base under `name`; the base, checked.
+    /// make-fixture-base under `name` (the empty shape); the base, checked.
     fn fixture_base(&self, name: &str) -> PathBuf {
-        let out = self.script("make-fixture-base.sh", &["--name", name, "--tool", TOOL]);
+        self.fixture_base_shaped(name, "empty")
+    }
+
+    /// make-fixture-base under `name` with `--shape <shape>`; the base,
+    /// checked.
+    fn fixture_base_shaped(&self, name: &str, shape: &str) -> PathBuf {
+        let mut args = vec!["--name", name, "--tool", TOOL];
+        if shape != "empty" {
+            args.extend(["--shape", shape]);
+        }
+        let out = self.script("make-fixture-base.sh", &args);
         let base = ok(&out);
         assert_eq!(base, self.root.join("bases").join(name));
         assert!(
@@ -741,7 +757,9 @@ impl World {
         assert!(sums.status.success(), "{}", text(&sums));
         let base_json = json(&base.join("base.json"));
         assert_eq!(base_json["fixture"], true, "{base_json:#}");
-        assert_eq!(base_json["tracks"], 0);
+        assert_eq!(base_json["shape"], shape, "{base_json:#}");
+        let tracks = if shape == "empty" { 0 } else { 40 };
+        assert_eq!(base_json["tracks"], tracks);
         assert_eq!(
             base_json["passphrase"],
             "rbl_db::fixture::FIXTURE_PASSPHRASE"
@@ -751,8 +769,10 @@ impl World {
         assert_eq!(made, &json(&base.join("fixture.json")));
         assert_eq!(made["upstream_tag"], rbx_sdk::UPSTREAM_TAG);
         assert_eq!(made["tool_version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(made["counts"]["tracks"], 0);
-        assert_eq!(made["counts"]["table_rows"]["djmdContent"], 0);
+        assert_eq!(made["shape"]["name"], shape);
+        assert_eq!(made["counts"]["tracks"], tracks);
+        assert_eq!(made["counts"]["table_rows"]["djmdContent"], tracks);
+        assert_eq!(made["track_ids"].as_array().unwrap().len(), tracks);
         assert_eq!(made["counts"]["table_rows"]["djmdKey"], 0);
         assert_eq!(
             fs::read_to_string(base.join("fixture.passphrase")).unwrap(),
@@ -1091,4 +1111,354 @@ fn add_and_compare_returned_use_a_fixture_base_s_own_passphrase() {
     );
     let after = snapshot_except(&t, Some(&w.root));
     assert_eq!(before, after);
+}
+
+// ---- the end-to-end fixture flow ---------------------------------------------
+
+impl World {
+    /// The tool's `quick-check` of `db`, confined as the scripts confine it:
+    /// it must pass; the live track count.
+    fn quick_check(&self, db: &str, pass: &str) -> u64 {
+        let q = tool_json(
+            &self.sandboxed(
+                TOOL,
+                &[
+                    "quick-check",
+                    "--db",
+                    db,
+                    "--passphrase-file",
+                    pass,
+                    "--json",
+                ],
+            ),
+            0,
+        );
+        assert_eq!(q["ok"], true, "{q:#}");
+        q["tracks"].as_u64().unwrap()
+    }
+
+    /// The tool's `readback` of `ids`, confined; each id's entry by id.
+    fn readback(&self, db: &str, pass: &str, ids: &[&str], code: i32) -> BTreeMap<String, Value> {
+        let mut args = vec![
+            "readback",
+            "--db",
+            db,
+            "--passphrase-file",
+            pass,
+            "--json",
+            "--",
+        ];
+        args.extend(ids);
+        let back = tool_json(&self.sandboxed(TOOL, &args), code);
+        back["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["id"].as_str().unwrap().to_string(), t.clone()))
+            .collect()
+    }
+}
+
+/// The flow the plan asks for, on the populated fixture base, all inside the
+/// sandbox: make-fixture-base `--shape default`, new-work, add.sh (the
+/// analysed click tracks, the key track, the row-only control), edit.sh (the
+/// edit set, the key tag, the in-use case), delete.sh (an added track and a
+/// base track in a playlist and a history session, then the same ids again,
+/// and the in-use case), with `quick-check` and `readback` after each; then
+/// `readback` and `diff` against the base; discard-work. Nothing outside the
+/// root is written, and no output names the live stand-in or the music
+/// folder.
+#[test]
+fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
+    let w = world();
+    let t = w.tmp.path().canonicalize().unwrap();
+    let before = snapshot_except(&t, Some(&w.root));
+    let watch = Watch::new(&t, &w.root);
+    let mut outputs = Vec::new();
+
+    // 1. The populated base; 2. a working copy of it.
+    let base = w.fixture_base_shaped("populated", "default");
+    let made = snapshot(&base);
+    let base_json = json(&base.join("base.json"));
+    let base_ids: Vec<String> = base_json["made_by"]["track_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i.as_str().unwrap().to_string())
+        .collect();
+    let work = w.fixture_work(&base, "flow");
+    let w_str = work.to_str().unwrap();
+    let db = work.join("library/master.db");
+    let db = db.to_str().unwrap();
+    let pass = work.join("fixture.passphrase");
+    let pass = pass.to_str().unwrap();
+    assert_eq!(w.quick_check(db, pass), 40);
+
+    // 3. add.sh: the analysed click tracks and their analysis files, the
+    // key track, the row-only control; then quick-check and readback.
+    let out = w.script(
+        "add.sh",
+        &["--work", w_str, "--tool", TOOL, "--library-prefix", PREFIX],
+    );
+    outputs.push(text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    let accept = json(&work.join("reports/accept-report.json"));
+    assert_eq!(accept["ok"], true, "{accept:#}");
+    let added: Vec<&Value> = accept["tracks"].as_array().unwrap().iter().collect();
+    assert_eq!(added.len(), 8, "{accept:#}");
+    let added_ids: Vec<&str> = added.iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(w.quick_check(db, pass), 48);
+    for (id, t) in w.readback(db, pass, &added_ids, 0) {
+        let want = added.iter().find(|a| a["id"] == id.as_str()).unwrap();
+        assert_eq!(t["row"]["folder_path"], want["stored_path"], "{t:#}");
+        if want["row_only"] == false {
+            assert_eq!(t["row"]["analysed"], 105, "{t:#}");
+            assert_eq!(t["analysis"]["beats"], want["beats"], "{t:#}");
+        }
+    }
+
+    // 4. edit.sh; then quick-check and readback of the tracks it edited.
+    let out = w.script("edit.sh", &["--work", w_str, "--tool", TOOL]);
+    outputs.push(text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    let edits = json(&work.join("reports/edit-report.json"));
+    assert_eq!(edits["ok"], true, "{edits:#}");
+    let plan = json(&work.join("reports/edit-plan.json"));
+    let steps: Vec<&str> = edits["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "in-use",
+            "every-field-added",
+            "every-field-base",
+            "same-value",
+            "empty-values",
+            "new-artist",
+            "refusals",
+            "unknown-id",
+            "key-tag",
+            "key-tag-wav"
+        ]
+    );
+    let in_use = &edits["steps"][0]["outcomes"][0];
+    assert_eq!(in_use["reason"], "not_at_rest", "{in_use:#}");
+    assert!(!work.join("library/master.db-journal").exists());
+    let tag = &edits["steps"][8]["key_tag"];
+    assert_eq!(tag["write"]["status"], "written", "{tag:#}");
+    assert_eq!(tag["read"]["key"], tag["write"]["key"], "{tag:#}");
+    assert_eq!(
+        edits["steps"][9]["key_tag"]["write"]["status"],
+        "unsupported"
+    );
+    let wav = plan["tracks"]["wav"]["id"].as_str().unwrap();
+    let aiff = plan["tracks"]["aiff"]["id"].as_str().unwrap();
+    assert_eq!(plan["tracks"]["base"][0], base_ids[0].as_str());
+    assert_eq!(w.quick_check(db, pass), 48);
+    let back = w.readback(db, pass, &[wav, aiff, &base_ids[0]], 0);
+    assert_eq!(back[wav]["details"]["title"], "rbx-edit title");
+    assert_eq!(back[wav]["details"]["artist"], Value::Null, "emptied");
+    assert_eq!(back[wav]["details"]["key"], plan["key_rows"][0]);
+    assert_eq!(back[aiff]["details"]["key"], tag["write"]["key"]);
+    assert_eq!(back[&base_ids[0]]["details"]["genre"], "rbx-edit Genre");
+    assert_eq!(back[&base_ids[0]]["details"]["rating"], 4);
+    let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
+    assert!(
+        marker.contains("state=ready") && marker.contains("adds=8"),
+        "{marker}"
+    );
+
+    // 5. delete.sh: an added track with analysis files and a base track in a
+    // playlist and a history session (not one edit.sh edited); then
+    // quick-check and readback.
+    let gone_added = added
+        .iter()
+        .find(|t| {
+            t["stored_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("click 128.5 bpm.wav")
+        })
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let gone_base = base_ids[1].as_str();
+    let peer = base_ids[2].as_str();
+    let peer_before = w.readback(db, pass, &[gone_base, peer], 0);
+    let playlist = peer_before[gone_base]["details"]["playlists"][0].clone();
+    assert_eq!(peer_before[peer]["details"]["playlists"][0], playlist);
+    let out = w.script(
+        "delete.sh",
+        &["--work", w_str, "--tool", TOOL, gone_added, gone_base],
+    );
+    outputs.push(text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    let deletes = json(&work.join("reports/delete-report.json"));
+    assert_eq!(deletes["ok"], true, "{deletes:#}");
+    let removed = &deletes["steps"][1]["outcome"];
+    assert_eq!(
+        removed["tracks"][1]["playlists"][0], playlist,
+        "{removed:#}"
+    );
+    assert!(!work.join("library/master.db-journal").exists());
+    assert_eq!(w.quick_check(db, pass), 46);
+    let back = w.readback(db, pass, &[gone_added, gone_base, peer], 2);
+    for id in [gone_added, gone_base] {
+        assert!(back[id].get("details").is_none(), "{:#}", back[id]);
+    }
+    assert_eq!(
+        back[peer]["details"]["playlists"][0], playlist,
+        "the peer stays"
+    );
+    let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
+    assert!(
+        marker.contains("state=ready") && marker.contains("deletes=2"),
+        "{marker}"
+    );
+    // The removed added track's analysis files and audio stay.
+    let analysis = removed["tracks"][0]["analysis_path"].as_str().unwrap();
+    let dat = work
+        .join("library/share")
+        .join(analysis.trim_start_matches('/'));
+    assert!(dat.is_file(), "{}", dat.display());
+    assert!(Path::new(removed["tracks"][0]["local_path"].as_str().unwrap()).is_file());
+
+    // 6. readback and diff against the base: the base's tracks and the added
+    // ones, less the two removed; every other table as the base had it, but
+    // for the rows the steps may change.
+    let mut live: Vec<&str> = base_ids.iter().map(String::as_str).collect();
+    live.extend(&added_ids);
+    live.retain(|id| *id != gone_added && *id != gone_base);
+    let back = w.readback(db, pass, &live, 0);
+    assert_eq!(back.len(), 46);
+    let against = base.join("master.db");
+    let diff = tool_json(
+        &w.sandboxed(
+            TOOL,
+            &[
+                "diff",
+                "--db",
+                db,
+                "--against",
+                against.to_str().unwrap(),
+                "--passphrase-file",
+                pass,
+                "--json",
+            ],
+        ),
+        1,
+    );
+    let tables: BTreeMap<&str, &Value> = diff["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap(), t))
+        .collect();
+    assert_eq!(
+        tables.keys().copied().collect::<Vec<_>>(),
+        [
+            "agentRegistry",
+            "djmdAlbum",
+            "djmdArtist",
+            "djmdContent",
+            "djmdGenre",
+            "djmdKey",
+            "djmdLabel",
+            "djmdSongPlaylist"
+        ],
+        "{diff:#}"
+    );
+    for t in tables.values() {
+        assert_eq!(t["rows_removed"], serde_json::json!([]), "{t:#}");
+        assert_eq!(t["columns_added"], serde_json::json!([]), "{t:#}");
+    }
+    let keys = |table: &str, part: &str| -> Vec<String> {
+        let mut v: Vec<String> = tables[table][part]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.get("key")
+                    .or_else(|| r.get("ID"))
+                    .and_then(Value::as_str)
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let mut want_added: Vec<String> = added_ids.iter().map(ToString::to_string).collect();
+    want_added.sort();
+    assert_eq!(keys("djmdContent", "rows_added"), want_added);
+    let mut want_changed = vec![base_ids[0].clone(), gone_base.to_string()];
+    want_changed.sort();
+    assert_eq!(keys("djmdContent", "rows_changed"), want_changed);
+    assert_eq!(
+        tables["djmdArtist"]["rows_added"].as_array().unwrap().len(),
+        5
+    );
+    for table in ["djmdAlbum", "djmdGenre", "djmdLabel"] {
+        assert_eq!(
+            tables[table]["rows_added"].as_array().unwrap().len(),
+            1,
+            "{table}"
+        );
+    }
+    let mut key_rows: Vec<String> = tables["djmdKey"]["rows_added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ScaleName"].as_str().unwrap().to_string())
+        .collect();
+    key_rows.sort();
+    assert_eq!(serde_json::json!(key_rows), accept["djmd_key_rows_made"]);
+    // Only the entries of the one playlist the base track was in.
+    for c in tables["djmdSongPlaylist"]["rows_changed"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(c["row"]["PlaylistID"], playlist["id"], "{c:#}");
+    }
+    eprintln!(
+        "{}\n{}",
+        fs::read_to_string(work.join("reports/edit-report.txt")).unwrap(),
+        fs::read_to_string(work.join("reports/delete-report.txt")).unwrap()
+    );
+
+    // Nothing names the live stand-in or the music folder.
+    let mut written = texts(&work);
+    written.extend(
+        outputs
+            .iter()
+            .map(|o| (PathBuf::from("<output>"), o.clone())),
+    );
+    for (path, body) in &written {
+        for banned in [&w.live, &w.music] {
+            let banned = banned.to_str().unwrap();
+            assert!(!body.contains(banned), "{} names {banned}", path.display());
+        }
+    }
+
+    // 7. discard-work; the base stays as made.
+    let out = w.script("discard-work.sh", &["--work", w_str]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!work.exists());
+    assert_eq!(snapshot(&base), made);
+
+    // Nothing outside the root was written; every run's temp folder is gone.
+    assert_eq!(
+        watch.events(),
+        Vec::<String>::new(),
+        "watched {:?}",
+        watch.folders
+    );
+    let after = snapshot_except(&t, Some(&w.root));
+    assert_eq!(before, after);
+    let left: Vec<_> = fs::read_dir(w.root.join("tmp")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
 }
