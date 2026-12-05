@@ -29,6 +29,7 @@ crates/rbx-sdk/src/testing/id3_raw.rs | fs_write | 2 | test-support helpers, onl
 crates/rbx-sdk/src/testing/tagged.rs | handle_write | 1 | test-support helpers, only built with the test-support feature (tags a generated file)
 crates/rbx-sdk/src/testing/library.rs | db_readwrite | 2 | test-support helpers, only built with the test-support feature (builds a fixture library in a temp folder)
 crates/rbx-sdk/src/testing/library.rs | sqlite | 1 | test-support helpers, only built with the test-support feature (fills that fixture library)
+crates/rbx-sdk/src/testing/library.rs | upstream_fixture | 1 | test-support helpers, only built with the test-support feature (upstream's fixture builder makes that fixture library in the caller's folder)
 
 # The golden tool: baselines and reports in RBX_GOLDEN_DIR (JSON, through a temp file and a rename); it never writes audio or a library.
 tools/rbx-golden/src/fsutil.rs | create_dir | 1 | golden baselines and reports in RBX_GOLDEN_DIR
@@ -56,7 +57,8 @@ crates/rbx-sdk/src/library/edit/anlz_write.rs | handle_write | 1 | [write] the a
 # The add-track dev tool (tools/rbx-addtrack, never published; docs/library-edits.md, Test copies): the one workspace tool built with write. Its only grant is the add command's, on the working copy the test-copy scripts made, inside their Landlock sandbox; add_track itself refuses anything that is not a plain library copy. Everything else it does reads, but the fixture command (below).
 tools/rbx-addtrack/src/main.rs | db_readwrite | 1 | AccessMode::ReadWrite for its add command, on the test working copy
 
-# The dev tool's fixture command (tools/rbx-addtrack/src/fixture.rs; docs/library-edits.md, The empty fixture base): a new, empty fixture library in a folder that must exist, be a plain folder and be empty; make-fixture-base.sh runs it in a staging folder inside its sandbox. It writes no library it did not make: upstream's fixture builder (rbl_db::fixture::build, which the patterns do not see) makes master.db and share/ in that folder, and the sites below add the empty analysis folder and two small files. Nothing is opened over an existing file.
+# The dev tool's fixture command (tools/rbx-addtrack/src/fixture.rs; docs/library-edits.md, The empty fixture base): a new, empty fixture library in a folder that must exist, be a plain folder and be empty; make-fixture-base.sh runs it in a staging folder inside its sandbox. It writes no library it did not make: upstream's fixture builder makes master.db and share/ in that folder, and the other sites below add the empty analysis folder and two small files. Nothing is opened over an existing file.
+tools/rbx-addtrack/src/fixture.rs | upstream_fixture | 1 | upstream's fixture builder (rbl_db::fixture::build): a new master.db and share/ in the empty folder the command was given
 tools/rbx-addtrack/src/fixture.rs | create_dir | 1 | share/PIONEER and share/PIONEER/USBANLZ under the share folder the builder just made in the empty folder
 tools/rbx-addtrack/src/fixture.rs | open_options | 1 | fixture.json and fixture.passphrase, each created new (create_new, mode 0600) in that folder
 tools/rbx-addtrack/src/fixture.rs | open_flag | 2 | the same builder (write, create_new)

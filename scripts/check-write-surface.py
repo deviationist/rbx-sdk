@@ -59,6 +59,8 @@ RULES = {
     "db_readwrite": r"\bReadWrite\b|\bOpenMode\b(?!\s*::\s*ReadOnly\b)",
     "db_writer": r"\bWriter\b",
     "sqlite": r"\bopen_with_flags\b|\bSQLITE_OPEN_(?:READ_WRITE|CREATE)\b|\.\s*execute(?:_batch)?\s*\(",
+    # Upstream's fixture builder makes a new master.db and share/ folder.
+    "upstream_fixture": r"\bfixture\s*::\s*(?:build\b|\{[^}]*\bbuild\b)",
     "include": r"\binclude!\s*\(",
     # Statement rules (over whole `use` items); see use_findings().
     "alias": "",

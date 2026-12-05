@@ -456,13 +456,20 @@ def cmd_report(manifest_path, results_path, readback_path, keys_before, keys_aft
     want = {key["expect_name"]} if key["new_row"] else set()
     if not before["rows"]:
         # An empty djmdKey table (a fixture base): the first analysed add
-        # that finds a key also makes that key's row, named as the analysis
-        # names it (docs/library-edits.md, *Keys*); the track ends on it.
-        first = next((r["outcome"].get("key") for r in results
+        # whose analysis found a key (by the tool's own key_note: anything
+        # but not_detected) makes that key's row, named as the analysis names
+        # it, and the track ends on it (docs/library-edits.md, *Keys*).
+        first = next((r for r in results
                       if r["status"] == "added" and not r["outcome"].get("row_only")
-                      and r["outcome"].get("key")), None)
-        if first:
-            want.add(first)
+                      and (r["outcome"].get("key_note") or {}).get("reason") != "not_detected"), None)
+        if first is not None:
+            found = first["outcome"].get("key")
+            if found:
+                want.add(found)
+            else:
+                problems.append(
+                    f"{first['label']}: the analysis found a key in a library with no key rows, "
+                    f"but the track has none ({first['outcome'].get('key_note')})")
     want_new = sorted(want)
     if new_rows != want_new:
         problems.append(f"djmdKey rows made: {new_rows}, expected {want_new}")

@@ -315,6 +315,7 @@ tc_one_link() {
 tc_seal_base() {
   local base=$1
   shift
+  [ $# -gt 0 ] || tc_die 1 "tc_seal_base: no files named for $base/SHA256SUMS"
   tc_made "$base/SHA256SUMS"
   (cd "$base" && sha256sum -- "$@" >SHA256SUMS)
   tc_one_link "$base"

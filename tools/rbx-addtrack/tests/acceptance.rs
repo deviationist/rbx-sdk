@@ -666,8 +666,8 @@ impl World {
     /// One command run as the scripts run the tool inside their sandbox
     /// (`tc_tool` after `tc_sandbox`): only `PATH`, `LANG`, a new `TMPDIR`
     /// under `<root>/tmp/` and an empty `XDG_CONFIG_HOME`, through `setpriv`
-    /// with Landlock write access to the root (and `/dev/null`) only. The
-    /// run's folder is removed after it.
+    /// with Landlock write access to the root (and `/dev/null`) only, under
+    /// `umask 077`. The run's folder is removed after it.
     fn sandboxed(&self, program: &str, args: &[&str]) -> Output {
         let rights = sandbox_rights();
         let run = tempfile::Builder::new()
@@ -688,7 +688,8 @@ impl World {
             .arg("--landlock-rule")
             .arg(format!("path-beneath:{rights}:{}", self.root.display()))
             .args(["--landlock-rule", "path-beneath:write-file:/dev/null", "--"])
-            .arg(program)
+            // The scripts' umask inside the sandbox (`_tc_inside`).
+            .args(["sh", "-c", "umask 077 && exec \"$@\"", "sh", program])
             .args(args)
             .output()
             .unwrap()
@@ -927,6 +928,11 @@ fn an_empty_fixture_base_takes_the_local_loop() {
         .iter()
         .map(|t| (t["name"].as_str().unwrap(), t))
         .collect();
+    // The tool's own word on the analysed key: a key, or none detected.
+    assert!(
+        analysed["key"].is_string() || analysed["key_note"]["reason"] == "not_detected",
+        "{analysed:#}"
+    );
     let key = analysed["key"].as_str();
     let mut want = vec!["agentRegistry", "djmdContent"];
     if key.is_some() {
@@ -1035,18 +1041,27 @@ fn add_and_compare_returned_use_a_fixture_base_s_own_passphrase() {
     assert_eq!(report["tracks"].as_array().unwrap().len(), 8, "{report:#}");
     let key = &report["key_track"];
     assert_eq!(key["new_row"], true, "{key:#}");
-    // The first analysed track that found a key, in the order of the adds.
-    let first = report["tracks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|t| !t["row_only"].as_bool().unwrap())
-        .find_map(|t| t["key"].as_str());
-    let mut want: Vec<&str> = vec![key["expect_name"].as_str().unwrap()];
-    want.extend(first);
-    want.sort_unstable();
-    want.dedup();
-    assert_eq!(report["djmd_key_rows_made"], serde_json::json!(want));
+    // The first add (an analysed click track), as the tool printed it: it
+    // found a key, which makes that key's row in the empty table, or found
+    // none.
+    let first = json(&work.join("reports/add-0.json"))["outcomes"][0].clone();
+    assert_eq!(first["row_only"], false, "{first:#}");
+    assert!(
+        first["key"].is_string() || first["key_note"]["reason"] == "not_detected",
+        "{first:#}"
+    );
+    let made = report["djmd_key_rows_made"].clone();
+    if let Some(found) = first["key"].as_str() {
+        let mut want = vec![key["expect_name"].as_str().unwrap(), found];
+        want.sort_unstable();
+        want.dedup();
+        assert_eq!(made, serde_json::json!(want));
+    } else {
+        assert!(
+            made.as_array().unwrap().contains(&key["expect_name"]),
+            "{made:#}"
+        );
+    }
 
     // The library comes back unchanged; compare-returned needs no flag either.
     let returned = work.join("returned");
