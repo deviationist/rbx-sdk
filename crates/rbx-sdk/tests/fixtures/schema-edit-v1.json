@@ -189,6 +189,102 @@
         "PWV5": 13500
       }
     },
+    "edit_failed_after_the_call": {
+      "error": {
+        "kind": "internal",
+        "message": "the read-back of 123456789 shows genre as `House`, not `Techno`"
+      },
+      "field": "genre",
+      "id": "123456789",
+      "library_changed": true,
+      "schema_version": 1,
+      "status": "failed",
+      "value": "Techno"
+    },
+    "edit_fields": [
+      "title",
+      "artist",
+      "album",
+      "genre",
+      "label",
+      "original_artist",
+      "composer",
+      "remixer",
+      "lyricist",
+      "year",
+      "track_number",
+      "disc_number",
+      "play_count",
+      "key",
+      "rating",
+      "color",
+      "comment"
+    ],
+    "edit_refusal_reasons": [
+      "read_only_mode",
+      "target_unsafe",
+      "not_at_rest",
+      "not_found",
+      "invalid_value"
+    ],
+    "edit_refused_invalid_value": {
+      "field": "year",
+      "id": "123456789",
+      "message": "10000 is outside 0 to 9999",
+      "reason": "invalid_value",
+      "schema_version": 1,
+      "status": "refused",
+      "value": "10000"
+    },
+    "edited_cleared": {
+      "after": null,
+      "before": "Am",
+      "changed": false,
+      "column": "KeyID",
+      "field": "key",
+      "id": "123456789",
+      "local_path": "/Volumes/Music/set/click 120.aiff",
+      "schema_version": 1,
+      "status": "edited",
+      "stored_after": null,
+      "stored_before": "7",
+      "stored_path": "/Volumes/Music/set/click 120.aiff",
+      "title": "click 120",
+      "value": ""
+    },
+    "edited_mapped": {
+      "after": "Techno",
+      "before": "House",
+      "changed": true,
+      "column": "GenreID",
+      "field": "genre",
+      "id": "123456789",
+      "local_path": "/local/music/set/click 120.aiff",
+      "mapped": true,
+      "schema_version": 1,
+      "status": "edited",
+      "stored_after": "987654321",
+      "stored_before": "41",
+      "stored_path": "/Volumes/Music/set/click 120.aiff",
+      "title": "click 120",
+      "value": "Techno"
+    },
+    "edited_unchanged": {
+      "after": 4,
+      "before": 4,
+      "changed": false,
+      "column": "Rating",
+      "field": "rating",
+      "id": "123456789",
+      "local_path": "/Volumes/Music/set/click 120.aiff",
+      "schema_version": 1,
+      "status": "edited",
+      "stored_after": 4,
+      "stored_before": 4,
+      "stored_path": "/Volumes/Music/set/click 120.aiff",
+      "title": "click 120",
+      "value": "4"
+    },
     "failed_after_the_import": {
       "error": {
         "kind": "unreadable",

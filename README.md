@@ -53,7 +53,13 @@ field of `Added`, which a struct literal must name, hence the minor version
    database over a live one; the caller's own safe-write path does that.
    The first is adding a track from a local path, with its analysis and a
    library path from an optional map (`add_track`, feature `write`), proved
-   on test copies first. See `docs/library-edits.md`.
+   on test copies first. The second edits one field of one track (title,
+   artist, album, genre, label, original artist, composer, remixer,
+   lyricist, year, track and disc number, DJ play count, key, rating,
+   colour, comment) through upstream's own calls (`edit_track`, feature
+   `write`): a library in use is refused, and after every write the copy is
+   reopened, passes `quick_check` and reads back. See
+   `docs/library-edits.md`.
 
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as
@@ -194,9 +200,10 @@ read a dependency's `.cargo/config.toml`.
   precheck and the tag probe were retired
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path check
-- `docs/library-edits.md`: adding a track to a library copy (`add_track`):
-  the target, the stored path, the steps, keys, duplicates and spelling,
-  the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
+- `docs/library-edits.md`: adding a track to a library copy (`add_track`)
+  and editing one field of a track (`edit_track`): the target, the stored
+  path, the steps, keys, duplicates and spelling, the field edits, the
+  read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
   `scripts/testcopy/` and their sandbox, the empty fixture base) and the
   operator's check on the rekordbox machine
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,

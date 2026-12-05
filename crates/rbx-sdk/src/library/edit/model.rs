@@ -3,7 +3,7 @@
 //!
 //! The types exist with the feature `rekordbox` alone, as the tag write types
 //! do: they are inert, so a consumer can build options and read outcome JSON
-//! without the write API. Only `add_track` needs `write`.
+//! without the write API. Only `add_track` and `edit_track` need `write`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -342,6 +342,284 @@ pub struct AnalysisFilesSummary {
     /// A `.3EX` is beside the `.DAT` (rekordbox's own; another format, not
     /// read).
     pub has_3ex: bool,
+}
+
+/// How `edit_track` runs. Start from [`Default`] and set what differs.
+#[derive(Clone, Default, PartialEq)]
+pub struct EditTrackOptions {
+    /// `ReadOnly` (the default) refuses the call before anything is looked
+    /// at (`docs/access.md`).
+    pub access: AccessMode,
+    /// The library-path to local-path map, only to report the track's
+    /// `local_path`: an edit opens no audio file.
+    pub path_map: Option<PathMap>,
+    /// The database passphrase. `None` is rekordbox's own.
+    pub passphrase: Option<String>,
+}
+
+/// `Debug` never prints the passphrase.
+impl fmt::Debug for EditTrackOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditTrackOptions")
+            .field("access", &self.access)
+            .field("path_map", &self.path_map)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+/// A field of a track that `edit_track` writes: the plain fields of
+/// upstream's information panel (`docs/library-edits.md`, *Editing a
+/// field*). The name is `snake_case`, in the JSON and on a command line
+/// ([`EditField::parse`], `Display`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum EditField {
+    Title,
+    Artist,
+    Album,
+    Genre,
+    Label,
+    OriginalArtist,
+    Composer,
+    Remixer,
+    Lyricist,
+    Year,
+    TrackNumber,
+    DiscNumber,
+    /// The DJ play count (`DJPlayCount`).
+    PlayCount,
+    Key,
+    Rating,
+    Color,
+    Comment,
+}
+
+impl EditField {
+    /// Every field, in declaration order.
+    pub const ALL: [EditField; 17] = [
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::Genre,
+        Self::Label,
+        Self::OriginalArtist,
+        Self::Composer,
+        Self::Remixer,
+        Self::Lyricist,
+        Self::Year,
+        Self::TrackNumber,
+        Self::DiscNumber,
+        Self::PlayCount,
+        Self::Key,
+        Self::Rating,
+        Self::Color,
+        Self::Comment,
+    ];
+
+    /// The `snake_case` name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Artist => "artist",
+            Self::Album => "album",
+            Self::Genre => "genre",
+            Self::Label => "label",
+            Self::OriginalArtist => "original_artist",
+            Self::Composer => "composer",
+            Self::Remixer => "remixer",
+            Self::Lyricist => "lyricist",
+            Self::Year => "year",
+            Self::TrackNumber => "track_number",
+            Self::DiscNumber => "disc_number",
+            Self::PlayCount => "play_count",
+            Self::Key => "key",
+            Self::Rating => "rating",
+            Self::Color => "color",
+            Self::Comment => "comment",
+        }
+    }
+
+    /// The field of a `snake_case` name; `None` for any other name
+    /// (`bpm`, `album_artist`, `mix_name`, ...).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.as_str() == name)
+    }
+
+    /// The `djmdContent` column upstream writes for the field.
+    #[must_use]
+    pub fn column(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Artist => "ArtistID",
+            Self::Album => "AlbumID",
+            Self::Genre => "GenreID",
+            Self::Label => "LabelID",
+            Self::OriginalArtist => "OrgArtistID",
+            Self::Composer => "ComposerID",
+            Self::Remixer => "RemixerID",
+            Self::Lyricist => "Lyricist",
+            Self::Year => "ReleaseYear",
+            Self::TrackNumber => "TrackNo",
+            Self::DiscNumber => "DiscNo",
+            Self::PlayCount => "DJPlayCount",
+            Self::Key => "KeyID",
+            Self::Rating => "Rating",
+            Self::Color => "ColorID",
+            Self::Comment => "Commnt",
+        }
+    }
+}
+
+impl fmt::Display for EditField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One field of one track and its new value: the unit upstream writes. The
+/// value is text, as upstream's information panel hands it over; its rules
+/// are upstream's (`docs/library-edits.md`, *Editing a field*).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldEdit {
+    pub field: EditField,
+    /// May be empty: each field's empty value is upstream's.
+    pub value: String,
+}
+
+/// A value of an edit outcome: a number, or text. `null` (`None` around
+/// it) is no value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FieldValue {
+    Integer(i64),
+    Text(String),
+}
+
+/// What one `edit_track` call did. The `status` field tells the three
+/// apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // the shape is the contract
+pub enum EditOutcome {
+    /// The field is written (or already held the value), read back.
+    Edited(Edited),
+    /// Declined before anything was written: the library is unchanged.
+    Refused(EditRefusal),
+    /// Something went wrong; `library_changed` says whether the library copy
+    /// may have been changed.
+    Failed(EditFailure),
+}
+
+/// A field edited and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Edited {
+    pub schema_version: u32,
+    pub id: String,
+    /// The track's title before the edit (a title edit's new one is
+    /// `after`).
+    pub title: String,
+    pub field: EditField,
+    /// As given.
+    pub value: String,
+    /// The `djmdContent` column written.
+    pub column: String,
+    /// Whether upstream wrote the row. False when the track already showed
+    /// the value: its row, `rb_local_usn` and `updated_at` are as they
+    /// were, as rekordbox leaves a track that already shows it.
+    pub changed: bool,
+    /// The field as the track's details show it (`LibraryCopy::track`): a
+    /// name, a number, the colour's name in this library, text, or `None`.
+    pub before: Option<FieldValue>,
+    pub after: Option<FieldValue>,
+    /// The column as stored: text, an integer, or `None` for NULL.
+    pub stored_before: Option<FieldValue>,
+    pub stored_after: Option<FieldValue>,
+    /// `FolderPath` as stored.
+    pub stored_path: String,
+    /// The library path through the path map (unchanged when no pair
+    /// matches), as the library reads give it.
+    pub local_path: String,
+    /// Whether a pair of the map matched. Absent when no map is set and
+    /// for a track with an empty library path, as in the library reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped: Option<bool>,
+}
+
+/// Why an edit was declined. Stable: it is in the JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum EditRefusalReason {
+    /// The caller did not allow writes (`AccessMode::ReadOnly`).
+    ReadOnlyMode,
+    /// The target is not a plain library copy: not there, a symlink, not a
+    /// regular file, more than one hard link, or the installed library.
+    TargetUnsafe,
+    /// The library is in use: its folder holds a `-wal`, `-shm` or
+    /// `-journal`, or rekordbox's other library files.
+    NotAtRest,
+    /// The id is not a number in its own decimal spelling (the library
+    /// reads could not read the edit back), or no live track has it.
+    NotFound,
+    /// Upstream refuses the value (its pinned messages), or the SDK cannot
+    /// pick the call for it (a rating that is not a number, a colour that
+    /// is not empty, 0 or 1 to 8).
+    InvalidValue,
+}
+
+impl EditRefusalReason {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnlyMode => "read_only_mode",
+            Self::TargetUnsafe => "target_unsafe",
+            Self::NotAtRest => "not_at_rest",
+            Self::NotFound => "not_found",
+            Self::InvalidValue => "invalid_value",
+        }
+    }
+}
+
+impl fmt::Display for EditRefusalReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An edit declined before anything was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EditRefusal {
+    pub schema_version: u32,
+    pub id: String,
+    pub field: EditField,
+    pub value: String,
+    pub reason: EditRefusalReason,
+    pub message: String,
+}
+
+/// An edit that failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EditFailure {
+    pub schema_version: u32,
+    pub id: String,
+    pub field: EditField,
+    pub value: String,
+    pub error: ErrorInfo,
+    /// True once upstream's call has started: the library copy may have
+    /// been changed and should be discarded. Any failure stops a run of
+    /// edits on the copy, either way.
+    pub library_changed: bool,
 }
 
 /// One table of a library as text (doc-hidden: acceptance tooling).

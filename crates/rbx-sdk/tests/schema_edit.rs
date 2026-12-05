@@ -1,5 +1,6 @@
-//! Shape lock for the edit surface: a hand-built value of each type
-//! serialises to exactly the fixture and round-trips. Any change here is a
+//! Shape lock for the edit surface (the add and edit outcomes, the
+//! read-back): a hand-built value of each type serialises to exactly the
+//! fixture and round-trips. Any change here is a
 //! deliberate fixture edit in the same PR (`docs/json-shape.md`, versioning
 //! rule). Needs the feature `rekordbox` (the types exist without `write`).
 #![cfg(feature = "rekordbox")]
@@ -9,7 +10,8 @@ use std::collections::BTreeMap;
 
 use rbx_sdk::{
     AddFailure, AddOutcome, AddRefusal, AddRefusalReason, Added, AnalysedKey, AnalysisFileSummary,
-    AnalysisFilesSummary, ErrorInfo, ErrorKind, FolderSpelling, KeyNote, KeyNoteReason,
+    AnalysisFilesSummary, EditFailure, EditField, EditOutcome, EditRefusal, EditRefusalReason,
+    Edited, ErrorInfo, ErrorKind, FieldValue, FolderSpelling, KeyNote, KeyNoteReason,
     LibraryPathFor, PairUsed, RowSnapshot, SpellingNote, WrittenFile, EDIT_SCHEMA_VERSION,
 };
 use serde_json::Value;
@@ -110,6 +112,58 @@ fn added_key_note() -> Added {
     }
 }
 
+/// A genre edited through a map: names before and after, ids as stored.
+fn edited_mapped() -> Edited {
+    Edited {
+        schema_version: EDIT_SCHEMA_VERSION,
+        id: "123456789".into(),
+        title: "click 120".into(),
+        field: EditField::Genre,
+        value: "Techno".into(),
+        column: "GenreID".into(),
+        changed: true,
+        before: Some(FieldValue::Text("House".into())),
+        after: Some(FieldValue::Text("Techno".into())),
+        stored_before: Some(FieldValue::Text("41".into())),
+        stored_after: Some(FieldValue::Text("987654321".into())),
+        stored_path: "/Volumes/Music/set/click 120.aiff".into(),
+        local_path: "/local/music/set/click 120.aiff".into(),
+        mapped: Some(true),
+    }
+}
+
+/// A rating the track already had, no map: numbers, nothing written,
+/// `mapped` absent.
+fn edited_unchanged() -> Edited {
+    Edited {
+        field: EditField::Rating,
+        value: "4".into(),
+        column: "Rating".into(),
+        changed: false,
+        before: Some(FieldValue::Integer(4)),
+        after: Some(FieldValue::Integer(4)),
+        stored_before: Some(FieldValue::Integer(4)),
+        stored_after: Some(FieldValue::Integer(4)),
+        local_path: "/Volumes/Music/set/click 120.aiff".into(),
+        mapped: None,
+        ..edited_mapped()
+    }
+}
+
+/// A key cleared: `null` shown and stored.
+fn edited_cleared() -> Edited {
+    Edited {
+        field: EditField::Key,
+        value: String::new(),
+        column: "KeyID".into(),
+        before: Some(FieldValue::Text("Am".into())),
+        after: None,
+        stored_before: Some(FieldValue::Text("7".into())),
+        stored_after: None,
+        ..edited_unchanged()
+    }
+}
+
 fn built() -> Value {
     let reasons: Vec<Value> = [
         AddRefusalReason::ReadOnlyMode,
@@ -169,6 +223,68 @@ fn built() -> Value {
         assert_eq!(back, outcome, "{name} round-trips");
         out.insert(name.into(), value);
     }
+    let edits: Vec<(&str, EditOutcome)> = vec![
+        ("edited_mapped", EditOutcome::Edited(edited_mapped())),
+        ("edited_unchanged", EditOutcome::Edited(edited_unchanged())),
+        ("edited_cleared", EditOutcome::Edited(edited_cleared())),
+        (
+            "edit_refused_invalid_value",
+            EditOutcome::Refused(EditRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: EditField::Year,
+                value: "10000".into(),
+                reason: EditRefusalReason::InvalidValue,
+                message: "10000 is outside 0 to 9999".into(),
+            }),
+        ),
+        (
+            "edit_failed_after_the_call",
+            EditOutcome::Failed(EditFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: EditField::Genre,
+                value: "Techno".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "the read-back of 123456789 shows genre as `House`, not `Techno`"
+                        .into(),
+                },
+                library_changed: true,
+            }),
+        ),
+    ];
+    for (name, outcome) in edits {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: EditOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let edit_reasons: Vec<Value> = [
+        EditRefusalReason::ReadOnlyMode,
+        EditRefusalReason::TargetUnsafe,
+        EditRefusalReason::NotAtRest,
+        EditRefusalReason::NotFound,
+        EditRefusalReason::InvalidValue,
+    ]
+    .iter()
+    .map(|r| {
+        assert_eq!(serde_json::to_value(r).unwrap(), Value::from(r.as_str()));
+        serde_json::to_value(r).unwrap()
+    })
+    .collect();
+    out.insert("edit_refusal_reasons".into(), Value::Array(edit_reasons));
+    let fields: Vec<Value> = EditField::ALL
+        .iter()
+        .map(|f| {
+            let json = serde_json::to_value(f).unwrap();
+            assert_eq!(json, Value::from(f.as_str()));
+            assert_eq!(EditField::parse(f.as_str()), Some(*f));
+            assert_eq!(f.to_string(), f.as_str());
+            json
+        })
+        .collect();
+    out.insert("edit_fields".into(), Value::Array(fields));
     let mapped = LibraryPathFor {
         path: "/Volumes/Music/a.wav".into(),
         pair_index: Some(1),
@@ -313,6 +429,26 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 5 outcomes, the row snapshot and the summary.
-    assert_eq!(found, 7);
+    // 5 add outcomes, the row snapshot, the summary and 5 edit outcomes.
+    assert_eq!(found, 12);
+}
+
+/// A field name that is not an edit field parses to nothing; `mapped`
+/// missing reads as `None`.
+#[test]
+fn other_field_names_and_a_missing_mapped() {
+    for name in [
+        "bpm",
+        "album_artist",
+        "mix_name",
+        "Title",
+        "originalArtist",
+        "",
+    ] {
+        assert_eq!(EditField::parse(name), None, "{name}");
+    }
+    let value = serde_json::to_value(EditOutcome::Edited(edited_unchanged())).unwrap();
+    assert!(value.get("mapped").is_none());
+    let back: EditOutcome = serde_json::from_value(value).unwrap();
+    assert_eq!(back, EditOutcome::Edited(edited_unchanged()));
 }

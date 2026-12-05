@@ -1,44 +1,59 @@
 # Library edits
 
-The SDK's one library edit: **adding a track to a library copy**
-(`add_track`), with its analysis, and the read-only read-back that checks
-it. The plan is `docs/plans/add-track.md`; the JSON shape is
-`json-shape.md` (*Edits*).
+The SDK's library edits, each on a library copy: **adding a track**
+(`add_track`), with its analysis, and **editing one field of a track**
+(`edit_track`), with the read-only read-back that checks them. The plans
+are `docs/plans/add-track.md` and `docs/plans/edit-delete-tracks.md`; the
+JSON shape is `json-shape.md` (*Edits*).
 
-This round proves the edit on test copies only. Whether rekordbox accepts a
-track added this way, on another machine, at a mapped path, is for the
-operator's check on the rekordbox machine to answer; nothing here installs
-into a live library.
+Every edit is proved on test copies only; nothing here installs into a live
+library. Whether rekordbox accepts a track added this way, on another
+machine, at a mapped path, is for the operator's check on the rekordbox
+machine to answer. An edit is not taken to rekordbox: it rests on the write
+being upstream's own, on the refusal of a library in use, and on the copy
+reopening, passing `quick_check` and reading back after every write
+(*Editing a field*).
 
 ## Access
 
-`add_track` exists only with the cargo feature `write`, and its options
-carry `access` (`AddTrackOptions.access`, default `ReadOnly`). Read-only is
-refused first, before the target, the local path or anything else is looked
-at: `refused`, reason `read_only_mode`, the message of `access.md`. The
+`add_track` and `edit_track` exist only with the cargo feature `write`, and
+their options carry `access` (`AddTrackOptions.access`,
+`EditTrackOptions.access`, default `ReadOnly`). Read-only is refused first,
+before the target, the local path, the track or anything else is looked at:
+`refused`, reason `read_only_mode`, the message of `access.md`. The
 options, outcome and read-back types need `rekordbox` only, as the tag
 write types do.
 
 ## The target
 
-`add_track(master_db, local_path, options)`. `master_db` is a **copy the
-caller owns**, in a folder of its own, with the library's share folder
-beside it: `<folder of master_db>/share`, which the caller makes. The
-analysis and artwork files go there, at the share-relative paths the
-library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`).
+`add_track(master_db, local_path, options)` and
+`edit_track(master_db, id, edit, options)`. `master_db` is a **copy the
+caller owns**, in a folder of its own. For an add, the library's share
+folder is beside it: `<folder of master_db>/share`, which the caller makes.
+The analysis and artwork files go there, at the share-relative paths the
+library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit
+writes no share folder and needs none.
 
-Refused before anything is written:
+Refused before anything is written, by the guard both edits share
+(`library/edit/target.rs`, which only lists, stats and compares paths):
 
 | Reason | When |
 |---|---|
-| `not_at_rest` | a listing of the folder (taken before any stat: a network file system can answer a stat from a stale cache) holds any `-wal`, `-shm` or `-journal`, of any size and of any database, or rekordbox's own library files: `masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, `master.backup*.db` (names compared ignoring case). Those mean a library in use, not a copy |
+| `not_at_rest` | **the library is in use**: a listing of the folder (taken before any stat: a network file system can answer a stat from a stale cache) holds any `-wal`, `-shm` or `-journal`, of any size and of any database, or rekordbox's own library files: `masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, `master.backup*.db` (names compared ignoring case). Those mean a library in use, not a copy. Checked before upstream's writer opens the copy, so nothing is opened for writing |
 | `target_unsafe` | `master_db` is not there, is a symlink, is not a regular file, has more than one hard link (a write would change the file under its other names), or is the installed library (by path, symlink or hard link, as the library reads refuse it) |
+
+And for an add alone, after the guard:
+
+| Reason | When |
+|---|---|
 | `share_missing` | `<folder of master_db>/share` is not a folder (a symlink is not taken) |
 | `target_unsafe` | `share/PIONEER`, `share/PIONEER/Artwork` or `share/PIONEER/USBANLZ` exists and is not a plain folder (a link, which the import's artwork would be written through, or a file). One that does not exist is made later, under the share |
 
 Upstream's `Writer` is opened on the copy with automatic backups off (the
 copy is the backup) and `is_real_install: false`; nothing renames over a
-`master.db`.
+`master.db`. Upstream's location takes `<folder of master_db>/share` as
+its share root for an edit too, which an edit never writes. When the
+writer is dropped, no `-wal`, `-shm` or `-journal` may remain.
 
 Besides the target and its share folder, an add writes only **private
 temporary copies** of the library: the library reads open a copy of
@@ -224,6 +239,164 @@ names: in normal form, then **NFC, then each character's lowercase mapping**
   library's spellings. The path is stored as the map gives it, never
   respelled: the file is assumed to be at the stored path as spelled.
 
+## Editing a field
+
+`edit_track(master_db, id, edit, options)`: **one field of one track** per
+call, the unit upstream writes, through the call upstream's app makes for
+that field, read back. `edit` is a `FieldEdit { field, value }`; the value
+is text, as upstream's information panel hands it over, and its rules are
+upstream's:
+
+| `field` | Upstream call | Column | Value |
+|---|---|---|---|
+| `title`, `lyricist` | `set_field_with_undo` | `Title`, `Lyricist` | stored as given |
+| `artist`, `original_artist`, `composer`, `remixer` | `set_field_with_undo` | `ArtistID`, `OrgArtistID`, `ComposerID`, `RemixerID` | a name, trimmed: the `djmdArtist` row of that name, made when there is none; empty points the track at `""` |
+| `album`, `genre`, `label` | `set_field_with_undo` | `AlbumID`, `GenreID`, `LabelID` | the same, in `djmdAlbum`, `djmdGenre`, `djmdLabel` |
+| `year`, `track_number` | `set_field_with_undo` | `ReleaseYear`, `TrackNo` | a whole number 0 to 9999; empty is 0 |
+| `disc_number` | `set_field_with_undo` | `DiscNo` | 0 to 999; empty is 0 |
+| `play_count` | `set_field_with_undo` | `DJPlayCount` | 0 to 999,999; empty is 0 (rekordbox's Reset DJ Play Count is `0`) |
+| `key` | `set_field_with_undo` | `KeyID` | the exact name of a `djmdKey` row the library has, trimmed; empty clears to NULL. No row is made |
+| `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 stars |
+| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written |
+| `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
+
+`EditField::column` names the column, `EditField::parse` and `as_str` the
+`snake_case` names, `EditField::ALL` lists them.
+
+The SDK checks only what it needs to pick the call: `rating` must be a whole
+number that fits upstream's argument (spaces around it are trimmed), and
+`color` must be empty, `0` or `1` to `8` (trimmed), which upstream's crate
+does not check (it stores any text) but its app never sends otherwise (its
+colour picker offers `"0"` and `1` to `8`). Every other rule is upstream's,
+and its refusal of a value is passed through with its message
+(`"abc" is not a whole number`, `10000 is outside 0 to 9999`,
+`6 is not a rating between 0 and 5`). A key name the library does not have,
+in any spelling (`gm` for `Gm`, `9A`, `A minor`), is refused as upstream
+refuses it, and the message lists the library's key names.
+
+Upstream gives one error for every refusal (`WriteRefused`), so the SDK
+tells a refusal of the value from any other by its message: only these, and
+only from the fields whose call gives them, are `invalid_value`. Each is
+pinned against upstream's source, so an upstream that rewords one fails the
+SDK's tests instead of passing it on as another refusal:
+
+| Fields | Upstream's message (`crates/rbl-db/src/write.rs`) |
+|---|---|
+| `year`, `track_number`, `disc_number`, `play_count` | `<value> is not a whole number`, `<n> is outside 0 to <max>` (`parse_number`) |
+| `rating` | `<stars> is not a rating between 0 and 5` (`set_rating`) |
+| `key` | `<name> is not a key the library knows; ...` (`touch_key`) |
+
+Any other refusal, on any field (the title, lyricist, reference, colour and
+comment calls refuse no value), is `failed`, `internal`, with upstream's
+message and `library_changed: true`: it may come from inside upstream's
+transaction (its update counter's check is one), so the SDK does not take it
+for a refusal before any write.
+
+The `*_with_undo` calls are used because they are what upstream's app calls,
+and they carry rekordbox's rule that **a track already showing the value is
+not written**: its row, `rb_local_usn` and `updated_at` stay as they were,
+and the edit comes back with `changed: false`. "Showing" is upstream's
+comparison: a reference by its name, trimmed; a number as parsed; NULL as
+empty or zero. The edit each returns is read for whether it is empty, then
+dropped: no Undo is kept (rekordbox has no library Undo, and upstream's is
+its app's session history).
+
+Not editable upstream, so not here: the album artist (it lives on the
+shared album row), the mix name, the "Message" and "Publish track
+information" fields. A typed BPM is upstream's app's alone (its grid editor
+retimes the grid), so not here either. My Tags, artwork, Reload Tag and the
+analysis lock are upstream crate calls, left for later rounds.
+
+Refused before anything is written:
+
+| Reason | When |
+|---|---|
+| `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
+| `not_at_rest` | the library is in use (*The target*) |
+| `target_unsafe` | *The target* |
+| `not_found` | the id is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy: the library reads address a track by its id as a number, so such an edit could not be read back); or no live track has the id (looked up as given, after the writer opens the copy and before any write) |
+| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8` |
+
+The steps, in order. The library does not change before step 6; every
+refusal comes before it. From step 6 on, a failure is `failed` with
+`library_changed: true`: discard the copy.
+
+1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
+2. The target (*The target*). Then the id: one that is not a number in its
+   own decimal spelling (`10001`, not `010001`, ` 10001` or `x-1`) is
+   `refused`, `not_found`, before anything is opened for writing.
+3. Upstream's `Writer` on the copy, automatic backups off.
+4. The id is not a live track (`Writer::has_track`, the id as given):
+   `refused`, `not_found`. This is after the writer opens the copy and
+   before any write. Upstream's app passes such an id over; the SDK says so.
+5. Before, in the writer's own session: the track's title and stored path,
+   the field as the track details show it (from upstream's details, the
+   colour named by upstream's index, `rbl_index::Library::color_name`), and
+   the column as stored with the row's `rb_local_usn` and `updated_at`.
+6. The upstream call (the table above). Its refusal of the value (the pinned
+   messages, above) is `refused`, `invalid_value`, with upstream's message;
+   upstream makes those before it writes anything. Any other refusal is
+   `failed`, `internal`, with upstream's message, and any other error is
+   `failed`; both with `library_changed: true`.
+7. After, in the same session: `changed` (the edit upstream returned is not
+   empty), the field as shown, the column as stored.
+8. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain.
+9. **The library still opens**: the copy is reopened and decrypted through a
+   fresh private copy (`library.md`, *The copy rule*), and `quick_check`
+   passes. Then the read-back: the track's details (`LibraryCopy::track`)
+   show `after`; the column holds `stored_after`; when `changed` is false,
+   the row's `rb_local_usn` and `updated_at` are what they were. A mismatch
+   is `failed`, `internal`, `library_changed: true`.
+10. `edited`.
+
+Every upstream call is guarded: a panic in one is `failed` (`internal`),
+with `library_changed` as that step knows it. A panic anywhere else is
+caught too, as `failed` with `library_changed: true`. Nothing unwinds out of
+`edit_track`.
+
+### Several edits on one copy
+
+Each call opens, writes and reads back the copy on its own, so a caller
+applies several edits as several calls, in order (rb applies a selection
+field by field and track by track). Between them:
+
+- a `refused` outcome left the copy as it was. One about a track or a value
+  (`not_found`, `invalid_value`) lets the next edit be tried; one about the
+  copy (`not_at_rest`, `target_unsafe`, or a reason added later) stops the
+  run;
+- **any `failed` outcome stops the run**: what failed is not known to be a
+  track's or a value's alone. With `library_changed: true` the copy may hold
+  a partial edit and is to be discarded too; with `false` it is as it was.
+
+The outcome (`json-shape.md`, *Edit outcome*) gives the field before and
+after as the track details show it (a name, a number, the colour's name in
+this library, text, or `null`), the column as stored before and after
+(text, an integer, or `null`), the stored path, and the local path through
+`EditTrackOptions.path_map` (the map is only for that: an edit opens no
+audio file). `title` is the track's title before the edit.
+
+### What an edit may change
+
+| May change | Must not change |
+|---|---|
+| the track's `djmdContent` row: the field's column, `rb_local_usn`, `updated_at`; a new `djmdArtist`, `djmdAlbum`, `djmdGenre` or `djmdLabel` row for a new name (it stays, as upstream leaves it, if the track is edited again); `agentRegistry.localUpdateCount` | every other row and table; the share folder; every audio file |
+
+Besides the target, an edit writes only the library reads' private
+temporary copies (the read-back's), under the system's temp directory, and
+removes them when it is done.
+
+### The key tag on a key edit
+
+The SDK adds no call for it, as upstream's crate has none: the pairing of a
+key edit with the file's tag (rekordbox's "Write the value to the ID3 tag")
+is its app's. The pieces are here: an `edited` outcome of `key` with
+`changed: true`, its `local_path`, and `write_key` (`tags.md`, *The key
+tag*), which is upstream's `key_tag::swap_key` with nothing expected, the
+call upstream's app makes. A consumer writes the value as edited, trimmed,
+into the file at `local_path`, after the library edit and only for a track
+the edit changed; an emptied key empties the tag's key. No key display
+format applies: a key is written as edited.
+
 ## Read-back
 
 Read-only, always through private copies:
@@ -244,14 +417,16 @@ Read-only, always through private copies:
 
 ## Write sites
 
-Every write of the edit surface to the target is in two files built only
+Every write of the edit surface to the target is in three files built only
 with `write`: `library/edit/add.rs` (upstream's `Writer` and the reviewed
-statements above) and `library/edit/anlz_write.rs` (the analysis folders
-and files). The private temporary copies are the library reads' own
-(`library/open.rs`, allowlisted with them).
-Each site is a `[write]` entry of `scripts/write-surface-allowlist.txt`; the
-check fails if either file could be built without the feature (README,
-*Merge gate*). Upstream's `durable` helpers are not used for the files, so
+statements above), `library/edit/anlz_write.rs` (the analysis folders and
+files) and `library/edit/track_edit.rs` (upstream's `Writer` and its field
+edit calls; no SQL of its own). The shared target guard
+(`library/edit/target.rs`) is built only with `write` and writes nothing.
+The private temporary copies are the library reads' own (`library/open.rs`,
+allowlisted with them). Each site is a `[write]` entry of
+`scripts/write-surface-allowlist.txt`; the check fails if any of the three
+files could be built without the feature (README, *Merge gate*). Upstream's `durable` helpers are not used for the files, so
 the guard sees each write.
 
 ## Test copies
@@ -527,7 +702,8 @@ report together are the answer. No later round starts without it.
 
 ## Not in this round
 
-Playlists, cues (no first-beat memory cue), My Tags, colour and rating;
+Playlists, cues (no first-beat memory cue) and My Tags on an add (colour,
+rating and the other plain fields are set afterwards with `edit_track`);
 libraries with drive substitution; re-analysing or relocating a track
 already in the library; creating a `djmdKey` row for an analysed key in a
 library that has any; checking that the stored path is reachable on the

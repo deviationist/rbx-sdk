@@ -1,0 +1,862 @@
+//! `edit_track` on fixture libraries: every field written and read back,
+//! the same value again, each empty value, lookup rows, keys, the refusals
+//! (each leaving the copy's bytes as they were), the target guards and the
+//! library in use, the path map, and what an edit may change. After every
+//! write the copy is reopened and `quick_check` passes. Feature `write`;
+//! every library is generated in a temp folder.
+#![cfg(feature = "write")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+mod edit_common;
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use edit_common::{
+    edit_granted, edit_refused, edited, library, lookup_id, rows_by_id, set, tables_but, Lib,
+};
+use rbx_sdk::testing::LibrarySpec;
+use rbx_sdk::{
+    edit_track, EditField, EditRefusalReason, FieldValue, LibraryCopy, EDIT_SCHEMA_VERSION,
+};
+
+/// "Deep Current": Alpha, Dawn, House, Lab One, 8A, one star, Pink, track 2,
+/// disc 1, 2002, played once, no comment.
+const TRACK: &str = "10001";
+
+/// A value as an outcome holds it (`None` is no value).
+#[allow(clippy::unnecessary_wraps)]
+fn text(t: &str) -> Option<FieldValue> {
+    Some(FieldValue::Text(t.into()))
+}
+
+/// A number as an outcome holds it.
+#[allow(clippy::unnecessary_wraps)]
+fn int(n: i64) -> Option<FieldValue> {
+    Some(FieldValue::Integer(n))
+}
+
+/// One case: the field, the value, the field shown before and after, and
+/// the column as stored after (`None` for a reference: its lookup row's id,
+/// read after the edit).
+type Case = (
+    EditField,
+    &'static str,
+    Option<FieldValue>,
+    Option<FieldValue>,
+    Option<FieldValue>,
+);
+
+/// The track's raw `djmdContent` row.
+fn row(copy: &LibraryCopy, id: &str) -> BTreeMap<String, Option<String>> {
+    rows_by_id(copy, "djmdContent").remove(id).unwrap()
+}
+
+/// The library still opens: a fresh private copy passes `quick_check`.
+fn still_opens(lib: &Lib) -> LibraryCopy {
+    let copy = lib.copy();
+    assert_eq!(copy.quick_check().unwrap(), ["ok"]);
+    copy
+}
+
+/// A reference column's expected stored value: the id of the live lookup
+/// row of that name.
+fn reference(copy: &LibraryCopy, table: &str, name: &str) -> FieldValue {
+    FieldValue::Text(lookup_id(copy, table, "Name", name).unwrap())
+}
+
+fn live_rows(copy: &LibraryCopy, table: &str) -> usize {
+    rows_by_id(copy, table)
+        .values()
+        .filter(|r| r["rb_local_deleted"].as_deref() != Some("1"))
+        .count()
+}
+
+#[test]
+fn every_field_is_written_and_read_back() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    let start = lib.copy();
+    let am = lookup_id(&start, "djmdKey", "ScaleName", "Am").unwrap();
+    let cases: Vec<Case> = vec![
+        (
+            EditField::Artist,
+            "Bravo",
+            text("Alpha"),
+            text("Bravo"),
+            None,
+        ),
+        (
+            EditField::Album,
+            "Brand New Album",
+            text("Dawn"),
+            text("Brand New Album"),
+            None,
+        ),
+        (
+            EditField::Genre,
+            "Techno",
+            text("House"),
+            text("Techno"),
+            None,
+        ),
+        (
+            EditField::Label,
+            "Lab Nine",
+            text("Lab One"),
+            text("Lab Nine"),
+            None,
+        ),
+        (EditField::OriginalArtist, "Echo", None, text("Echo"), None),
+        (
+            EditField::Composer,
+            "Composer X",
+            None,
+            text("Composer X"),
+            None,
+        ),
+        (
+            EditField::Remixer,
+            "Remixer Y",
+            None,
+            text("Remixer Y"),
+            None,
+        ),
+        (
+            EditField::Lyricist,
+            "Some Lyricist",
+            None,
+            text("Some Lyricist"),
+            text("Some Lyricist"),
+        ),
+        (EditField::Year, "1999", int(2002), int(1999), int(1999)),
+        (EditField::TrackNumber, "7", int(2), int(7), int(7)),
+        (EditField::DiscNumber, "3", int(1), int(3), int(3)),
+        (EditField::PlayCount, "42", int(1), int(42), int(42)),
+        (
+            EditField::Key,
+            "Am",
+            text("8A"),
+            text("Am"),
+            Some(FieldValue::Text(am)),
+        ),
+        (EditField::Rating, "4", int(1), int(4), int(4)),
+        (
+            EditField::Color,
+            "5",
+            text("Pink"),
+            text("Green"),
+            text("5"),
+        ),
+        (
+            EditField::Comment,
+            "A comment",
+            None,
+            text("A comment"),
+            text("A comment"),
+        ),
+        // Last: every outcome above names the title before the edit.
+        (
+            EditField::Title,
+            "New Title",
+            text("Deep Current"),
+            text("New Title"),
+            text("New Title"),
+        ),
+    ];
+    let tables = [
+        (EditField::Artist, "djmdArtist"),
+        (EditField::Album, "djmdAlbum"),
+        (EditField::Genre, "djmdGenre"),
+        (EditField::Label, "djmdLabel"),
+        (EditField::OriginalArtist, "djmdArtist"),
+        (EditField::Composer, "djmdArtist"),
+        (EditField::Remixer, "djmdArtist"),
+    ];
+    let mut seen = Vec::new();
+    for (field, value, before, after, stored) in cases {
+        let prior = row(&lib.copy(), TRACK);
+        let e = edited(edit_track(&lib.master, TRACK, &set(field, value), &options));
+        let copy = still_opens(&lib);
+        let now = row(&copy, TRACK);
+        assert_eq!(e.schema_version, EDIT_SCHEMA_VERSION);
+        assert_eq!(
+            (e.id.as_str(), e.field, e.value.as_str()),
+            (TRACK, field, value)
+        );
+        assert_eq!(e.title, "Deep Current", "{field}");
+        assert_eq!(e.column, field.column());
+        assert!(e.changed, "{field}");
+        assert_eq!(e.before, before, "{field} before");
+        assert_eq!(e.after, after, "{field} after");
+        let stored = stored.or_else(|| {
+            let table = tables.iter().find(|(f, _)| *f == field).unwrap().1;
+            Some(reference(&copy, table, value))
+        });
+        assert_eq!(e.stored_after, stored, "{field} stored");
+        // The stored values are the row's, before and after.
+        let raw = |v: &Option<FieldValue>| match v {
+            Some(FieldValue::Integer(n)) => Some(n.to_string()),
+            Some(FieldValue::Text(t)) => Some(t.clone()),
+            None => None,
+        };
+        assert_eq!(raw(&e.stored_before), prior[field.column()], "{field}");
+        assert_eq!(raw(&e.stored_after), now[field.column()], "{field}");
+        assert_ne!(now["rb_local_usn"], prior["rb_local_usn"], "{field}");
+        assert_eq!(
+            e.stored_path,
+            "/library-prefix/music/alpha/deep-current.mp3"
+        );
+        assert_eq!(e.local_path, e.stored_path);
+        assert_eq!(e.mapped, None);
+        // Only the field's column and the bookkeeping moved on the row.
+        let moved: Vec<&str> = now
+            .iter()
+            .filter(|(c, v)| prior[c.as_str()] != **v)
+            .map(|(c, _)| c.as_str())
+            .collect();
+        let mut want = vec![field.column(), "rb_local_usn", "updated_at"];
+        want.sort_unstable();
+        assert_eq!(moved, want, "{field}");
+        seen.push(field);
+    }
+    seen.sort();
+    let mut all = EditField::ALL.to_vec();
+    all.sort();
+    assert_eq!(seen, all, "every field is covered");
+
+    // As the library reads show it now.
+    let details = lib.copy().track(TRACK).unwrap();
+    assert_eq!(details.summary.title, "New Title");
+    assert_eq!(details.summary.genre.as_deref(), Some("Techno"));
+    assert_eq!(details.summary.key.as_deref(), Some("Am"));
+    assert_eq!(details.summary.color.as_deref(), Some("Green"));
+    assert_eq!(details.summary.rating, 4);
+    assert_eq!(details.year, Some(1999));
+    assert_eq!(details.composer.as_deref(), Some("Composer X"));
+}
+
+/// The value the track already shows: `changed: false`, and the library's
+/// tables, the row's `rb_local_usn` and `updated_at` included, as they were.
+#[test]
+fn the_same_value_again_writes_nothing() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    let cases = [
+        (EditField::Title, "Deep Current"),
+        (EditField::Artist, "Alpha"),
+        (EditField::Artist, "  Alpha  "),
+        (EditField::Album, "Dawn"),
+        (EditField::Genre, "House"),
+        (EditField::Label, "Lab One"),
+        (EditField::OriginalArtist, ""),
+        (EditField::Composer, ""),
+        (EditField::Remixer, ""),
+        (EditField::Lyricist, ""),
+        (EditField::Year, "2002"),
+        (EditField::Year, " 2002 "),
+        (EditField::TrackNumber, "2"),
+        (EditField::DiscNumber, "1"),
+        (EditField::PlayCount, "1"),
+        (EditField::Key, "8A"),
+        (EditField::Rating, "1"),
+        (EditField::Color, "1"),
+        (EditField::Comment, ""),
+    ];
+    let before = tables_but(&lib.copy(), &[]);
+    for (field, value) in cases {
+        let e = edited(edit_track(&lib.master, TRACK, &set(field, value), &options));
+        assert!(!e.changed, "{field} {value:?}");
+        assert_eq!(e.before, e.after, "{field}");
+        assert_eq!(e.stored_before, e.stored_after, "{field}");
+        let copy = still_opens(&lib);
+        assert_eq!(tables_but(&copy, &[]), before, "{field} {value:?}");
+    }
+}
+
+/// Each empty value as upstream defines it: a reference points at `""`, a
+/// number is 0, a key is NULL, the colour is `"0"` (No Color, as upstream's
+/// app sends it), text is stored empty.
+#[test]
+fn each_empty_value_is_upstreams() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    // The fixture track has no original artist, composer, remixer, lyricist
+    // or comment: give it one first.
+    for field in [
+        EditField::OriginalArtist,
+        EditField::Composer,
+        EditField::Remixer,
+        EditField::Lyricist,
+        EditField::Comment,
+    ] {
+        edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(field, "Something"),
+            &options,
+        ));
+    }
+    let cases: [(EditField, Option<FieldValue>, Option<FieldValue>); 17] = [
+        (EditField::Title, text(""), text("")),
+        (EditField::Artist, None, text("")),
+        (EditField::Album, None, text("")),
+        (EditField::Genre, None, text("")),
+        (EditField::Label, None, text("")),
+        (EditField::OriginalArtist, None, text("")),
+        (EditField::Composer, None, text("")),
+        (EditField::Remixer, None, text("")),
+        (EditField::Lyricist, None, text("")),
+        (EditField::Year, None, int(0)),
+        (EditField::TrackNumber, None, int(0)),
+        (EditField::DiscNumber, None, int(0)),
+        (EditField::PlayCount, int(0), int(0)),
+        (EditField::Key, None, None),
+        (EditField::Rating, int(0), int(0)),
+        (EditField::Color, None, text("0")),
+        (EditField::Comment, None, text("")),
+    ];
+    let artists = live_rows(&lib.copy(), "djmdArtist");
+    for (field, shown, stored) in cases {
+        // A rating has no empty value upstream: 0 stars is its none.
+        let value = if field == EditField::Rating { "0" } else { "" };
+        let e = edited(edit_track(&lib.master, TRACK, &set(field, value), &options));
+        assert!(e.changed, "{field}");
+        assert_eq!(e.after, shown, "{field} shown");
+        assert_eq!(e.stored_after, stored, "{field} stored");
+        still_opens(&lib);
+    }
+    // An emptied reference makes no lookup row.
+    assert_eq!(live_rows(&lib.copy(), "djmdArtist"), artists);
+}
+
+/// A new name makes one lookup row, trimmed; the same name again, on this
+/// track or another, makes none.
+#[test]
+fn a_new_name_makes_one_row_and_a_known_one_none() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    let start = lib.copy();
+    let artists = live_rows(&start, "djmdArtist");
+    let genres = live_rows(&start, "djmdGenre");
+    let e = edited(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Artist, "  Brand New "),
+        &options,
+    ));
+    assert_eq!(e.after, text("Brand New"));
+    let copy = still_opens(&lib);
+    assert_eq!(live_rows(&copy, "djmdArtist"), artists + 1);
+    let id = lookup_id(&copy, "djmdArtist", "Name", "Brand New").unwrap();
+    assert_eq!(e.stored_after, Some(FieldValue::Text(id.clone())));
+
+    let other = edited(edit_track(
+        &lib.master,
+        "10000",
+        &set(EditField::Composer, "Brand New"),
+        &options,
+    ));
+    assert_eq!(other.stored_after, Some(FieldValue::Text(id)));
+    let e = edited(edit_track(
+        &lib.master,
+        "10000",
+        &set(EditField::Genre, "Techno"),
+        &options,
+    ));
+    assert!(e.changed);
+    let copy = still_opens(&lib);
+    assert_eq!(live_rows(&copy, "djmdArtist"), artists + 1);
+    assert_eq!(live_rows(&copy, "djmdGenre"), genres);
+}
+
+/// A key is a `djmdKey` row's exact name: another row is taken, and no row
+/// is made; a name the library does not have, in any spelling, is refused
+/// with the library's names.
+#[test]
+fn keys_by_exact_name() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    let names = edit_common::key_names(&lib.copy());
+    let e = edited(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Key, " Gm "),
+        &options,
+    ));
+    assert_eq!(e.after, text("Gm"));
+    let copy = still_opens(&lib);
+    assert_eq!(edit_common::key_names(&copy), names, "no key row made");
+    assert_eq!(
+        e.stored_after,
+        Some(FieldValue::Text(
+            lookup_id(&copy, "djmdKey", "ScaleName", "Gm").unwrap()
+        ))
+    );
+    let before = lib.state();
+    for wanted in ["gm", "G minor", "9A", "Abm"] {
+        let r = edit_refused(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Key, wanted),
+            &options,
+        ));
+        assert_eq!(
+            r.reason,
+            EditRefusalReason::InvalidValue,
+            "{wanted}: {}",
+            r.message
+        );
+        assert!(
+            r.message.contains("is not a key the library knows"),
+            "{}",
+            r.message
+        );
+        assert!(
+            r.message
+                .contains("the library's keys: 5B, 8A, Am, Bm, Cm, Dm, Em, F#m, Gm"),
+            "{}",
+            r.message
+        );
+    }
+    assert_eq!(lib.state(), before, "the library is untouched");
+}
+
+/// Every refusal leaves the copy's bytes as they were: upstream's own (with
+/// its message), the SDK's two, an id that is not a live track, and one
+/// that is not a number as the library reads spell it.
+#[test]
+fn refusals_change_nothing() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    let before = lib.state();
+    let cases: [(&str, EditField, &str, EditRefusalReason, &str); 16] = [
+        (
+            TRACK,
+            EditField::Year,
+            "abc",
+            EditRefusalReason::InvalidValue,
+            "\"abc\" is not a whole number",
+        ),
+        (
+            TRACK,
+            EditField::Year,
+            "10000",
+            EditRefusalReason::InvalidValue,
+            "10000 is outside 0 to 9999",
+        ),
+        (
+            TRACK,
+            EditField::Year,
+            "-1",
+            EditRefusalReason::InvalidValue,
+            "-1 is outside 0 to 9999",
+        ),
+        (
+            TRACK,
+            EditField::TrackNumber,
+            "1.5",
+            EditRefusalReason::InvalidValue,
+            "is not a whole number",
+        ),
+        (
+            TRACK,
+            EditField::DiscNumber,
+            "1000",
+            EditRefusalReason::InvalidValue,
+            "1000 is outside 0 to 999",
+        ),
+        (
+            TRACK,
+            EditField::PlayCount,
+            "1000000",
+            EditRefusalReason::InvalidValue,
+            "1000000 is outside 0 to 999999",
+        ),
+        (
+            TRACK,
+            EditField::Rating,
+            "6",
+            EditRefusalReason::InvalidValue,
+            "6 is not a rating between 0 and 5",
+        ),
+        (
+            TRACK,
+            EditField::Rating,
+            "abc",
+            EditRefusalReason::InvalidValue,
+            "is not a rating: a whole number of stars",
+        ),
+        (
+            TRACK,
+            EditField::Rating,
+            "",
+            EditRefusalReason::InvalidValue,
+            "is not a rating",
+        ),
+        (
+            TRACK,
+            EditField::Color,
+            "9",
+            EditRefusalReason::InvalidValue,
+            "is not a colour",
+        ),
+        (
+            TRACK,
+            EditField::Color,
+            "00",
+            EditRefusalReason::InvalidValue,
+            "is not a colour",
+        ),
+        (
+            "424242",
+            EditField::Genre,
+            "Techno",
+            EditRefusalReason::NotFound,
+            "no live track has the id `424242`",
+        ),
+        (
+            "0",
+            EditField::Genre,
+            "Techno",
+            EditRefusalReason::NotFound,
+            "no live track has the id `0`",
+        ),
+        (
+            "",
+            EditField::Genre,
+            "Techno",
+            EditRefusalReason::NotFound,
+            "is not a number",
+        ),
+        (
+            " 10001",
+            EditField::Genre,
+            "Techno",
+            EditRefusalReason::NotFound,
+            "is not a number",
+        ),
+        (
+            "010001",
+            EditField::Genre,
+            "Techno",
+            EditRefusalReason::NotFound,
+            "is not a number",
+        ),
+    ];
+    for (id, field, value, reason, says) in cases {
+        let r = edit_refused(edit_track(&lib.master, id, &set(field, value), &options));
+        assert_eq!(r.reason, reason, "{field}={value}: {}", r.message);
+        assert!(r.message.contains(says), "{field}={value}: {}", r.message);
+        assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+        assert_eq!(
+            (r.id.as_str(), r.field, r.value.as_str()),
+            (id, field, value)
+        );
+        assert_eq!(lib.state(), before, "{field}={value}");
+    }
+    // A refused value does not stop the next edit.
+    assert!(
+        edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Year, "2010"),
+            &options
+        ))
+        .changed
+    );
+    still_opens(&lib);
+}
+
+/// The target guards, as for an add: a library in use (each companion, any
+/// size, and each of rekordbox's working files), two hard links, a link,
+/// a folder, nothing there. Each refused before anything is written.
+#[test]
+fn the_target_guards_and_a_library_in_use() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    let folder = lib.folder();
+    let before = lib.state();
+    let genre = set(EditField::Genre, "Techno");
+    for name in [
+        "master.db-wal",
+        "master.db-shm",
+        "master.db-journal",
+        "other.db-WAL",
+        "masterPlaylists6.xml",
+        "automixPlaylist6.xml",
+        "networkAnalyze6.db",
+        "networkRecommend.db",
+        "master.backup.db",
+        "master.backup2.db",
+    ] {
+        for bytes in [&b""[..], b"not empty"] {
+            fs::write(folder.join(name), bytes).unwrap();
+            let r = edit_refused(edit_track(&lib.master, TRACK, &genre, &options));
+            assert_eq!(
+                r.reason,
+                EditRefusalReason::NotAtRest,
+                "{name}: {}",
+                r.message
+            );
+            assert!(r.message.contains(name), "{}", r.message);
+            fs::remove_file(folder.join(name)).unwrap();
+            assert_eq!(lib.state(), before, "{name}");
+        }
+    }
+
+    let link = lib.root.path().join("hard.db");
+    fs::hard_link(&lib.master, &link).unwrap();
+    let r = edit_refused(edit_track(&lib.master, TRACK, &genre, &options));
+    assert_eq!(r.reason, EditRefusalReason::TargetUnsafe, "{}", r.message);
+    assert!(r.message.contains("2 hard links"), "{}", r.message);
+    fs::remove_file(&link).unwrap();
+
+    let elsewhere = lib.root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let linked = elsewhere.join("master.db");
+    std::os::unix::fs::symlink(&lib.master, &linked).unwrap();
+    for target in [linked, elsewhere.clone(), elsewhere.join("none.db")] {
+        let r = edit_refused(edit_track(&target, TRACK, &genre, &options));
+        assert_eq!(r.reason, EditRefusalReason::TargetUnsafe, "{}", r.message);
+    }
+    assert_eq!(lib.state(), before, "the library is untouched");
+}
+
+/// No Color is `"0"`, as upstream's app sends it, never NULL: empty or `0`
+/// clears a colour to `"0"`, and a track whose colour is NULL already shows
+/// none, so it is not written.
+#[test]
+fn no_color_is_zero_as_upstreams_app_sends_it() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    // "Sunrise Groove" has no colour: NULL in the fixture.
+    let nulled = "10000";
+    assert_eq!(row(&lib.copy(), nulled)["ColorID"], None);
+    for value in ["", "0", " 0 "] {
+        let e = edited(edit_track(
+            &lib.master,
+            nulled,
+            &set(EditField::Color, value),
+            &options,
+        ));
+        assert!(!e.changed, "{value:?}");
+        assert_eq!((e.before.clone(), e.after.clone()), (None, None));
+        assert_eq!(e.stored_after, None, "{value:?}: NULL stays");
+    }
+    for value in ["0", "3", ""] {
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Color, value),
+            &options,
+        ));
+        assert!(e.changed, "{value:?}");
+        let id = if value.is_empty() { "0" } else { value };
+        assert_eq!(e.stored_after, text(id), "{value:?}");
+        assert_eq!(
+            e.after,
+            if id == "0" { None } else { text("Orange") },
+            "{value:?}"
+        );
+        still_opens(&lib);
+    }
+}
+
+/// A track whose id is not a number cannot be read back through the library
+/// reads, so it is refused `not_found` before upstream's writer opens the
+/// copy, with the copy's bytes as they were.
+#[test]
+fn an_id_that_is_not_a_number_is_refused_before_the_writer() {
+    let lib = library(&LibrarySpec::default());
+    let location = rbl_db::LibraryLocation {
+        master_db: lib.master.clone(),
+        share_root: lib.share.clone(),
+        passphrase: rbx_sdk::testing::FIXTURE_PASSPHRASE.to_string(),
+        is_real_install: false,
+    };
+    rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite)
+        .unwrap()
+        .connection()
+        .execute_batch("UPDATE djmdContent SET ID = 'x-1' WHERE ID = '10011';")
+        .unwrap();
+    let before = lib.state();
+    let r = edit_refused(edit_track(
+        &lib.master,
+        "x-1",
+        &set(EditField::Genre, "Techno"),
+        &edit_granted(None),
+    ));
+    assert_eq!(r.reason, EditRefusalReason::NotFound, "{}", r.message);
+    assert!(r.message.contains("is not a number"), "{}", r.message);
+    assert_eq!(lib.state(), before, "the copy's bytes are as they were");
+    // The other tracks are still edited.
+    assert!(
+        edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Genre, "Techno"),
+            &edit_granted(None),
+        ))
+        .changed
+    );
+}
+
+/// An edit writes no share folder, so it needs none, and makes none.
+#[test]
+fn no_share_folder_is_needed_or_made() {
+    let lib = library(&LibrarySpec::default());
+    fs::remove_dir_all(&lib.share).unwrap();
+    let e = edited(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Genre, "Techno"),
+        &edit_granted(None),
+    ));
+    assert!(e.changed);
+    assert!(!lib.share.exists());
+    still_opens(&lib);
+}
+
+/// The map only reports the local path: mapped, not matched, or no map.
+#[test]
+fn a_map_reports_the_local_path() {
+    let lib = library(&LibrarySpec::default());
+    let map = format!("/library-prefix/music={}", lib.audio.display());
+    let e = edited(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Genre, "Techno"),
+        &edit_granted(Some(&map)),
+    ));
+    assert_eq!(
+        e.stored_path,
+        "/library-prefix/music/alpha/deep-current.mp3"
+    );
+    assert_eq!(
+        e.local_path,
+        lib.audio.join("alpha/deep-current.mp3").to_string_lossy()
+    );
+    assert_eq!(e.mapped, Some(true));
+    let e = edited(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Genre, "House"),
+        &edit_granted(Some("/elsewhere=/local")),
+    ));
+    assert_eq!(e.local_path, e.stored_path);
+    assert_eq!(e.mapped, Some(false));
+    let json = serde_json::to_value(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Genre, "Funk"),
+        &edit_granted(None),
+    ))
+    .unwrap();
+    assert!(json.get("mapped").is_none(), "{json}");
+    assert_eq!(json["status"], "edited");
+    assert_eq!(json["field"], "genre");
+    assert_eq!(json["column"], "GenreID");
+    still_opens(&lib);
+}
+
+/// What an edit may change (`docs/library-edits.md`, *What an edit may
+/// change*): the track's row (its column, `rb_local_usn`, `updated_at`), a
+/// new lookup row for a new name, the update counter. Every other row of
+/// every table, and the share folder, as they were.
+#[test]
+fn only_what_an_edit_may_change_changes() {
+    let lib = library(&LibrarySpec::default());
+    fs::create_dir_all(lib.share.join("PIONEER/Artwork")).unwrap();
+    fs::write(lib.share.join("PIONEER/Artwork/keep.jpg"), b"art").unwrap();
+    let share = edit_common::files_under(&lib.share);
+    let listing = || {
+        let mut names: Vec<String> = fs::read_dir(lib.folder())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(listing(), ["master.db", "share"]);
+    let options = edit_granted(None);
+    for (field, value, lookup) in [
+        (EditField::Genre, "Brand New Genre", Some("djmdGenre")),
+        (EditField::Remixer, "Brand New Remixer", Some("djmdArtist")),
+        (EditField::Key, "Gm", None),
+        (EditField::Rating, "5", None),
+        (EditField::Comment, "words", None),
+    ] {
+        let start = lib.copy();
+        let content = rows_by_id(&start, "djmdContent");
+        let mut skip = vec!["djmdContent", "agentRegistry"];
+        skip.extend(lookup);
+        let others = tables_but(&start, &skip);
+        let lookups_before = lookup.map(|t| rows_by_id(&start, t));
+        let registry = rows_by_id_any(&start, "agentRegistry", "registry_id");
+
+        assert!(edited(edit_track(&lib.master, TRACK, &set(field, value), &options)).changed);
+        // The target's folder lists as it did: no backup folder (automatic
+        // backups are off), no companion file, nothing else left beside it.
+        assert_eq!(listing(), ["master.db", "share"], "{field}");
+        let copy = still_opens(&lib);
+        assert_eq!(tables_but(&copy, &skip), others, "{field}");
+        let now = rows_by_id(&copy, "djmdContent");
+        for (id, r) in &now {
+            if id != TRACK {
+                assert_eq!(r, &content[id], "{field}: row {id}");
+            }
+        }
+        if let (Some(table), Some(before)) = (lookup, lookups_before) {
+            let after = rows_by_id(&copy, table);
+            let new: Vec<&String> = after.keys().filter(|k| !before.contains_key(*k)).collect();
+            assert_eq!(new.len(), 1, "{field}: one new {table} row");
+            for (id, r) in &before {
+                assert_eq!(&after[id], r, "{field}: {table} {id}");
+            }
+        }
+        // The counter moved to the row's new USN; nothing else there.
+        let registry_now = rows_by_id_any(&copy, "agentRegistry", "registry_id");
+        for (key, r) in &registry {
+            if key == "localUpdateCount" {
+                assert!(r["int_1"].is_some());
+                assert_eq!(
+                    registry_now[key]["int_1"], now[TRACK]["rb_local_usn"],
+                    "{field}"
+                );
+            } else {
+                assert_eq!(&registry_now[key], r, "{field}: agentRegistry {key}");
+            }
+        }
+    }
+    assert_eq!(
+        edit_common::files_under(&lib.share),
+        share,
+        "the share folder is untouched"
+    );
+}
+
+/// A table's rows by the column `key`.
+fn rows_by_id_any(
+    copy: &LibraryCopy,
+    table: &str,
+    key: &str,
+) -> BTreeMap<String, BTreeMap<String, Option<String>>> {
+    let tables = copy.tables().unwrap();
+    let t = tables.iter().find(|t| t.name == table).unwrap();
+    let at = t.columns.iter().position(|c| c == key).unwrap();
+    t.rows
+        .iter()
+        .map(|r| {
+            (
+                r[at].clone().unwrap(),
+                t.columns.iter().cloned().zip(r.iter().cloned()).collect(),
+            )
+        })
+        .collect()
+}

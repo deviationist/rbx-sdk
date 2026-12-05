@@ -12,7 +12,10 @@ use std::mem::MaybeUninit;
 use std::path::PathBuf;
 
 use rbx_sdk::testing::{audio_fixture, Fixture};
-use rbx_sdk::{add_track, swap_key, write_key, AddTrackOptions, KeyWriteOptions};
+use rbx_sdk::{
+    add_track, edit_track, swap_key, write_key, AddTrackOptions, EditField, EditTrackOptions,
+    FieldEdit, KeyWriteOptions,
+};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 fn drain(fd: &rustix::fd::OwnedFd) -> Vec<(ReadFlags, String)> {
@@ -84,6 +87,26 @@ fn write_calls_raise_no_event() {
         for file in &files {
             let _ = add_track(&dir.path().join("master.db"), file, &options);
             let _ = add_track(file, file, &options);
+        }
+    }
+    // A read-only edit, every field, pointed at the folder as a library and
+    // at each file.
+    for field in EditField::ALL {
+        let edit = FieldEdit {
+            field,
+            value: "8A".into(),
+        };
+        for options in [
+            EditTrackOptions::default(),
+            EditTrackOptions {
+                passphrase: Some("wrong".into()),
+                ..EditTrackOptions::default()
+            },
+        ] {
+            let _ = edit_track(&dir.path().join("master.db"), "10000", &edit, &options);
+            for file in &files {
+                let _ = edit_track(file, "10000", &edit, &options);
+            }
         }
     }
     let after = drain(&fd);

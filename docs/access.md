@@ -4,19 +4,23 @@ The SDK can promise it writes nothing. Two locks, independent of each other:
 
 1. **Compile time.** Everything that can write sits behind the cargo feature
    `write`. It is off by default and `rekordbox` does not imply it. A
-   consumer built without it has no write API: `write_key`, `swap_key` and
-   `add_track` do not exist.
+   consumer built without it has no write API: `write_key`, `swap_key`,
+   `add_track` and `edit_track` do not exist.
 2. **Run time.** Every write entry point takes an explicit access mode and, in
    read-only mode, refuses before it opens, copies or stats anything.
 
 ## What the feature gates
 
 The functions that can write: `write_key` and `swap_key`, the key-tag
-write (the `tags::write` module; `tags.md`, *The key tag*), and `add_track`
-(the modules `library::edit::add` and `library::edit::anlz_write`;
-`library-edits.md`). The data types stay where they are: `AccessMode`,
-`KeyWriteOptions`, `KeyWriteOutcome` and its parts, `AddTrackOptions`,
-`AddOutcome` and its parts. They are inert, so a consumer can validate
+write (the `tags::write` module; `tags.md`, *The key tag*), `add_track`
+(the modules `library::edit::add` and `library::edit::anlz_write`) and
+`edit_track` (the module `library::edit::track_edit`; both
+`library-edits.md`). The target guard the two edits share
+(`library::edit::target`) is built with them and writes nothing. The data
+types stay where they are: `AccessMode`, `KeyWriteOptions`,
+`KeyWriteOutcome` and its parts, `AddTrackOptions`, `AddOutcome` and its
+parts, `EditTrackOptions`, `FieldEdit`, `EditField`, `EditOutcome` and its
+parts. They are inert, so a consumer can validate
 arguments and read outcome JSON without turning `write` on. `read_key`, and the read-back an add is checked with
 (`LibraryCopy::row_snapshot`, `summarize_analysis`), are read-only and need
 no `write`. "No write API" means "nothing callable that writes".
@@ -25,14 +29,16 @@ no `write`. "No write API" means "nothing callable that writes".
 
 `AccessMode { ReadOnly (default), ReadWrite }` is at the crate root, in every
 build. A write call carries it in its options (`KeyWriteOptions.access`,
-`AddTrackOptions.access`, default `ReadOnly`), per call: no global, no
-thread-local.
+`AddTrackOptions.access`, `EditTrackOptions.access`, default `ReadOnly`),
+per call: no global, no thread-local.
 
 Read-only refuses **every** write call. The answer is `refused` with the
 reason `read_only_mode`, message "read-only mode: the caller did not allow
 writes (AccessMode::ReadOnly)": for `write_key` and `swap_key` with `found`
 `null`, for `add_track` with its own refusal shape (`local_path`, `ids`
-empty). The key is not looked at either: read-only answers first.
+empty), for `edit_track` with its own (`id`, `field`, `value` as given).
+The key, the track or the value is not looked at either: read-only answers
+first.
 
 `read_only_mode` is not `read_only`. `read_only` (a key write's status) is
 about the file: it is not writable for this user, and is passed over as
@@ -46,6 +52,9 @@ renamed over it. `add_track` with `ReadWrite` adds the track
 (`library-edits.md`). It writes the target library copy and its share
 folder, and, like every library read, private temporary copies of the
 library under the system's temp directory, removed when it is done.
+`edit_track` with `ReadWrite` edits one field of one track: it writes the
+target library copy only (no share folder, no audio file), and the private
+temporary copy of its read-back.
 
 ## The rule for every write entry point
 
@@ -59,7 +68,7 @@ library under the system's temp directory, removed when it is done.
    `scripts/write-surface-allowlist.txt`. A use anywhere else fails the
    write-surface check.
 
-`write_key`, `swap_key` and `add_track` follow it. Their write sites are
+`write_key`, `swap_key`, `add_track` and `edit_track` follow it. Their write sites are
 `[write]` entries of the allowlist: the write-surface check also fails if
 their files could be built without the feature (its `mod` line, or an
 ancestor's, must carry `#[cfg(feature = "write")]`). The key writes' one
@@ -73,7 +82,8 @@ check counts the calls.
   without `write` it must fail with exactly the expected errors (one `E0432`
   per imported item, one `E0425` per full-path call, naming those items) and
   nothing else; with `write` it must compile (the control). The probe names
-  `write_key`, `swap_key` and `add_track`: three of each error. It
+  `write_key`, `swap_key`, `add_track` and `edit_track`: four of each
+  error. It
   also requires that `rbx-analyze` and `rbx-golden` do not
   turn `write` on, and that the add-track dev tool (`tools/rbx-addtrack`,
   never published; `library-edits.md`, *Test copies*) does: it is the one
@@ -86,11 +96,13 @@ check counts the calls.
 - `tests/write_access.rs` and `tests/write_access_no_events.rs` (built with
   `write`): read-only refuses before looking at the path, leaves a file's
   bytes and stat as they were, and raises no inotify event at all, for the
-  key writes and `add_track`; `tests/key_tag.rs`: what a granted key write
-  does;
+  key writes, `add_track` and `edit_track`; `tests/key_tag.rs`: what a
+  granted key write does;
   `tests/edit_add_no_events.rs`: a granted add writes nothing outside the
   target's folder (but its private temp copies) and never the local audio
-  file.
+  file; `tests/edit_track_no_events.rs`: a library in use is refused with
+  `master.db` never opened, and a granted edit writes nothing outside the
+  target's folder and never opens an audio file or the share folder.
 - `scripts/check-write-surface.py`: see `README.md`.
 
 ## Opting in
