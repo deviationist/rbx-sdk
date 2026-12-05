@@ -26,7 +26,8 @@ check:
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden --features rbx-sdk/rekordbox
 	cargo test --locked -p rbx-analyze
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --lib --test write_access --test write_access_no_events --test schema_tags --test key_tag \
-		--test edit_add --test edit_add_no_events --test edit_names --test edit_upstream_pins --test schema_edit
+		--test edit_add --test edit_add_no_events --test edit_names --test edit_upstream_pins --test schema_edit \
+		--test edit_track --test edit_track_no_events
 	RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack
 	$(MAKE) test-scripts
 	$(MAKE) public-check
