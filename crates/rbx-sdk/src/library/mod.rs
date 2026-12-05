@@ -31,8 +31,8 @@ pub use copy::LibraryCopy;
 pub use edit::add_track;
 pub use edit::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
-    Added, AnalysisFileSummary, AnalysisFilesSummary, FolderSpelling, KeyNote, KeyNoteReason,
-    PairUsed, RowSnapshot, SpellingNote, TableDump, WrittenFile,
+    Added, AnalysedKey, AnalysisFileSummary, AnalysisFilesSummary, FolderSpelling, KeyNote,
+    KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, TableDump, WrittenFile,
 };
 pub use model::{
     AnalysisState, CueSummary, FileCounts, FileExample, LibraryInfo, LibraryOptions,

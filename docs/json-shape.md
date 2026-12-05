@@ -151,6 +151,9 @@ declined on purpose: the installed library, or a lookup by local path it
 will not guess (several tracks match, or the one that does has an id that
 cannot be addressed). The tag surface gives no `refused` error: a key write
 that is declined is the `refused` status, with a `reason` (*Key tag*).
+The add outcome's `added` gained `analysed_key` (an optional field, so the
+edit version stays 1; an outcome written before it reads with the field
+`null`).
 
 ## Tags
 
@@ -408,7 +411,8 @@ grow (the Rust enum is `#[non_exhaustive]`).
 | `analysis_path` | string or `null` | the `.DAT`'s share-relative path |
 | `files` | array | `{ path, size, sha256 }` per file written (`.DAT`, `.EXT`, `.2EX`, in that order; share-relative path; SHA-256 in lowercase hex of the bytes read back); empty for the row alone |
 | `bpm`, `bpm_x100` | number, integer or `null` | the analysed tempo |
-| `key` | string or `null` | the name of the track's `djmdKey` row, read back |
+| `key` | string or `null` | the name of the track's `djmdKey` row, read back, in the row's own notation |
+| `analysed_key` | object or `null` | `{ classic, camelot }`: the key the analysis found, in upstream's own names for it (`Dbm`, `12A`), the names upstream's app writes into the file's key tag; there whenever the analysis found a key, a row or not; `null` when it found none and for the row alone (`library-edits.md`, *Keys*) |
 | `key_note` | object or `null` | why the analysed key is not on the track: `{ reason: "no_matching_row" \| "not_detected", detected, message }` (`detected` is the analysed classic name, or `null`) |
 | `spelling_note` | object or `null` | `{ message, folders }`; each folder `{ folder, library, letter_case, unicode_form }`: the folder as stored, the library's spellings of it, and how they differ |
 | `length_sec` | integer | `djmdContent.Length`, read back |
@@ -425,7 +429,8 @@ grow (the Rust enum is `#[non_exhaustive]`).
   "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
   "files": [{ "path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
               "size": 1932, "sha256": "<64 hex digits>" }],
-  "bpm": 120.0, "bpm_x100": 12000, "key": "Am", "key_note": null,
+  "bpm": 120.0, "bpm_x100": 12000, "key": "8A",
+  "analysed_key": { "classic": "Am", "camelot": "8A" }, "key_note": null,
   "spelling_note": null, "length_sec": 90, "beats": 180, "first_beat_ms": 3,
   "artwork_path": null }
 ```

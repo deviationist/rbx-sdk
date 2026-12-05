@@ -19,7 +19,7 @@ mod summary;
 #[cfg(feature = "write")]
 pub use add::add_track;
 pub use model::{
-    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions, Added,
+    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions, Added, AnalysedKey,
     AnalysisFileSummary, AnalysisFilesSummary, FolderSpelling, KeyNote, KeyNoteReason, PairUsed,
     RowSnapshot, SpellingNote, TableDump, WrittenFile,
 };

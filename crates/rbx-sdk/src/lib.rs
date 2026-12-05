@@ -55,8 +55,8 @@ pub use library::add_track;
 #[cfg(feature = "rekordbox")]
 pub use library::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
-    Added, AnalysisFileSummary, AnalysisFilesSummary, FolderSpelling, KeyNote, KeyNoteReason,
-    PairUsed, RowSnapshot, SpellingNote, WrittenFile,
+    Added, AnalysedKey, AnalysisFileSummary, AnalysisFilesSummary, FolderSpelling, KeyNote,
+    KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, WrittenFile,
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{

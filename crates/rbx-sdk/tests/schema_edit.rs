@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use rbx_sdk::{
-    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, Added, AnalysisFileSummary,
+    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, Added, AnalysedKey, AnalysisFileSummary,
     AnalysisFilesSummary, ErrorInfo, ErrorKind, FolderSpelling, KeyNote, KeyNoteReason,
     LibraryPathFor, PairUsed, RowSnapshot, SpellingNote, WrittenFile, EDIT_SCHEMA_VERSION,
 };
@@ -47,6 +47,10 @@ fn added_full() -> Added {
         bpm: Some(120.0),
         bpm_x100: Some(12000),
         key: Some("Am".into()),
+        analysed_key: Some(AnalysedKey {
+            classic: "Am".into(),
+            camelot: "8A".into(),
+        }),
         key_note: None,
         spelling_note: Some(SpellingNote {
             message: "the library spells /Volumes/Music/Caf\u{e9} another way (letter case \
@@ -81,6 +85,7 @@ fn added_row_only() -> Added {
         bpm: None,
         bpm_x100: None,
         key: None,
+        analysed_key: None,
         key_note: None,
         spelling_note: None,
         length_sec: 60,
@@ -258,6 +263,24 @@ fn built() -> Value {
     out.insert("refusal_reasons".into(), Value::Array(reasons));
     out.insert("key_note_reasons".into(), Value::Array(notes));
     serde_json::json!({ "edit": out })
+}
+
+/// `analysed_key` came after version 1 was set, as an additive field: an
+/// outcome written before it reads with `None`.
+#[test]
+fn an_added_written_before_analysed_key_reads_without_it() {
+    let mut value = serde_json::to_value(AddOutcome::Added(added_full())).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("analysed_key")
+        .unwrap();
+    let back: AddOutcome = serde_json::from_value(value).unwrap();
+    let want = Added {
+        analysed_key: None,
+        ..added_full()
+    };
+    assert_eq!(back, AddOutcome::Added(want));
 }
 
 #[test]

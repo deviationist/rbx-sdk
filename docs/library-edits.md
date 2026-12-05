@@ -160,6 +160,29 @@ that the track keeps it. No `djmdKey` row is made for an analysed key,
 except in a library whose table is empty, which gets the analysis's own
 name.
 
+**The analysed key's own names** are in `analysed_key`: `{ classic, camelot }`,
+the key the analysis found as upstream's analysis crate names it
+(`rbl_analysis::key::MusicalKey`: its `name`, classic with flats except
+`F#`, such as `Dbm`; its `camelot()`, such as `12A`). They are upstream's own
+names, passed through, not the SDK's: the pair upstream's app names a found
+key by, and writes into the file's key tag after an analysis (with
+"Write the value to the ID3 tag" on), one or the other by the key display
+format: the classic name under Classic, the default, and the Camelot code
+under Alphanumeric. A consumer that writes the key tag after an add
+(`write_key`, `tags.md`) takes the one its display format names, and so
+writes what upstream writes. `analysed_key` is there whenever the analysis
+found a key, whether a row took it or not (`no_matching_row` included), and
+`null` when it found none (`not_detected`) and for the row alone.
+
+`key` is another thing: the name of the track's row as read back, in
+whatever notation the library names it, so not necessarily what upstream
+writes under either display format. For an A minor track `analysed_key` is
+`{ classic: "Am", camelot: "8A" }` in every library, while `key` is `Am`,
+`8A`, `1m` (Open Key) or whatever the row is called; for B flat minor a
+library's `A#m` row gives `key` `A#m` where upstream's classic name is
+`Bbm`. When the tag's key stays on the track (*A key tag* below), `key` is
+the tag's and `analysed_key` still the analysis's.
+
 **A key tag** whose key the library has in no notation gets one row, as
 rekordbox's own import does, named in the library's notation (`N`). A key
 the library has, in any notation, gets no new row. Upstream's import uses

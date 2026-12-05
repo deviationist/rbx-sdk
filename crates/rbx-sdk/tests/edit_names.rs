@@ -1,18 +1,18 @@
-//! Keys on an add: the analysed key in the library's own notation, and a
-//! key tag new to the library made as a row in that notation, with no
-//! extra `djmdKey` row in any case. Feature `write`; fixture libraries and
-//! generated audio in temp folders.
+//! Keys on an add: the analysed key in the library's own notation (and in
+//! upstream's own names, `analysed_key`), and a key tag new to the library
+//! made as a row in that notation, with no extra `djmdKey` row in any case.
+//! Feature `write`; fixture libraries and generated audio in temp folders.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod edit_common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use edit_common::{added, click_a_minor_wav, granted, key_names, library, refused, row_only, Lib};
 use rbx_sdk::testing::id3_raw::{mp3_with_tag, Tag};
 use rbx_sdk::testing::LibrarySpec;
-use rbx_sdk::{add_track, AddRefusalReason, KeyNoteReason};
+use rbx_sdk::{add_track, AddRefusalReason, AnalysedKey, KeyNoteReason};
 
 /// The default library with its tracks' keys taken from `keys` in turn.
 fn keyed(keys: &[&str]) -> LibrarySpec {
@@ -25,6 +25,21 @@ fn keyed(keys: &[&str]) -> LibrarySpec {
 
 const CLASSIC: [&str; 4] = ["Am", "Gm", "Dm", "Em"];
 const CAMELOT: [&str; 4] = ["8A", "6A", "7A", "9A"];
+/// The same keys in Open Key (`1m` is A minor).
+const OPEN_KEY: [&str; 4] = ["1m", "11m", "12m", "2m"];
+
+/// Upstream's own names for the key of the file at `path`: its decoder,
+/// its detection as the add's key step runs it, and the names its
+/// `MusicalKey` gives (`name`, `camelot()`), the pair its app writes into a
+/// file's key tag after an analysis.
+fn upstream_names(path: &Path) -> AnalysedKey {
+    let audio = rbl_audio::decode_mono(path, None).unwrap();
+    let key = rbl_analysis::key::detect_key(&audio.samples, audio.sample_rate).unwrap();
+    AnalysedKey {
+        camelot: key.camelot(),
+        classic: key.name,
+    }
+}
 
 /// An MP3 whose ID3 `TKEY` says `key`.
 fn tagged(lib: &Lib, name: &str, key: &str) -> PathBuf {
@@ -60,6 +75,24 @@ fn an_analysed_key_goes_to_the_row_of_the_same_key_in_any_notation() {
     }
 }
 
+/// `key` is the row's name, in whatever notation the row uses;
+/// `analysed_key` is upstream's own names for the key found, whatever the
+/// row is called.
+#[test]
+fn the_analysed_key_is_upstreams_names_whatever_the_row_is_called() {
+    for (keys, row) in [(&CLASSIC, "Am"), (&CAMELOT, "8A"), (&OPEN_KEY, "1m")] {
+        let lib = library(&keyed(keys));
+        let local = click_a_minor_wav(&lib.audio.join("am.wav"), 120.0, 20.0);
+        let a = added(add_track(&lib.master, &local, &granted(None)));
+        assert_eq!(a.key.as_deref(), Some(row), "{keys:?}: {a:?}");
+        let names = a.analysed_key.unwrap();
+        assert_eq!(names, upstream_names(&local), "{keys:?}");
+        if *keys != CLASSIC {
+            assert_ne!(names.classic, row, "{keys:?}");
+        }
+    }
+}
+
 #[test]
 fn an_analysed_key_with_no_row_is_left_out_and_said_why() {
     let lib = library(&keyed(&["Gm", "Dm", "Em"]));
@@ -70,6 +103,10 @@ fn an_analysed_key_with_no_row_is_left_out_and_said_why() {
     let note = a.key_note.unwrap();
     assert_eq!(note.reason, KeyNoteReason::NoMatchingRow);
     assert_eq!(note.detected.as_deref(), Some("Am"));
+    // The analysis found the key, so its names are there with no row.
+    let names = a.analysed_key.unwrap();
+    assert_eq!(names, upstream_names(&local));
+    assert_eq!(note.detected, Some(names.classic));
     rows_are(&lib, &before, &[]);
 }
 
