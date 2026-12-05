@@ -257,7 +257,7 @@ upstream's:
 | `play_count` | `set_field_with_undo` | `DJPlayCount` | 0 to 999,999; empty is 0 (rekordbox's Reset DJ Play Count is `0`) |
 | `key` | `set_field_with_undo` | `KeyID` | the exact name of a `djmdKey` row the library has, trimmed; empty clears to NULL. No row is made |
 | `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 stars |
-| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); empty clears to NULL |
+| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written |
 | `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
 
 `EditField::column` names the column, `EditField::parse` and `as_str` the
@@ -265,13 +265,32 @@ upstream's:
 
 The SDK checks only what it needs to pick the call: `rating` must be a whole
 number that fits upstream's argument (spaces around it are trimmed), and
-`color` must be empty or `1` to `8` (trimmed), which upstream's crate does
-not check (it stores any text) but its app never sends otherwise. Every
-other rule is upstream's, and its refusal message is passed through
+`color` must be empty, `0` or `1` to `8` (trimmed), which upstream's crate
+does not check (it stores any text) but its app never sends otherwise (its
+colour picker offers `"0"` and `1` to `8`). Every other rule is upstream's,
+and its refusal of a value is passed through with its message
 (`"abc" is not a whole number`, `10000 is outside 0 to 9999`,
 `6 is not a rating between 0 and 5`). A key name the library does not have,
 in any spelling (`gm` for `Gm`, `9A`, `A minor`), is refused as upstream
 refuses it, and the message lists the library's key names.
+
+Upstream gives one error for every refusal (`WriteRefused`), so the SDK
+tells a refusal of the value from any other by its message: only these, and
+only from the fields whose call gives them, are `invalid_value`. Each is
+pinned against upstream's source, so an upstream that rewords one fails the
+SDK's tests instead of passing it on as another refusal:
+
+| Fields | Upstream's message (`crates/rbl-db/src/write.rs`) |
+|---|---|
+| `year`, `track_number`, `disc_number`, `play_count` | `<value> is not a whole number`, `<n> is outside 0 to <max>` (`parse_number`) |
+| `rating` | `<stars> is not a rating between 0 and 5` (`set_rating`) |
+| `key` | `<name> is not a key the library knows; ...` (`touch_key`) |
+
+Any other refusal, on any field (the title, lyricist, reference, colour and
+comment calls refuse no value), is `failed`, `internal`, with upstream's
+message and `library_changed: true`: it may come from inside upstream's
+transaction (its update counter's check is one), so the SDK does not take it
+for a refusal before any write.
 
 The `*_with_undo` calls are used because they are what upstream's app calls,
 and they carry rekordbox's rule that **a track already showing the value is
@@ -295,27 +314,30 @@ Refused before anything is written:
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
 | `not_at_rest` | the library is in use (*The target*) |
 | `target_unsafe` | *The target* |
-| `not_found` | no live track has the id (looked up as given) |
-| `invalid_value` | upstream refuses the value (its message), or `rating` is not a number, or `color` is not empty or `1` to `8` |
+| `not_found` | the id is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy: the library reads address a track by its id as a number, so such an edit could not be read back); or no live track has the id (looked up as given, after the writer opens the copy and before any write) |
+| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8` |
 
 The steps, in order. The library does not change before step 6; every
 refusal comes before it. From step 6 on, a failure is `failed` with
 `library_changed: true`: discard the copy.
 
 1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
-2. The target (*The target*).
+2. The target (*The target*). Then the id: one that is not a number in its
+   own decimal spelling (`10001`, not `010001`, ` 10001` or `x-1`) is
+   `refused`, `not_found`, before anything is opened for writing.
 3. Upstream's `Writer` on the copy, automatic backups off.
 4. The id is not a live track (`Writer::has_track`, the id as given):
-   `refused`, `not_found`. Upstream's app passes such an id over; the SDK
-   says so.
+   `refused`, `not_found`. This is after the writer opens the copy and
+   before any write. Upstream's app passes such an id over; the SDK says so.
 5. Before, in the writer's own session: the track's title and stored path,
    the field as the track details show it (from upstream's details, the
-   colour named as the library reads name it), and the column as stored
-   with the row's `rb_local_usn` and `updated_at`.
-6. The upstream call (the table above). Its refusal (`WriteRefused`) is
-   `refused`, `invalid_value`, with upstream's message: on these paths
-   upstream refuses before its transaction. Any other error is `failed`,
-   `library_changed: true`.
+   colour named by upstream's index, `rbl_index::Library::color_name`), and
+   the column as stored with the row's `rb_local_usn` and `updated_at`.
+6. The upstream call (the table above). Its refusal of the value (the pinned
+   messages, above) is `refused`, `invalid_value`, with upstream's message;
+   upstream makes those before it writes anything. Any other refusal is
+   `failed`, `internal`, with upstream's message, and any other error is
+   `failed`; both with `library_changed: true`.
 7. After, in the same session: `changed` (the edit upstream returned is not
    empty), the field as shown, the column as stored.
 8. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain.
@@ -331,6 +353,20 @@ Every upstream call is guarded: a panic in one is `failed` (`internal`),
 with `library_changed` as that step knows it. A panic anywhere else is
 caught too, as `failed` with `library_changed: true`. Nothing unwinds out of
 `edit_track`.
+
+### Several edits on one copy
+
+Each call opens, writes and reads back the copy on its own, so a caller
+applies several edits as several calls, in order (rb applies a selection
+field by field and track by track). Between them:
+
+- a `refused` outcome left the copy as it was. One about a track or a value
+  (`not_found`, `invalid_value`) lets the next edit be tried; one about the
+  copy (`not_at_rest`, `target_unsafe`, or a reason added later) stops the
+  run;
+- **any `failed` outcome stops the run**: what failed is not known to be a
+  track's or a value's alone. With `library_changed: true` the copy may hold
+  a partial edit and is to be discarded too; with `false` it is as it was.
 
 The outcome (`json-shape.md`, *Edit outcome*) gives the field before and
 after as the track details show it (a name, a number, the colour's name in

@@ -280,7 +280,8 @@ fn the_same_value_again_writes_nothing() {
 }
 
 /// Each empty value as upstream defines it: a reference points at `""`, a
-/// number is 0, a key and a colour are NULL, text is stored empty.
+/// number is 0, a key is NULL, the colour is `"0"` (No Color, as upstream's
+/// app sends it), text is stored empty.
 #[test]
 fn each_empty_value_is_upstreams() {
     let lib = library(&LibrarySpec::default());
@@ -317,7 +318,7 @@ fn each_empty_value_is_upstreams() {
         (EditField::PlayCount, int(0), int(0)),
         (EditField::Key, None, None),
         (EditField::Rating, int(0), int(0)),
-        (EditField::Color, None, None),
+        (EditField::Color, None, text("0")),
         (EditField::Comment, None, text("")),
     ];
     let artists = live_rows(&lib.copy(), "djmdArtist");
@@ -427,13 +428,14 @@ fn keys_by_exact_name() {
 }
 
 /// Every refusal leaves the copy's bytes as they were: upstream's own (with
-/// its message), the SDK's two, and an id that is not a live track.
+/// its message), the SDK's two, an id that is not a live track, and one
+/// that is not a number as the library reads spell it.
 #[test]
 fn refusals_change_nothing() {
     let lib = library(&LibrarySpec::default());
     let options = edit_granted(None);
     let before = lib.state();
-    let cases: [(&str, EditField, &str, EditRefusalReason, &str); 14] = [
+    let cases: [(&str, EditField, &str, EditRefusalReason, &str); 16] = [
         (
             TRACK,
             EditField::Year,
@@ -507,7 +509,7 @@ fn refusals_change_nothing() {
         (
             TRACK,
             EditField::Color,
-            "0",
+            "00",
             EditRefusalReason::InvalidValue,
             "is not a colour",
         ),
@@ -519,18 +521,32 @@ fn refusals_change_nothing() {
             "no live track has the id `424242`",
         ),
         (
+            "0",
+            EditField::Genre,
+            "Techno",
+            EditRefusalReason::NotFound,
+            "no live track has the id `0`",
+        ),
+        (
             "",
             EditField::Genre,
             "Techno",
             EditRefusalReason::NotFound,
-            "no live track",
+            "is not a number",
         ),
         (
             " 10001",
             EditField::Genre,
             "Techno",
             EditRefusalReason::NotFound,
-            "no live track",
+            "is not a number",
+        ),
+        (
+            "010001",
+            EditField::Genre,
+            "Techno",
+            EditRefusalReason::NotFound,
+            "is not a number",
         ),
     ];
     for (id, field, value, reason, says) in cases {
@@ -612,6 +628,85 @@ fn the_target_guards_and_a_library_in_use() {
     assert_eq!(lib.state(), before, "the library is untouched");
 }
 
+/// No Color is `"0"`, as upstream's app sends it, never NULL: empty or `0`
+/// clears a colour to `"0"`, and a track whose colour is NULL already shows
+/// none, so it is not written.
+#[test]
+fn no_color_is_zero_as_upstreams_app_sends_it() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    // "Sunrise Groove" has no colour: NULL in the fixture.
+    let nulled = "10000";
+    assert_eq!(row(&lib.copy(), nulled)["ColorID"], None);
+    for value in ["", "0", " 0 "] {
+        let e = edited(edit_track(
+            &lib.master,
+            nulled,
+            &set(EditField::Color, value),
+            &options,
+        ));
+        assert!(!e.changed, "{value:?}");
+        assert_eq!((e.before.clone(), e.after.clone()), (None, None));
+        assert_eq!(e.stored_after, None, "{value:?}: NULL stays");
+    }
+    for value in ["0", "3", ""] {
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Color, value),
+            &options,
+        ));
+        assert!(e.changed, "{value:?}");
+        let id = if value.is_empty() { "0" } else { value };
+        assert_eq!(e.stored_after, text(id), "{value:?}");
+        assert_eq!(
+            e.after,
+            if id == "0" { None } else { text("Orange") },
+            "{value:?}"
+        );
+        still_opens(&lib);
+    }
+}
+
+/// A track whose id is not a number cannot be read back through the library
+/// reads, so it is refused `not_found` before upstream's writer opens the
+/// copy, with the copy's bytes as they were.
+#[test]
+fn an_id_that_is_not_a_number_is_refused_before_the_writer() {
+    let lib = library(&LibrarySpec::default());
+    let location = rbl_db::LibraryLocation {
+        master_db: lib.master.clone(),
+        share_root: lib.share.clone(),
+        passphrase: rbx_sdk::testing::FIXTURE_PASSPHRASE.to_string(),
+        is_real_install: false,
+    };
+    rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite)
+        .unwrap()
+        .connection()
+        .execute_batch("UPDATE djmdContent SET ID = 'x-1' WHERE ID = '10011';")
+        .unwrap();
+    let before = lib.state();
+    let r = edit_refused(edit_track(
+        &lib.master,
+        "x-1",
+        &set(EditField::Genre, "Techno"),
+        &edit_granted(None),
+    ));
+    assert_eq!(r.reason, EditRefusalReason::NotFound, "{}", r.message);
+    assert!(r.message.contains("is not a number"), "{}", r.message);
+    assert_eq!(lib.state(), before, "the copy's bytes are as they were");
+    // The other tracks are still edited.
+    assert!(
+        edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Genre, "Techno"),
+            &edit_granted(None),
+        ))
+        .changed
+    );
+}
+
 /// An edit writes no share folder, so it needs none, and makes none.
 #[test]
 fn no_share_folder_is_needed_or_made() {
@@ -680,6 +775,15 @@ fn only_what_an_edit_may_change_changes() {
     fs::create_dir_all(lib.share.join("PIONEER/Artwork")).unwrap();
     fs::write(lib.share.join("PIONEER/Artwork/keep.jpg"), b"art").unwrap();
     let share = edit_common::files_under(&lib.share);
+    let listing = || {
+        let mut names: Vec<String> = fs::read_dir(lib.folder())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(listing(), ["master.db", "share"]);
     let options = edit_granted(None);
     for (field, value, lookup) in [
         (EditField::Genre, "Brand New Genre", Some("djmdGenre")),
@@ -697,6 +801,9 @@ fn only_what_an_edit_may_change_changes() {
         let registry = rows_by_id_any(&start, "agentRegistry", "registry_id");
 
         assert!(edited(edit_track(&lib.master, TRACK, &set(field, value), &options)).changed);
+        // The target's folder lists as it did: no backup folder (automatic
+        // backups are off), no companion file, nothing else left beside it.
+        assert_eq!(listing(), ["master.db", "share"], "{field}");
         let copy = still_opens(&lib);
         assert_eq!(tables_but(&copy, &skip), others, "{field}");
         let now = rows_by_id(&copy, "djmdContent");

@@ -4,7 +4,9 @@
 //! The steps are `docs/library-edits.md` (*Editing a field*), numbered as
 //! there. The library does not change before step 6, and every refusal is
 //! made before it; from step 6 on a failure is `failed` with
-//! `library_changed: true`.
+//! `library_changed: true`. Upstream's refusals of a value are told apart
+//! by their messages, each pinned against upstream's source
+//! (`messages_are_upstreams`); any other refusal is a failure.
 //!
 //! Every write is upstream's: `Writer::set_field_with_undo`,
 //! `set_rating_with_undo`, `set_color_with_undo` or `set_comment_with_undo`.
@@ -28,6 +30,21 @@ use crate::library::copy::LibraryCopy;
 use crate::library::model::{LibraryOptions, TrackDetails};
 use crate::library::open::{self, guard};
 use crate::version::EDIT_SCHEMA_VERSION;
+
+// Upstream's refusals of a value (`crates/rbl-db/src/write.rs`), the only
+// ones that are `invalid_value`. Upstream gives one error variant for many
+// causes, so the SDK tells them apart by these parts of the message, each
+// pinned against upstream's source (`messages_are_upstreams`): a bump that
+// rewords one fails the canary's write run instead of passing it as
+// another refusal.
+/// A number field's text that is not a whole number (`parse_number`).
+const NOT_A_WHOLE_NUMBER: &str = " is not a whole number";
+/// A number field's value over its maximum (`parse_number`).
+const OUTSIDE_THE_RANGE: &str = " is outside 0 to ";
+/// A rating above 5 stars (`set_rating`).
+const NOT_A_RATING: &str = " is not a rating between 0 and 5";
+/// A key name no live `djmdKey` row has (`touch_key`).
+const NOT_A_KEY: &str = " is not a key the library knows";
 
 /// Why the edit stopped.
 #[derive(Debug)]
@@ -177,6 +194,23 @@ fn check_target(master_db: &Path, installed: &[PathBuf]) -> Result<(), Stop> {
     })
 }
 
+/// Step 2, then the id: a number in its own decimal spelling, as the
+/// library reads address a track (upstream's index keys a row by its id
+/// parsed as a number). Another id could be edited but not read back, so it
+/// is refused before upstream's writer opens the copy.
+fn check_id(id: &str) -> Result<(), Stop> {
+    if id.parse::<u64>().is_ok_and(|n| n.to_string() == id) {
+        return Ok(());
+    }
+    Err(refuse(
+        EditRefusalReason::NotFound,
+        format!(
+            "the id `{id}` is not a number: the library reads cannot address such a track, so \
+             the edit could not be read back"
+        ),
+    ))
+}
+
 /// The upstream call a field goes through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpstreamCall {
@@ -225,26 +259,43 @@ fn stars(value: &str) -> Result<u8, Stop> {
     })
 }
 
-/// A colour for `set_color_with_undo`: empty is none, else one of the ids
-/// 1 to 8 upstream's app offers. Upstream's crate stores any text it is
-/// given; its app never sends anything else.
+/// A colour for `set_color_with_undo`, as upstream's app sends it: `"0"`
+/// for No Color (empty or `0` given), else one of the ids 1 to 8. The app
+/// never sends NULL and nothing else (its colour picker's values,
+/// `COLOR_CHOICES`); upstream's crate stores any text it is given.
 fn colour(value: &str) -> Result<Option<&str>, Stop> {
     match value.trim() {
-        "" => Ok(None),
+        "" | "0" => Ok(Some("0")),
         id @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") => Ok(Some(id)),
         _ => Err(refuse(
             EditRefusalReason::InvalidValue,
             format!(
                 "`{value}` is not a colour: one of the ids 1 to 8 (named in the library's \
-                 djmdColor), or empty for none"
+                 djmdColor), or 0 or empty for none"
             ),
         )),
     }
 }
 
+/// Whether upstream's refusal `message`, from `field`'s call, is its
+/// refusal of the value: the pinned messages, each only for the fields
+/// whose call gives it. Upstream makes these before it writes anything.
+fn refuses_the_value(field: EditField, message: &str) -> bool {
+    match field {
+        EditField::Year | EditField::TrackNumber | EditField::DiscNumber | EditField::PlayCount => {
+            message.ends_with(NOT_A_WHOLE_NUMBER) || message.contains(OUTSIDE_THE_RANGE)
+        }
+        EditField::Rating => message.ends_with(NOT_A_RATING),
+        EditField::Key => message.contains(NOT_A_KEY),
+        _ => false,
+    }
+}
+
 /// Step 6: the upstream call. Gives whether upstream wrote the row (the
-/// edit it returned is not empty). Its refusal is `invalid_value`, with its
-/// message: on these paths upstream refuses before its transaction.
+/// edit it returned is not empty). Its refusal of the value (the pinned
+/// messages) is `invalid_value`, with its message. Any other refusal may
+/// come from inside its transaction (the update counter's), so it is
+/// `failed`, `internal`, with `library_changed: true`.
 fn call(writer: &mut Writer, id: &str, edit: &FieldEdit) -> Result<bool, Stop> {
     let value = edit.value.as_str();
     let what = format!("editing the {}", edit.field);
@@ -262,7 +313,7 @@ fn call(writer: &mut Writer, id: &str, edit: &FieldEdit) -> Result<bool, Stop> {
     };
     match result.map_err(|e| fail_library(&e, true))? {
         Ok((_, track_edit)) => Ok(!track_edit.is_empty()),
-        Err(rbl_db::DbError::WriteRefused(message)) => {
+        Err(rbl_db::DbError::WriteRefused(message)) if refuses_the_value(edit.field, &message) => {
             let message = if edit.field == EditField::Key {
                 with_key_names(writer.library(), message)
             } else {
@@ -270,6 +321,11 @@ fn call(writer: &mut Writer, id: &str, edit: &FieldEdit) -> Result<bool, Stop> {
             };
             Err(refuse(EditRefusalReason::InvalidValue, message))
         }
+        Err(rbl_db::DbError::WriteRefused(message)) => Err(fail(
+            ErrorKind::Internal,
+            format!("{what}: upstream refused: {message}"),
+            true,
+        )),
         Err(e) => Err(fail_db(&what, &e, true)),
     }
 }
@@ -346,17 +402,17 @@ fn shown_in_session(
         EditField::Key => some_text(&d.key),
         EditField::Rating => Some(FieldValue::Integer(i64::from(d.rating))),
         EditField::Color => {
-            // As the index reads `ColorID`: a number (text trimmed, a real
-            // truncated), 0 for none.
-            let id = d.color.trim().parse::<f64>().unwrap_or(0.0);
-            if id >= 1.0 && id.is_finite() {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let id = id.min(255.0) as usize;
-                let names = read::colour_names(lib)?;
-                names.get(id - 1).and_then(|name| some_text(name))
-            } else {
-                None
-            }
+            // Upstream writes the id as its decimal text, `0` for none; the
+            // name is the index's (`color_name`: the library's own, else the
+            // stock one; empty for 0 and anything outside the eight).
+            let id = d.color.trim().parse::<u32>().unwrap_or(0);
+            let names = guard("reading the colour names", || {
+                rbl_index::read_color_names(lib)
+            })?
+            .map_err(read::unreadable)?;
+            let mut index = rbl_index::Library::default();
+            index.set_color_names(names);
+            some_text(index.color_name(id))
         }
         EditField::Comment => some_text(&d.comment),
     })
@@ -563,6 +619,7 @@ fn run(
     installed: &[PathBuf],
 ) -> Result<Edited, Stop> {
     check_target(master_db, installed)?;
+    check_id(id)?;
     let written = write(master_db, id, edit, options.passphrase.as_ref())?;
     let (local_path, mapped) = read_back(master_db, id, edit.field, options, &written)?;
     Ok(Edited {
@@ -668,10 +725,13 @@ mod tests {
                 })
             ));
         }
-        assert_eq!(colour("").ok(), Some(None));
-        assert_eq!(colour("  ").ok(), Some(None));
+        // No Color is "0", as upstream's app sends it; never NULL.
+        assert_eq!(colour("").ok(), Some(Some("0")));
+        assert_eq!(colour("  ").ok(), Some(Some("0")));
+        assert_eq!(colour(" 0 ").ok(), Some(Some("0")));
         assert_eq!(colour(" 3 ").ok(), Some(Some("3")));
-        for bad in ["0", "9", "03", "pink", "-1"] {
+        assert_eq!(colour("8").ok(), Some(Some("8")));
+        for bad in ["9", "03", "00", "pink", "-1", "1.0"] {
             assert!(matches!(
                 colour(bad),
                 Err(Stop::Refused {
@@ -679,6 +739,115 @@ mod tests {
                     ..
                 })
             ));
+        }
+    }
+
+    /// Only an id in its own decimal spelling is taken: the library reads
+    /// key a track by its id as a number.
+    #[test]
+    fn an_id_must_be_a_number_as_the_reads_spell_it() {
+        for good in ["0", "10001", "18446744073709551615"] {
+            assert!(check_id(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            " 10001",
+            "10001 ",
+            "010001",
+            "+1",
+            "-1",
+            "x-1",
+            "1e3",
+            "18446744073709551616",
+        ] {
+            let Err(Stop::Refused { reason, message }) = check_id(bad) else {
+                panic!("{bad:?} taken");
+            };
+            assert_eq!(reason, EditRefusalReason::NotFound);
+            assert!(message.contains("is not a number"), "{message}");
+        }
+    }
+
+    /// Only the pinned messages, from the calls that give them, are the
+    /// value's refusal; anything else upstream refuses is a failure.
+    #[test]
+    fn only_the_pinned_refusals_are_the_values() {
+        let value = [
+            (EditField::Year, "\"abc\" is not a whole number"),
+            (EditField::TrackNumber, "10000 is outside 0 to 9999"),
+            (EditField::DiscNumber, "1000 is outside 0 to 999"),
+            (EditField::PlayCount, "\"1.5\" is not a whole number"),
+            (EditField::Rating, "6 is not a rating between 0 and 5"),
+            (
+                EditField::Key,
+                "\"9A\" is not a key the library knows; a new djmdKey row needs its Seq \
+                 explained by a diff recording",
+            ),
+        ];
+        for (field, message) in value {
+            assert!(refuses_the_value(field, message), "{field}: {message}");
+        }
+        let other = [
+            (EditField::Year, "missing or duplicate local update counter"),
+            (EditField::Key, "missing or duplicate local update counter"),
+            (EditField::Rating, "\"abc\" is not a whole number"),
+            (EditField::Title, "\"abc\" is not a whole number"),
+            (EditField::Genre, "\"9A\" is not a key the library knows"),
+            (EditField::Color, "6 is not a rating between 0 and 5"),
+            (EditField::Comment, "10000 is outside 0 to 9999"),
+            (
+                EditField::Artist,
+                "djmdArtist.ArtistID is not a writable reference",
+            ),
+        ];
+        for (field, message) in other {
+            assert!(!refuses_the_value(field, message), "{field}: {message}");
+        }
+    }
+
+    /// Every message part the SDK tells upstream's value refusals apart by
+    /// is in upstream's source, in the format string that makes it. The
+    /// refusals a fixture can produce are also pinned by behaviour
+    /// (`tests/edit_upstream_pins.rs`). rbl-db is found as `tests/pins.rs`
+    /// finds upstream: `cargo metadata --offline`.
+    #[test]
+    fn messages_are_upstreams() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let out = std::process::Command::new(cargo)
+            .args(["metadata", "--offline", "--format-version", "1"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let meta: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let manifest = meta["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "rbl-db")
+            .expect("rbl-db in the dependency graph")["manifest_path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let source = Path::new(&manifest).parent().unwrap().join("src/write.rs");
+        let text = fs::read_to_string(&source)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", source.display()));
+        for quoted in [
+            format!("\"{{value:?}}{NOT_A_WHOLE_NUMBER}\""),
+            format!("\"{{n}}{OUTSIDE_THE_RANGE}{{max}}\""),
+            format!("\"{{stars}}{NOT_A_RATING}\""),
+            format!("\"{{name:?}}{NOT_A_KEY};"),
+        ] {
+            assert!(
+                text.contains(&quoted),
+                "upstream's {} no longer says {quoted}",
+                source.display()
+            );
         }
     }
 

@@ -1,10 +1,10 @@
 //! Read-only SQL on a library copy for the edit surface: the read-back
 //! (`row_snapshot`, `tables`, `quick_check`), what an add reads before it
 //! writes (live paths, key rows, the stored drives), and what an edit reads
-//! before and after its write (one column as stored, the colour and key
-//! names). The copy's queries run on its own read-only connection; an
-//! edit's before and after run on upstream's writer's connection, between
-//! its writes. Every query only selects; nothing here writes.
+//! before and after its write (one column as stored, the key names). The
+//! copy's queries run on its own read-only connection; an edit's before and
+//! after run on upstream's writer's connection, between its writes. Every
+//! query only selects; nothing here writes.
 
 use super::model::{FieldValue, RowSnapshot, TableDump};
 use super::names::{KeyRow, LibraryKeys};
@@ -316,42 +316,6 @@ pub(crate) fn stored_column(
         rb_local_usn: text(row, 2),
         updated_at: text(row, 3),
     })
-}
-
-/// The track colours' names, ids 1 to 8, as the library reads name them
-/// (upstream's index, `rbl_index::Library::color_name`): the live
-/// `djmdColor` row's `Commnt` when it is not empty, else upstream's stock
-/// name (`rbl_db::COLOR_NAMES`).
-#[cfg_attr(not(feature = "write"), allow(dead_code))]
-pub(crate) fn colour_names(lib: &rbl_db::Library) -> Result<[String; 8], LibraryError> {
-    let mut names: [String; 8] = rbl_db::COLOR_NAMES.map(ToString::to_string);
-    let table = text_rows!(
-        lib.connection(),
-        "SELECT CAST(name AS TEXT) FROM sqlite_master WHERE type = 'table' AND name = 'djmdColor'",
-        (),
-        1
-    )?;
-    if table.is_empty() {
-        return Ok(names);
-    }
-    let rows = text_rows!(
-        lib.connection(),
-        "SELECT CAST(ID AS TEXT), CAST(Commnt AS TEXT) FROM djmdColor WHERE rb_local_deleted = 0",
-        (),
-        2
-    )?;
-    for row in rows {
-        let id = text(&row, 0)
-            .and_then(|id| id.trim().parse::<usize>().ok())
-            .unwrap_or(0);
-        if let (Some(slot), Some(own)) = (
-            id.checked_sub(1).and_then(|at| names.get_mut(at)),
-            text(&row, 1).filter(|n| !n.is_empty()),
-        ) {
-            *slot = own;
-        }
-    }
-    Ok(names)
 }
 
 /// The live `djmdKey` names, distinct, sorted: what a key edit may name.

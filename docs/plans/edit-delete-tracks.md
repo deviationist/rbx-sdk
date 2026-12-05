@@ -87,7 +87,7 @@ moves the `agentRegistry` update counter, in one immediate transaction.
 | Year, track number, disc number, DJ play count | same → `touch_number` `:5279`, `parse_number` `:6297` | `ReleaseYear`, `TrackNo`, `DiscNo`, `DJPlayCount`; empty is 0 | yes | not a whole number; above 9999 (year, track number), 999 (disc), 999,999 (play count) | crate |
 | Key | same → `touch_key` `:5314` | `KeyID`: the `djmdKey` row with exactly that `ScaleName`; empty clears to NULL | yes | a name no `djmdKey` row has (no row is made: its `Seq` is unexplained) | crate |
 | Rating | `set_rating_with_undo` `:3757` → `set_rating` `:3745` | `Rating`, 0 to 5 stars | yes | above 5 | crate |
-| Colour | `set_color_with_undo` `:3821` → `set_color` `:3810` | `ColorID`; none is NULL | yes | nothing (the app offers the ids 1 to 8, and none) | crate |
+| Colour | `set_color_with_undo` `:3821` → `set_color` `:3810` | `ColorID`, as text; the app's No Color is `"0"` (never NULL, which reads the same, so a NULL track already shows it) | yes | nothing (the app offers `"0"` and the ids 1 to 8: `COLOR_CHOICES`, `src/views/info/fields.ts:83`; `InfoPanel.tsx:386`) | crate |
 | Comment | `set_comment_with_undo` `:3802` → `set_comment` `:3796` | `Commnt`, as given | yes | — | crate |
 | Key into the file's tag (rekordbox's "Write the value to the ID3 tag") | `rbl_db::key_tag::swap_key` (`crates/rbl-db/src/key_tag.rs:140`), called by the app's `set_track_field` (`src-tauri/src/details.rs:656`) through `write_recorded` (`src-tauri/src/key_tag.rs:104`) | the audio file's `TKEY` (MP3, AIFF) or first `INITIALKEY` (FLAC), for the tracks whose key the edit changed, with the name as edited; after the library | the app's entry puts each file's key back with the library's (#507) | passes over WAV, M4A, a read-only file, a track with no path, a tag it cannot read strictly | **app**, composing crate calls |
 | BPM typed in the info panel | crate: `set_field(Bpm)` → `set_bpm` `:5224` (20 to 400 BPM; the grid retimed into a new analysis folder). The app uses neither: `grid::set_tempo` (`src-tauri/src/grid.rs:650`; 0 or 40 to 499 BPM, its grid editor and grid history) over `set_bpm_metadata` `:3783` and `save_grid_revision_if_current` `:4711` | `BPM`; the `.DAT`, `.EXT`, `.2EX` grid | the app's grid history | the app: more than one track, a locked grid, a grid with tempo changes; `set_field_with_undo` refuses BPM | the app's path is **app only** |
@@ -236,13 +236,15 @@ upstream's (*Edits and deletes*):
 | `play_count` | `set_field_with_undo` | `DJPlayCount` | 0 to 999,999; empty is 0 (Reset DJ Play Count is `0`) |
 | `key` | `set_field_with_undo` | `KeyID` | the exact name of a `djmdKey` row the library has, trimmed; empty clears |
 | `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 |
-| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (their names are the library's `djmdColor`); empty clears |
+| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (their names are the library's `djmdColor`); `0` or empty is No Color, sent as `"0"` as the app sends it |
 | `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
 
 The SDK checks only what it needs to pick the call: `rating` must parse as
-a number, and `color` must be empty or `1` to `8`, which upstream's crate
-does not check but its app never sends otherwise. Every other rule is
-upstream's, and its refusal message is passed through. A key name the
+a number, and `color` must be empty, `0` or `1` to `8`, which upstream's
+crate does not check but its app never sends otherwise. Every other rule is
+upstream's, and its refusal message is passed through. Upstream's
+refusals of a value are told apart by their messages, each pinned against
+upstream's source; any other refusal is a failure (step 6). A key name the
 library does not have is refused, as upstream refuses it, and the message
 lists the library's key names. The `*_with_undo` calls are used because they
 are what upstream's app calls and they carry rekordbox's rule that a track
@@ -256,24 +258,33 @@ Refused before anything is written:
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
 | `not_at_rest` | **the library is in use**: a listing of the copy's folder (taken before any stat) holds a `-wal`, `-shm` or `-journal` of any database, of any size, or rekordbox's own working files (`masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, `master.backup*.db`; names compared ignoring case). Checked before upstream's writer opens the copy, so nothing is opened for writing |
 | `target_unsafe` | `master_db` is not there, is a symlink, is not a regular file, has more than one hard link, or is the installed library |
-| `not_found` | the id is not a live track |
-| `invalid_value` | upstream refuses the value (its message), or `rating` is not a number, or `color` is not empty or `1` to `8` |
+| `not_found` | the id is not a number as the library reads spell it (checked with the target, before upstream's writer opens the copy: such a track could be edited but not read back), or it is not a live track (checked after the writer opens the copy, before any write) |
+| `invalid_value` | upstream refuses the value (its pinned messages), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8` |
 
 Steps, in order. The library does not change before step 6; every refusal
 comes before it.
 
 1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
-2. The target (*The target*).
+2. The target (*The target*). Then the id: one that is not a number in its
+   own decimal spelling (`id.parse::<u64>()` gives it back as given) is
+   `refused`, `not_found`, since the library reads address a track by its
+   id as a number and the edit could not be read back.
 3. Upstream's `Writer` on the copy, automatic backups off.
 4. The id is not a live track (`Writer::has_track`, the id looked up as
-   given): `refused`, `not_found`. Upstream's app passes such an id over;
-   the SDK says so.
+   given): `refused`, `not_found`, after the writer opens the copy and
+   before any write. Upstream's app passes such an id over; the SDK says
+   so.
 5. Before, in the writer's own session: the track's title and stored path,
    the field as the track details show it, the column as stored.
-6. The upstream call. Its `WriteRefused` is `refused`, `invalid_value`, with
-   upstream's message: on these paths upstream refuses before its
-   transaction. Any other error is `failed`, `library_changed: true`
-   (discard the copy).
+6. The upstream call. Its refusal of the value is `refused`,
+   `invalid_value`, with upstream's message: only the pinned messages, for
+   the fields whose call gives them (a number field's `is not a whole
+   number` or `is outside 0 to`, a rating's `is not a rating between 0 and
+   5`, a key's `is not a key the library knows`), which upstream makes
+   before it writes anything. Any other `WriteRefused` (on any field, such
+   as the update counter's, which comes inside upstream's transaction) is
+   `failed`, `internal`, with upstream's message; it and any other error
+   are `library_changed: true` (discard the copy).
 7. After, in the same session: `changed` (the edit upstream returned is not
    empty), the column as stored, the field as shown.
 8. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain.
@@ -475,8 +486,9 @@ rb library edit [OPTIONS] --set <FIELD=VALUE>... (<ID>... | --local-path <PATH>.
 - **When the run stops**: a refusal about one track or value (`not_found`,
   `invalid_value`) lets the next be tried. A refusal about the copy
   (`not_at_rest`, `target_unsafe`, or a reason the SDK adds later) stops the
-  run, and so does a failure with `library_changed: true` (discard the
-  copy). A closed output stops it as it stops `rb library add`.
+  run, and so does any failure; one with `library_changed: true` also means
+  the copy is to be discarded (`library-edits.md`, *Several edits on one
+  copy*). A closed output stops it as it stops `rb library add`.
 
 ```
 rb library delete [OPTIONS] (<ID>... | --local-path <PATH>...)
@@ -748,7 +760,8 @@ review. R1 can start on E1's merge commit while E2 is built.
 1. **A field's rules come from upstream's app as much as its crate.** The
    crate writes any colour id and any title on any number of tracks; the
    app limits both. The SDK takes the app's limits where it must choose
-   (colour 1 to 8, title one track in rb), and says so.
+   (colour `0` to `8`, `0` for none and never NULL; title one track in
+   rb), and says so.
 2. **Lookup rows**: a new artist, album, genre or label name makes a row
    that stays when the track is edited again, as upstream leaves it. The
    diff counts them.

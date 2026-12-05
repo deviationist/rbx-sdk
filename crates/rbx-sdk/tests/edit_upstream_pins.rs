@@ -486,6 +486,47 @@ fn the_empty_values_and_the_lookup_rows() {
     );
 }
 
+/// No Color as upstream's app sends it: `set_color_with_undo(Some("0"))`
+/// stores the text `0`, and a track whose `ColorID` is NULL already shows
+/// it, so it is not written.
+#[test]
+fn no_colour_is_stored_as_zero_and_null_already_shows_it() {
+    let lib = library(&LibrarySpec::default());
+    // "Sunrise Groove" has no colour: NULL in the fixture.
+    assert_eq!(row(&lib, "10000")["ColorID"], None);
+    let before = tables_but(&lib.copy(), &[]);
+    let (changed, edit) = call(&lib, "10000", Call::Color(Some("0"))).unwrap();
+    assert_eq!(changed.rows, 0);
+    assert!(edit.is_empty());
+    assert_eq!(tables_but(&lib.copy(), &[]), before);
+
+    let (changed, edit) = call(&lib, TRACK, Call::Color(Some("0"))).unwrap();
+    assert_eq!(changed.rows, 1);
+    assert!(!edit.is_empty());
+    assert_eq!(row(&lib, TRACK)["ColorID"].as_deref(), Some("0"));
+    // Stored as text, as given: `0`, not an integer and not NULL.
+    let location = rbl_db::LibraryLocation {
+        master_db: lib.master.clone(),
+        share_root: lib.share.clone(),
+        passphrase: FIXTURE_PASSPHRASE.into(),
+        is_real_install: false,
+    };
+    let db = rbl_db::Library::open(location, rbl_db::OpenMode::ReadOnly).unwrap();
+    let kind: String = db
+        .connection()
+        .query_row(
+            "SELECT typeof(ColorID) FROM djmdContent WHERE ID = ?1",
+            [TRACK],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "text");
+    drop(db);
+    // Once "0", "0" again is not written.
+    let (changed, edit) = call(&lib, TRACK, Call::Color(Some("0"))).unwrap();
+    assert_eq!((changed.rows, edit.is_empty()), (0, true));
+}
+
 /// A key is looked up by its exact `ScaleName` among the live rows; any
 /// other name is refused and no `djmdKey` row is made.
 #[test]

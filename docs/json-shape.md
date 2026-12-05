@@ -446,7 +446,7 @@ One per `edit_track` call; `status` is `edited`, `refused` or `failed`.
 |---|---|
 | `edited` | below |
 | `refused` | `schema_version`, `id`, `field`, `value` (both as given), `reason`, `message` |
-| `failed` | `schema_version`, `id`, `field`, `value`, `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy) |
+| `failed` | `schema_version`, `id`, `field`, `value`, `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy). Any `failed` stops a run of edits on the copy (`library-edits.md`, *Several edits on one copy*) |
 
 `reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`,
 `not_found`, `invalid_value`. The set may grow (the Rust enum is

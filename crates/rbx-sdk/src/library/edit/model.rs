@@ -566,11 +566,12 @@ pub enum EditRefusalReason {
     /// The library is in use: its folder holds a `-wal`, `-shm` or
     /// `-journal`, or rekordbox's other library files.
     NotAtRest,
-    /// No live track has the id.
+    /// The id is not a number in its own decimal spelling (the library
+    /// reads could not read the edit back), or no live track has it.
     NotFound,
-    /// Upstream refuses the value (its message), or the SDK cannot pick the
-    /// call for it (a rating that is not a number, a colour that is not
-    /// empty or 1 to 8).
+    /// Upstream refuses the value (its pinned messages), or the SDK cannot
+    /// pick the call for it (a rating that is not a number, a colour that
+    /// is not empty, 0 or 1 to 8).
     InvalidValue,
 }
 
@@ -616,7 +617,8 @@ pub struct EditFailure {
     pub value: String,
     pub error: ErrorInfo,
     /// True once upstream's call has started: the library copy may have
-    /// been changed and should be discarded.
+    /// been changed and should be discarded. Any failure stops a run of
+    /// edits on the copy, either way.
     pub library_changed: bool,
 }
 
