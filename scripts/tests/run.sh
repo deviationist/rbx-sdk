@@ -995,6 +995,7 @@ case_rekordbox_tests_and_sets() {
   eq "$(calls 'cargo test --locked -p rbx-sdk |')" 1 "plain test run once"
   eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support |')" 1 "rekordbox test run once"
   eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support,write --lib --test write_access --test write_access_no_events --test edit_add ')" 1 "the write run once: the library, access and edit tests"
+  eq "$(calls ' --test edit_upstream_pins --test edit_track --test edit_track_no_events --test edit_delete --test edit_delete_no_events --test schema_edit ')" 1 "the write run has the field edit and removal tests"
   eq "$(calls 'compare set=')" 4 "default+rbxport compared for control and candidate"
   hasnt "$(cat "$T/ctl/calls.log")" "set=library" "no library compare without a baseline"
   # only the second test run fails
