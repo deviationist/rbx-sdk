@@ -5,11 +5,15 @@
 //! [`AnalyzeOptions`]. The JSON shape is described in `docs/json-shape.md`.
 //!
 //! With the cargo feature `rekordbox` (off by default; it builds `SQLCipher`),
-//! the `tags` module reads audio-file tags and the `library` module reads a
-//! copy of a `master.db`. Everything that can write sits behind a second
-//! feature, `write` (off by default, not implied by `rekordbox`), and every
-//! write call also needs [`AccessMode::ReadWrite`] in its options: see
-//! `docs/access.md`.
+//! the `tags` module reads audio-file tags (and the musical key in a file's
+//! tag, `read_key`) and the `library` module reads a copy of a `master.db`.
+//! Everything that can write sits behind a second feature, `write` (off by
+//! default, not implied by `rekordbox`), and every write call also needs
+//! [`AccessMode::ReadWrite`] in its options: see `docs/access.md`.
+//!
+//! The one tag the SDK writes is the musical key (`write_key`, `swap_key`,
+//! feature `write`), through upstream's key-tag writer, as rekordbox's "Write
+//! the value to the ID3 tag" does (`docs/tags.md`).
 //!
 //! [`path_map`] has the library-path to local-path map ([`PathMap`]), in
 //! both directions, and the lexical normaliser ([`normalize`]) every path
@@ -72,11 +76,12 @@ pub use path_map::{is_cwd_relative, normalize, LibraryPathFor, MappedPath, PathM
 pub use serde::Serialize;
 #[cfg(feature = "rekordbox")]
 pub use tags::{
-    read_artwork, read_tags, read_tags_files, TagChanges, TagField, TagValue, TagsOutcome,
-    TagsRead, WriteOptions, WriteOutcome,
+    read_artwork, read_key, read_tags, read_tags_files, KeyRead, KeyReadOutcome, KeyRefusal,
+    KeyRefusalReason, KeySkipped, KeyWriteOptions, KeyWriteOutcome, KeyWritten, TagField,
+    TagsOutcome, TagsRead,
 };
 #[cfg(feature = "write")]
-pub use tags::{write_tags, write_tags_files};
+pub use tags::{swap_key, write_key};
 pub use version::{
     EDIT_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION, SCHEMA_VERSION, SDK_VERSION, TAGS_SCHEMA_VERSION,
     UPSTREAM_TAG,

@@ -14,7 +14,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// The JSON schema version of the tag surface (`tags`, feature `rekordbox`).
 /// Each surface has its own version: a breaking change bumps only its own.
-pub const TAGS_SCHEMA_VERSION: u32 = 1;
+pub const TAGS_SCHEMA_VERSION: u32 = 2;
 
 /// The JSON schema version of the library surface (`library`, feature
 /// `rekordbox`).

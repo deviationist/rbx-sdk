@@ -6,7 +6,7 @@ each with its own schema version and its own fixture:
 | Surface | Version constant | Types | Fixture |
 |---|---|---|---|
 | Analysis (below) | `SCHEMA_VERSION` (1) | `src/model.rs` | `tests/fixtures/schema-v1.json` |
-| Tags (feature `rekordbox`) | `TAGS_SCHEMA_VERSION` (1) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v1.json` |
+| Tags (feature `rekordbox`; the key writes need `write`) | `TAGS_SCHEMA_VERSION` (2) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v2.json` |
 | Library (feature `rekordbox`) | `LIBRARY_SCHEMA_VERSION` (1) | `src/library/model.rs` | `tests/fixtures/schema-library-v1.json` |
 | Edits (feature `rekordbox`; `add_track` needs `write`) | `EDIT_SCHEMA_VERSION` (1) | `src/library/edit/model.rs`, `LibraryPathFor` in `src/path_map.rs` | `tests/fixtures/schema-edit-v1.json` |
 
@@ -145,16 +145,25 @@ The fixture tests fail on any change, so every shape change is a deliberate
 fixture edit in the same PR, and each fixture test asserts that every
 `schema_version` in its fixture equals its surface's constant.
 
-`error.kind` gained `refused` with the tag and library surfaces (an additive
-value, so the analysis version stays 1). `refused` means the call was
-understood and declined on purpose: a write the SDK will not risk, the
-installed library, or a lookup by local path it will not guess (several
-tracks match, or the one that does has an id that cannot be addressed).
+`error.kind` gained `refused` with the library surface (an additive value, so
+the analysis version stays 1). `refused` means the call was understood and
+declined on purpose: the installed library, or a lookup by local path it
+will not guess (several tracks match, or the one that does has an id that
+cannot be addressed). The tag surface gives no `refused` error: a key write
+that is declined is the `refused` status, with a `reason` (*Key tag*).
 
 ## Tags
 
 Feature `rekordbox`. `schema_version` is `TAGS_SCHEMA_VERSION`. The rules
-behind the fields (where each is read, what a write does) are in `tags.md`.
+behind the fields (where each is read, what the key write does) are in
+`tags.md`.
+
+Version 2 removed `writable` from the read outcome, with the precheck
+behind it: it answered for the retired general tag writer (`tags.md`, *Why
+the general writer was retired*). That writer's outcome (`written`,
+`unchanged`, `dry_run` with a list of changes), never produced, went with it,
+and so did every refusal reason of the tag surface but the key writes'. The
+key read and write outcomes below are new in version 2.
 
 ### Read outcome
 
@@ -163,13 +172,12 @@ One per file; `status` is `read` or `failed` (`failed` is the same
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | integer | `1` |
+| `schema_version` | integer | `2` |
 | `path` | string | as given, lossy UTF-8 |
 | `format` | string | `mp3` `aac` `m4a` `flac` `wav` `aiff` `ogg` `opus`, by content where lofty can tell |
 | `audio` | object | `duration_sec`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `file_size`, `rekordbox_file_type` (integer or `null`: 1 mp3, 4 m4a (aac), 6 alac, 5 flac, 11 wav, 12 aiff) |
 | `fields` | object | below; every key always present, `null` when nothing is there |
 | `artwork` | object or `null` | `{ mime, bytes, fnv1a64 }`: the picture's type, size and a 16-digit FNV-1a 64 fingerprint (change detection only, not security) |
-| `writable` | object | `{ "status": "yes", "tag": "id3v2.3" \| "id3v2.4" \| "vorbis" }` or `{ "status": "no", "reason": <refusal reason> }`: what `write_precheck` says for this user, here. It depends on who runs and where, so it is never part of a golden baseline |
 | `provenance` | object | `sdk_version`, `upstream_tag` |
 
 `fields`: `title` (never empty: upstream falls back to the file name),
@@ -180,45 +188,56 @@ One per file; `status` is `read` or `failed` (`failed` is the same
 the tag: `Am`, `8A`). An empty string and a zero are `null`.
 
 ```json
-{ "status": "read", "schema_version": 1, "path": "a.mp3", "format": "mp3",
+{ "status": "read", "schema_version": 2, "path": "a.mp3", "format": "mp3",
   "audio": { "duration_sec": 61, "bitrate_kbps": 320, "sample_rate": 44100,
              "bit_depth": 16, "file_size": 2457600, "rekordbox_file_type": 1 },
   "fields": { "title": "Title", "artist": "Artist", "year": 1999, "bpm": 127.5,
               "bpm_x100": 12750, "key": "8A", "album": null },
   "artwork": { "mime": "image/png", "bytes": 67, "fnv1a64": "0123456789abcdef" },
-  "writable": { "status": "yes", "tag": "id3v2.4" },
   "provenance": { "sdk_version": "0.2.0", "upstream_tag": "v1.11.0" } }
 ```
 
 (The example shows a few of the `fields` keys; a real one has all of them.)
 
-### Write outcome
+### Key tag
 
-**Tag writing is not available in this release (0.2.0).** `write_tags` and
-`write_tags_files` return `failed` for every file, with `error.kind`
-`unsupported` and the message `unsupported: tag writing is not available in
-this release`; nothing is read or touched. The shapes below are the contract
-the writer will fill, and are not produced yet.
+`read_key`, one per call: `status` `read` or `failed` (`failed` is the same
+`schema_version`, `path`, `error` object as for analysis).
 
-`status`: `written`, `unchanged`, `dry_run`, `refused`, `failed`.
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `2` |
+| `path` | string | as given, lossy UTF-8 |
+| `key` | string or `null` | `TKEY` (MP3, AIFF) or the first `INITIALKEY` (FLAC), as written; `null` for a file without one and for a format with no key tag. A key emptied with `write_key(path, "")` is `""` |
+
+```json
+{ "status": "read", "schema_version": 2, "path": "a.mp3", "key": "8A" }
+```
+
+`write_key` and `swap_key` (feature `write`), one per call: `status` is
+`written`, `unsupported`, `read_only`, `refused` or `failed`. The file is
+unchanged in every case but `written`.
 
 | `status` | Fields |
 |---|---|
-| `written`, `unchanged`, `dry_run` | `schema_version`, `path`, `format`, `tag` (`id3v2.3` \| `id3v2.4` \| `vorbis`), `changes`, `tag_grew`, `read_back` (the `fields` object upstream's reader gives for the new file; for the candidate in a dry run), `provenance` |
-| `refused` | `schema_version`, `path`, `reason`, `message`, `planned` (the `changes` that were planned, empty when refused before planning) |
-| `failed` | `schema_version`, `path`, `error` |
+| `written` | `schema_version`, `path`, `key` (the key the tag holds now: a string, `""` for an emptied key, `null` when a swap took it out), `before` (the key it held, as `read_key` reads it; `null`: none) |
+| `unsupported` | `schema_version`, `path`, `message`: a format rekordbox writes no key into (M4A, WAV, anything but MP3, AIFF and FLAC) |
+| `read_only` | `schema_version`, `path`, `message`: the file is not writable for this user; passed over |
+| `refused` | `schema_version`, `path`, `reason`, `message`, `found` (for `key_changed`, the key the tag holds instead of the expected one, `null` for none; `null` for every other reason) |
+| `failed` | `schema_version`, `path`, `error` (`{ kind, message }`): `not_found`, `unreadable`, `invalid_options` (the tag cannot hold the key as given: `tags.md`, *The key text*), `internal` (the new file did not check out) |
 
-`changes` is empty for `unchanged`; each entry is `{ field, native, before,
-after }` (`native` is the frame or comment: `TIT2`, `COMM`, `TXXX:RELEASEDATE`,
-`TITLE`; `before` and `after` are strings or `null`). `tag_grew` means the new
-tag did not fit the old one's space and the audio moved.
+`reason` is one of `read_only_mode` (the caller's options say read-only;
+nothing was looked at: `access.md`), `unreadable_tag`, `repeated_frame`,
+`hard_links`, `foreign_owner`, `key_changed`. The set may grow (the Rust enum
+is `#[non_exhaustive]`). What each means: `tags.md`, *Outcomes*.
 
-`reason` is one of `unsupported_format`, `read_only` (the file or its folder is
-not writable for this user), `read_only_mode` (the caller's options say
-read-only; nothing was looked at: `access.md`), `unreadable_tag`,
-`repeated_frame`, `hard_links`, `foreign_owner`, `extended_attributes`,
-`expect_mismatch`, `changed_during_write`, `verify_failed`, `shadowed`. The set
-may grow (the Rust enum is `#[non_exhaustive]`).
+```json
+{ "status": "written", "schema_version": 2, "path": "a.mp3", "key": "8A", "before": "Am" }
+{ "status": "refused", "schema_version": 2, "path": "a.mp3", "reason": "key_changed",
+  "message": "the tag no longer holds the expected key; nothing was written", "found": "Fm" }
+{ "status": "unsupported", "schema_version": 2, "path": "b.m4a",
+  "message": "rekordbox writes a key only into MP3, AIFF and FLAC files; nothing was written" }
+```
 
 ## Library
 

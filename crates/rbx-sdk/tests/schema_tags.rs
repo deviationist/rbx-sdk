@@ -6,8 +6,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)] // one data table
 
 use rbx_sdk::tags::{
-    ArtworkInfo, AudioFormat, FieldChange, RefusalReason, TagAudio, TagField, TagFields, TagKind,
-    TagProvenance, TagsOutcome, TagsRead, Writable, WriteOutcome, WriteRefusal, WriteReport,
+    ArtworkInfo, AudioFormat, KeyRead, KeyReadOutcome, KeyRefusal, KeyRefusalReason, KeySkipped,
+    KeyWriteOutcome, KeyWritten, TagAudio, TagFields, TagProvenance, TagsOutcome, TagsRead,
 };
 use rbx_sdk::{ErrorInfo, ErrorKind, FileFailure, TAGS_SCHEMA_VERSION};
 use serde_json::Value;
@@ -80,28 +80,6 @@ fn audio(file_type: Option<u8>) -> TagAudio {
     }
 }
 
-fn change(field: TagField, native: &str, before: Option<&str>, after: Option<&str>) -> FieldChange {
-    FieldChange {
-        field,
-        native: native.into(),
-        before: before.map(Into::into),
-        after: after.map(Into::into),
-    }
-}
-
-fn report(format: AudioFormat, tag: TagKind, changes: Vec<FieldChange>, grew: bool) -> WriteReport {
-    WriteReport {
-        schema_version: TAGS_SCHEMA_VERSION,
-        path: "a.mp3".into(),
-        format,
-        tag,
-        changes,
-        tag_grew: grew,
-        read_back: full_fields(),
-        provenance: provenance(),
-    }
-}
-
 fn failure() -> FileFailure {
     FileFailure {
         schema_version: TAGS_SCHEMA_VERSION,
@@ -128,14 +106,11 @@ fn tags_outcomes() -> Vec<(&'static str, TagsOutcome)> {
                     bytes: 67,
                     fnv1a64: "0123456789abcdef".into(),
                 }),
-                writable: Writable::Yes {
-                    tag: TagKind::Id3v24,
-                },
                 provenance: provenance(),
             }),
         ),
         (
-            "read_minimal_not_writable",
+            "read_minimal",
             TagsOutcome::Read(TagsRead {
                 schema_version: TAGS_SCHEMA_VERSION,
                 path: "b.m4a".into(),
@@ -143,14 +118,11 @@ fn tags_outcomes() -> Vec<(&'static str, TagsOutcome)> {
                 audio: audio(None),
                 fields: empty_fields("b"),
                 artwork: None,
-                writable: Writable::No {
-                    reason: RefusalReason::UnsupportedFormat,
-                },
                 provenance: provenance(),
             }),
         ),
         (
-            "read_flac_writable_vorbis",
+            "read_flac",
             TagsOutcome::Read(TagsRead {
                 schema_version: TAGS_SCHEMA_VERSION,
                 path: "c.flac".into(),
@@ -158,9 +130,6 @@ fn tags_outcomes() -> Vec<(&'static str, TagsOutcome)> {
                 audio: audio(Some(5)),
                 fields: empty_fields("c"),
                 artwork: None,
-                writable: Writable::Yes {
-                    tag: TagKind::Vorbis,
-                },
                 provenance: provenance(),
             }),
         ),
@@ -168,66 +137,91 @@ fn tags_outcomes() -> Vec<(&'static str, TagsOutcome)> {
     ]
 }
 
-fn write_outcomes() -> Vec<(&'static str, WriteOutcome)> {
+fn key_write_outcomes() -> Vec<(&'static str, KeyWriteOutcome)> {
+    let skipped = |path: &str, message: &str| KeySkipped {
+        schema_version: TAGS_SCHEMA_VERSION,
+        path: path.into(),
+        message: message.into(),
+    };
+    let refusal = |reason: KeyRefusalReason, message: &str, found: Option<&str>| KeyRefusal {
+        schema_version: TAGS_SCHEMA_VERSION,
+        path: "a.mp3".into(),
+        reason,
+        message: message.into(),
+        found: found.map(Into::into),
+    };
     vec![
         (
             "written",
-            WriteOutcome::Written(report(
-                AudioFormat::Mp3,
-                TagKind::Id3v24,
-                vec![
-                    change(TagField::Genre, "TCON", Some("Techno"), Some("House")),
-                    change(TagField::Year, "TDRC", None, Some("1999")),
-                    change(TagField::Label, "TPUB", Some("Old"), None),
-                ],
-                false,
-            )),
-        ),
-        (
-            "unchanged",
-            WriteOutcome::Unchanged(report(AudioFormat::Aiff, TagKind::Id3v23, vec![], false)),
-        ),
-        (
-            "dry_run",
-            WriteOutcome::DryRun(report(
-                AudioFormat::Flac,
-                TagKind::Vorbis,
-                vec![change(TagField::Bpm, "BPM", None, Some("127.5"))],
-                true,
-            )),
-        ),
-        (
-            "refused",
-            WriteOutcome::Refused(WriteRefusal {
+            KeyWriteOutcome::Written(KeyWritten {
                 schema_version: TAGS_SCHEMA_VERSION,
                 path: "a.mp3".into(),
-                reason: RefusalReason::ForeignOwner,
-                message: "the file belongs to another user".into(),
-                planned: vec![change(TagField::Title, "TIT2", Some("a"), Some("b"))],
+                key: Some("8A".into()),
+                before: Some("Am".into()),
             }),
         ),
         (
-            "refused_before_planning",
-            WriteOutcome::Refused(WriteRefusal {
+            "written_key_taken_out",
+            KeyWriteOutcome::Written(KeyWritten {
                 schema_version: TAGS_SCHEMA_VERSION,
-                path: "a.wav".into(),
-                reason: RefusalReason::UnsupportedFormat,
-                message: "WAV tags are read only".into(),
-                planned: vec![],
+                path: "c.flac".into(),
+                key: None,
+                before: Some("Dbm".into()),
             }),
+        ),
+        (
+            "unsupported",
+            KeyWriteOutcome::Unsupported(skipped(
+                "b.m4a",
+                "rekordbox writes a key only into MP3, AIFF and FLAC files; nothing was written",
+            )),
+        ),
+        (
+            "read_only",
+            KeyWriteOutcome::ReadOnly(skipped(
+                "d.aiff",
+                "the file is read-only for this user: passed over, as rekordbox passes it over",
+            )),
+        ),
+        (
+            "refused_key_changed",
+            KeyWriteOutcome::Refused(refusal(
+                KeyRefusalReason::KeyChanged,
+                "the tag no longer holds the expected key; nothing was written",
+                Some("Fm"),
+            )),
         ),
         (
             "refused_read_only_mode",
-            WriteOutcome::Refused(WriteRefusal {
+            KeyWriteOutcome::Refused(refusal(
+                KeyRefusalReason::ReadOnlyMode,
+                "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)",
+                None,
+            )),
+        ),
+        ("failed", KeyWriteOutcome::Failed(failure())),
+    ]
+}
+
+fn key_read_outcomes() -> Vec<(&'static str, KeyReadOutcome)> {
+    vec![
+        (
+            "read",
+            KeyReadOutcome::Read(KeyRead {
                 schema_version: TAGS_SCHEMA_VERSION,
                 path: "a.mp3".into(),
-                reason: RefusalReason::ReadOnlyMode,
-                message: "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)"
-                    .into(),
-                planned: vec![],
+                key: Some("8A".into()),
             }),
         ),
-        ("failed", WriteOutcome::Failed(failure())),
+        (
+            "read_no_key",
+            KeyReadOutcome::Read(KeyRead {
+                schema_version: TAGS_SCHEMA_VERSION,
+                path: "b.wav".into(),
+                key: None,
+            }),
+        ),
+        ("failed", KeyReadOutcome::Failed(failure())),
     ]
 }
 
@@ -240,19 +234,26 @@ fn built() -> Value {
         tags.insert(name.to_string(), value);
     }
     let mut writes = serde_json::Map::new();
-    for (name, outcome) in write_outcomes() {
+    for (name, outcome) in key_write_outcomes() {
         let value = serde_json::to_value(&outcome).unwrap();
-        let back: WriteOutcome = serde_json::from_value(value.clone()).unwrap();
+        let back: KeyWriteOutcome = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(back, outcome, "{name} round-trips");
         writes.insert(name.to_string(), value);
     }
-    serde_json::json!({ "tags": tags, "write": writes })
+    let mut reads = serde_json::Map::new();
+    for (name, outcome) in key_read_outcomes() {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: KeyReadOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        reads.insert(name.to_string(), value);
+    }
+    serde_json::json!({ "tags": tags, "key_write": writes, "key_read": reads })
 }
 
 #[test]
 fn serialises_to_the_fixture_and_round_trips() {
     let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/schema-tags-v1.json")).expect("fixture parses");
+        serde_json::from_str(include_str!("fixtures/schema-tags-v2.json")).expect("fixture parses");
     assert_eq!(built(), fixture);
 }
 
@@ -276,20 +277,16 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         }
     }
     let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/schema-tags-v1.json")).expect("fixture parses");
+        serde_json::from_str(include_str!("fixtures/schema-tags-v2.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 4 read outcomes + 7 write outcomes, each with one.
-    assert_eq!(found, 11);
+    // 4 read outcomes, 7 key-write outcomes and 3 key-read outcomes, each
+    // with one.
+    assert_eq!(found, 14);
 }
 
 #[test]
-fn tag_kinds_and_formats_have_their_json_names() {
-    let kinds: Vec<Value> = [TagKind::Id3v23, TagKind::Id3v24, TagKind::Vorbis]
-        .iter()
-        .map(|k| serde_json::to_value(k).unwrap())
-        .collect();
-    assert_eq!(kinds, ["id3v2.3", "id3v2.4", "vorbis"]);
+fn formats_have_their_json_names() {
     let formats: Vec<Value> = [
         AudioFormat::Mp3,
         AudioFormat::Aac,

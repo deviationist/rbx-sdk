@@ -5,7 +5,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::fields::TagField;
 use crate::model::FileFailure;
 
 /// The audio format, by content where lofty can tell.
@@ -43,8 +42,6 @@ pub struct TagsRead {
     pub fields: TagFields,
     /// `None`: no picture.
     pub artwork: Option<ArtworkInfo>,
-    /// `write_precheck`'s answer for this user, here.
-    pub writable: Writable,
     pub provenance: TagProvenance,
 }
 
@@ -110,25 +107,6 @@ pub struct Artwork {
     pub data: Vec<u8>,
 }
 
-/// Whether the SDK would write this file, for this user, here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum Writable {
-    Yes { tag: TagKind },
-    No { reason: RefusalReason },
-}
-
-/// The tag a write would produce or keep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TagKind {
-    #[serde(rename = "id3v2.3")]
-    Id3v23,
-    #[serde(rename = "id3v2.4")]
-    Id3v24,
-    #[serde(rename = "vorbis")]
-    Vorbis,
-}
-
 /// What produced a result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,113 +126,126 @@ impl TagProvenance {
     }
 }
 
-/// What one write ended in. The `status` field tells them apart.
+/// What a key write (`write_key`, `swap_key`; feature `write`) did with the
+/// file. The `status` field tells them apart. The file is unchanged in every
+/// case but `written`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
-pub enum WriteOutcome {
-    /// The file was rewritten and verified.
-    Written(WriteReport),
-    /// Every value already equalled the file's: nothing was touched.
-    Unchanged(WriteReport),
-    /// A dry run: what would change, checked on a private candidate.
-    DryRun(WriteReport),
-    /// The SDK declined, on purpose, and left the file alone.
-    Refused(WriteRefusal),
-    /// The file could not be read or written at all.
+pub enum KeyWriteOutcome {
+    /// The tag holds the new key now, verified before it replaced the file.
+    Written(KeyWritten),
+    /// A format rekordbox writes no key into (M4A, WAV, anything but MP3,
+    /// AIFF and FLAC): nothing was written, as rekordbox writes nothing.
+    Unsupported(KeySkipped),
+    /// The file is not writable for this user: passed over, as rekordbox
+    /// passes it over. Not the caller's access mode: that is `refused` with
+    /// [`KeyRefusalReason::ReadOnlyMode`].
+    ReadOnly(KeySkipped),
+    /// Declined on purpose, and the file left alone.
+    Refused(KeyRefusal),
+    /// The file could not be read, or the replacement could not be made or
+    /// did not check out. The file is unchanged.
     Failed(FileFailure),
 }
 
-/// The report of a write that happened, would have, or had nothing to do.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct WriteReport {
-    pub schema_version: u32,
-    pub path: String,
-    pub format: AudioFormat,
-    pub tag: TagKind,
-    /// Empty for `unchanged`.
-    pub changes: Vec<FieldChange>,
-    /// The new tag did not fit the old one's space: the audio moved.
-    pub tag_grew: bool,
-    /// What rekordbox import reads from the new file (the candidate, in a
-    /// dry run).
-    pub read_back: TagFields,
-    pub provenance: TagProvenance,
-}
-
-/// One field's change.
+/// A key written into a file's tag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub struct FieldChange {
-    pub field: TagField,
-    /// The frame or comment written: `TIT2`, `COMM`, `TXXX:RELEASEDATE`,
-    /// `TITLE`.
-    pub native: String,
+pub struct KeyWritten {
+    pub schema_version: u32,
+    /// As given, lossy UTF-8.
+    pub path: String,
+    /// The key the tag holds now; `None` when a swap took the key out.
+    pub key: Option<String>,
+    /// The key the tag held before, as [`read_key`](super::read_key) reads
+    /// it; `None` for a tag without one.
     pub before: Option<String>,
-    pub after: Option<String>,
 }
 
-/// A write the SDK declined.
+/// A file passed over: `unsupported` or `read_only`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub struct WriteRefusal {
+pub struct KeySkipped {
     pub schema_version: u32,
     pub path: String,
-    pub reason: RefusalReason,
     pub message: String,
-    /// Empty when refused before planning.
-    pub planned: Vec<FieldChange>,
 }
 
-/// Why a write was declined. The set may grow.
+/// A key write the SDK, or upstream's writer, declined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct KeyRefusal {
+    pub schema_version: u32,
+    pub path: String,
+    pub reason: KeyRefusalReason,
+    pub message: String,
+    /// For `key_changed`: the key the tag holds instead of the expected one
+    /// (`None`: no key). `None` for every other reason.
+    pub found: Option<String>,
+}
+
+/// Why a key write was declined. The set may grow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
-pub enum RefusalReason {
-    UnsupportedFormat,
-    /// The file is read-only for this user (permissions). Not the caller's
-    /// access mode: that is [`Self::ReadOnlyMode`].
-    ReadOnly,
+pub enum KeyRefusalReason {
     /// The caller's options say read-only (`AccessMode::ReadOnly`): nothing
-    /// was looked at. Not [`Self::ReadOnly`], which is about the file.
+    /// was looked at. Not the `read_only` status, which is about the file.
     ReadOnlyMode,
+    /// The tag could not be read strictly; rewriting a tag that was only
+    /// partly understood is how other frames get lost.
     UnreadableTag,
+    /// The `ID3v2` tag repeats a frame the rewrite could keep only once
+    /// (two `TKEY`s, two `COMM`s with one language and description).
     RepeatedFrame,
+    /// The file has other hard links, which a replacement would split off.
     HardLinks,
+    /// The file belongs to another user, and a replacement could not be
+    /// handed back to them.
     ForeignOwner,
-    ExtendedAttributes,
-    ExpectMismatch,
-    ChangedDuringWrite,
-    VerifyFailed,
-    Shadowed,
+    /// A swap: the tag no longer holds the key the caller expected.
+    KeyChanged,
 }
 
-impl RefusalReason {
+impl KeyRefusalReason {
     /// The `snake_case` name the JSON uses.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::UnsupportedFormat => "unsupported_format",
-            Self::ReadOnly => "read_only",
             Self::ReadOnlyMode => "read_only_mode",
             Self::UnreadableTag => "unreadable_tag",
             Self::RepeatedFrame => "repeated_frame",
             Self::HardLinks => "hard_links",
             Self::ForeignOwner => "foreign_owner",
-            Self::ExtendedAttributes => "extended_attributes",
-            Self::ExpectMismatch => "expect_mismatch",
-            Self::ChangedDuringWrite => "changed_during_write",
-            Self::VerifyFailed => "verify_failed",
-            Self::Shadowed => "shadowed",
+            Self::KeyChanged => "key_changed",
         }
     }
 }
 
-impl fmt::Display for RefusalReason {
+impl fmt::Display for KeyRefusalReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// What reading a file's key ([`read_key`](super::read_key)) gave. The
+/// `status` field tells the two apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum KeyReadOutcome {
+    Read(KeyRead),
+    Failed(FileFailure),
+}
+
+/// The key a file's tag holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct KeyRead {
+    pub schema_version: u32,
+    pub path: String,
+    /// `TKEY` (MP3, AIFF) or the first `INITIALKEY` (FLAC), as written;
+    /// `None` for a file without one and for a format with no key tag.
+    pub key: Option<String>,
 }
 
 #[cfg(test)]
@@ -262,23 +253,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refusal_names_match_the_json() {
+    fn key_refusal_names_match_the_json() {
         for reason in [
-            RefusalReason::UnsupportedFormat,
-            RefusalReason::ReadOnly,
-            RefusalReason::ReadOnlyMode,
-            RefusalReason::UnreadableTag,
-            RefusalReason::RepeatedFrame,
-            RefusalReason::HardLinks,
-            RefusalReason::ForeignOwner,
-            RefusalReason::ExtendedAttributes,
-            RefusalReason::ExpectMismatch,
-            RefusalReason::ChangedDuringWrite,
-            RefusalReason::VerifyFailed,
-            RefusalReason::Shadowed,
+            KeyRefusalReason::ReadOnlyMode,
+            KeyRefusalReason::UnreadableTag,
+            KeyRefusalReason::RepeatedFrame,
+            KeyRefusalReason::HardLinks,
+            KeyRefusalReason::ForeignOwner,
+            KeyRefusalReason::KeyChanged,
         ] {
             let json = serde_json::to_value(reason).unwrap();
             assert_eq!(json.as_str(), Some(reason.as_str()));
+            assert_eq!(reason.to_string(), reason.as_str());
         }
     }
 }

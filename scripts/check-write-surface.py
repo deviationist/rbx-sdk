@@ -4,9 +4,11 @@
 Rule: no code writes audio files or a master.db, except the reviewed sites
 that exist only behind the `write` feature. This fails when non-test Rust
 source contains a call that can write, create, rename, truncate, remove or
-change the permissions of a file, unless the file and rule are named in the
-allowlist (`scripts/write-surface-allowlist.txt`, one reviewed entry per
-site with the reason).
+change the permissions of a file (upstream's writers included: its fixture
+builder and its key-tag writer, whose writes happen inside rbl_db), unless
+the file and rule are named in the allowlist
+(`scripts/write-surface-allowlist.txt`, one reviewed entry per site with the
+reason).
 
 Exempt without an entry: `#[cfg(test)]` items (inline test modules and
 files pulled in by `#[cfg(test)] mod name;` included) and each crate's
@@ -61,6 +63,12 @@ RULES = {
     "sqlite": r"\bopen_with_flags\b|\bSQLITE_OPEN_(?:READ_WRITE|CREATE)\b|\.\s*execute(?:_batch)?\s*\(",
     # Upstream's fixture builder makes a new master.db and share/ folder.
     "upstream_fixture": r"\bfixture\s*::\s*(?:build\b|\{[^}]*\bbuild\b)",
+    # Upstream's key-tag writer rewrites an audio file (a new file renamed
+    # over it); its writes happen inside rbl_db, so the calls are the sites.
+    "upstream_key_tag": r"\bkey_tag\s*::\s*(?:(?:write_key|swap_key)\b|\{[^}]*(?:\b(?:write_key|swap_key)\b|\*)|\*)",
+    # A call of a key write by any path (the SDK's own, or upstream's
+    # imported bare); a `fn` definition of that name is not a call.
+    "key_write": r"\b(?:write_key|swap_key)" + CALL,
     "include": r"\binclude!\s*\(",
     # Statement rules (over whole `use` items); see use_findings().
     "alias": "",
@@ -68,9 +76,11 @@ RULES = {
     "fs_import": "",
 }
 RULE_RES = {k: re.compile(v) for k, v in RULES.items() if v}
+FN_BEFORE = re.compile(r"\bfn\s+$")
 USE_STMT = re.compile(r"\buse\s[^;]*;")
 ALIAS_WATCH = re.compile(
     r"\b(?:fs|File|OpenOptions|Writer|OpenMode|ReadWrite|tempfile|rustix|libc|rusqlite|"
+    r"key_tag|write_key|swap_key|"
     r"remove_\w+|rename\w*|create_dir\w*|copy|write|set_\w+|hard_link|symlink\w*|"
     r"unlink\w*|chmod\w*|fchmod\w*|ftruncate|truncate|persist\w*|\w*xattr)\b"
 )
@@ -241,7 +251,10 @@ def scan_file(path):
     spans = test_spans(code)
     hits = []
     for rule, rx in RULE_RES.items():
-        hits += [(m.start(), rule, m.group(0)) for m in rx.finditer(code)]
+        for m in rx.finditer(code):
+            if rule == "key_write" and FN_BEFORE.search(code[max(0, m.start() - 40):m.start()]):
+                continue  # the definition, not a call
+            hits.append((m.start(), rule, m.group(0)))
     hits += use_findings(code)
     findings = []
     for pos, rule, text in hits:

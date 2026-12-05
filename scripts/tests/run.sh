@@ -1010,7 +1010,7 @@ case_rekordbox_tests_and_sets() {
   setrc "test_write.$s" 1
   canary --only v1.12.0
   eq "$RC" 20 "an edit test failure is BROKEN"
-  has "$(report)" "BROKEN (cargo test (write: the library, access and edit tests) failed)" "cause"
+  has "$(report)" "BROKEN (cargo test (write: the library, access, edit and key-tag tests) failed)" "cause"
   rm -f "$T/ctl/test_write.$s"
   # library baseline present: a third compare per build
   clear_cache
@@ -1636,6 +1636,13 @@ x(OpenMode::from(1))
 Writer::new()
 rbl_db::fixture::build(d, s)
 fixture :: build(d, s)
+rbl_db::key_tag::write_key(p, "8A")
+rbl_db::key_tag::swap_key(p, None, None)
+key_tag :: swap_key(p, None, None)
+rbx_sdk::write_key(p, "8A", &o)
+rbx_sdk::tags::swap_key(p, None, None, &o)
+write_key (p, "8A", &o)
+swap_key::<&str>(p, None, None, &o)
 include!("w.rs")
 EOF
 
@@ -1662,6 +1669,12 @@ use std::fs::*;
 use std::fs::{self, *};
 use rbl_db::fixture::build as b;
 use rbl_db::fixture::{build, Shape};
+use rbl_db::key_tag::swap_key as s;
+use rbl_db::key_tag::{swap_key, KeySwap};
+use rbl_db::key_tag::{KeySwap, write_key};
+use rbl_db::key_tag::*;
+use rbl_db::key_tag::{self, *};
+use rbl_db::key_tag as k;
 use std::fs::{write, rename};
 use std::fs::copy;
 EOF
@@ -1670,6 +1683,22 @@ EOF
   lib 'use rbl_index::SortColumn as C; use std::fmt::Write as _; pub fn r() { let _ = OpenMode::ReadOnly; let mut v = vec![1]; v.truncate(0); }'
   ws >/dev/null; rc=$?
   eq "$rc" 0 "ReadOnly, harmless aliases and Vec::truncate pass"
+
+  # Upstream's key-tag reader is not a write.
+  lib 'use rbl_db::key_tag::{self, read_key, KeySwap, KeyTagError}; pub fn r(p: &std::path::Path) { let _ = key_tag::read_key(p); let _ = read_key(p); }'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "upstream's read_key and the key-tag types pass"
+
+  # A key write's definition is not a call of one; a call next to it is.
+  lib 'pub(crate) fn swap_key (p: &str) {}
+pub fn
+write_key(p: &str) {}'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "fn write_key and fn swap_key definitions pass"
+  lib 'pub fn write_key(p: &str) { swap_key(p); }'
+  out="$(ws)"; rc=$?
+  eq "$rc" 1 "a call inside a key-write definition fails"
+  has "$out" "key_write" "the rule is named"
 
   # The same calls in comments and strings are not calls.
   lib '// std::fs::write("a", b"x");

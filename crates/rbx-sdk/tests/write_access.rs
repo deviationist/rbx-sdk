@@ -1,18 +1,17 @@
 //! The access mode: a read-only write call refuses before it looks at
-//! anything, a granted call reaches the parked writer. Needs the feature
-//! `write` (`docs/access.md`).
+//! anything. Needs the feature `write` (`docs/access.md`). What a granted
+//! key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use rbx_sdk::tags::{RefusalReason, WriteOutcome};
 use rbx_sdk::testing::{audio_fixture, fixture_library, Fixture, LibrarySpec};
 use rbx_sdk::{
-    add_track, write_tags, write_tags_files, AccessMode, AddOutcome, AddRefusalReason,
-    AddTrackOptions, ErrorKind, PathMap, TagChanges, TagField, WriteOptions, EDIT_SCHEMA_VERSION,
+    add_track, swap_key, write_key, AccessMode, AddOutcome, AddRefusalReason, AddTrackOptions,
+    KeyRefusalReason, KeyWriteOptions, KeyWriteOutcome, PathMap, EDIT_SCHEMA_VERSION,
     TAGS_SCHEMA_VERSION,
 };
 
@@ -27,34 +26,59 @@ impl Drop for Restore {
     }
 }
 
-fn granted() -> WriteOptions {
-    WriteOptions {
-        access: AccessMode::ReadWrite,
-        ..WriteOptions::default()
-    }
-}
-
-fn some_changes() -> TagChanges {
-    let mut changes = TagChanges::new();
-    changes.set(TagField::Genre, "House").unwrap();
-    changes
-}
-
-fn refusal(outcome: WriteOutcome, path: &Path) {
-    let WriteOutcome::Refused(r) = outcome else {
+fn refusal(outcome: KeyWriteOutcome, path: &Path) {
+    let KeyWriteOutcome::Refused(r) = outcome else {
         panic!("expected a refusal for {}, got {outcome:?}", path.display());
     };
-    assert_eq!(r.reason, RefusalReason::ReadOnlyMode, "{}", path.display());
+    assert_eq!(
+        r.reason,
+        KeyRefusalReason::ReadOnlyMode,
+        "{}",
+        path.display()
+    );
     assert_eq!(r.message, MESSAGE);
-    assert_eq!(r.planned, vec![]);
+    assert_eq!(r.found, None);
     assert_eq!(r.path, path.to_string_lossy());
     assert_eq!(r.schema_version, TAGS_SCHEMA_VERSION);
+}
+
+/// Every shape of key write, read-only (the default options): good and bad
+/// keys, a swap with and without an expectation, taking the key out.
+fn every_key_call(path: &Path) -> Vec<KeyWriteOutcome> {
+    let options = KeyWriteOptions::default();
+    vec![
+        write_key(path, "8A", &options),
+        write_key(path, "", &options),
+        write_key(path, "not a key", &options),
+        swap_key(path, None, Some("Am"), &options),
+        swap_key(path, Some(Some("Am")), Some("8A"), &options),
+        swap_key(path, Some(None), None, &options),
+        swap_key(path, None, Some("not a key"), &options),
+    ]
+}
+
+/// What a write would change about a file: its bytes and its stat.
+fn snapshot(path: &Path) -> (Vec<u8>, [i64; 10]) {
+    let m = fs::metadata(path).unwrap();
+    let stat = [
+        i64::try_from(m.ino()).unwrap(),
+        i64::try_from(m.size()).unwrap(),
+        i64::from(m.mode()),
+        i64::from(m.uid()),
+        i64::from(m.gid()),
+        i64::try_from(m.nlink()).unwrap(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ];
+    (fs::read(path).unwrap(), stat)
 }
 
 #[test]
 fn the_defaults_are_read_only() {
     assert_eq!(AccessMode::default(), AccessMode::ReadOnly);
-    assert_eq!(WriteOptions::default().access, AccessMode::ReadOnly);
+    assert_eq!(KeyWriteOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(AddTrackOptions::default().access, AccessMode::ReadOnly);
 }
 
@@ -134,25 +158,21 @@ fn the_add_refusal_json_matches_the_documented_shape() {
 #[test]
 fn read_only_refuses_every_shape_of_call_and_leaves_the_file_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let file = audio_fixture(dir.path(), Fixture::Mp3, "a.mp3").unwrap();
-    let bytes = fs::read(&file).unwrap();
-    let mtime = fs::metadata(&file).unwrap().modified().unwrap();
-
-    let mut expect = WriteOptions::default();
-    expect.expect.insert(TagField::Genre, Some("Techno".into()));
-    let dry = WriteOptions {
-        dry_run: true,
-        ..WriteOptions::default()
-    };
-    for changes in [TagChanges::new(), some_changes()] {
-        for options in [WriteOptions::default(), dry.clone(), expect.clone()] {
-            refusal(write_tags(&file, &changes, &options), &file);
+    let files = [
+        audio_fixture(dir.path(), Fixture::Mp3, "a.mp3").unwrap(),
+        audio_fixture(dir.path(), Fixture::Aiff, "b.aiff").unwrap(),
+        audio_fixture(dir.path(), Fixture::Flac, "c.flac").unwrap(),
+    ];
+    let before: Vec<_> = files.iter().map(|f| snapshot(f)).collect();
+    for file in &files {
+        for outcome in every_key_call(file) {
+            refusal(outcome, file);
         }
     }
-    assert_eq!(fs::read(&file).unwrap(), bytes);
-    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), mtime);
+    let after: Vec<_> = files.iter().map(|f| snapshot(f)).collect();
+    assert_eq!(after, before, "bytes and stat unchanged");
     let names: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
-    assert_eq!(names.len(), 1, "nothing created beside the file");
+    assert_eq!(names.len(), files.len(), "nothing created beside the files");
 }
 
 #[test]
@@ -176,70 +196,27 @@ fn the_answer_comes_before_any_look_at_the_path() {
         dangling,
         PathBuf::new(),
     ];
-    let options = WriteOptions::default();
-    let changes = some_changes();
     for path in &paths {
-        refusal(write_tags(path, &changes, &options), path);
+        for outcome in every_key_call(path) {
+            refusal(outcome, path);
+        }
     }
-    let all: Vec<_> = write_tags_files(&paths, &changes, &options).collect();
-    assert_eq!(all.len(), paths.len());
-    for (outcome, path) in all.into_iter().zip(&paths) {
-        refusal(outcome, path);
-    }
-}
-
-#[test]
-fn many_files_get_one_refusal_each_in_order() {
-    let paths: Vec<PathBuf> = ["c.mp3", "a.flac", "b.aiff"].map(PathBuf::from).to_vec();
-    let out: Vec<_> = write_tags_files(&paths, &some_changes(), &WriteOptions::default()).collect();
-    assert_eq!(out.len(), 3);
-    for (outcome, path) in out.into_iter().zip(&paths) {
-        refusal(outcome, path);
-    }
-    let none: Vec<PathBuf> = vec![];
-    assert_eq!(
-        write_tags_files(&none, &some_changes(), &WriteOptions::default()).count(),
-        0
-    );
-}
-
-#[test]
-fn a_granted_call_reaches_the_parked_writer() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = audio_fixture(dir.path(), Fixture::Mp3, "a.mp3").unwrap();
-    let bytes = fs::read(&file).unwrap();
-    let paths = vec![file.clone(), dir.path().join("missing.mp3")];
-    let mut outcomes = vec![write_tags(&file, &some_changes(), &granted())];
-    outcomes.extend(write_tags_files(&paths, &TagChanges::new(), &granted()));
-    assert_eq!(outcomes.len(), 3);
-    for outcome in outcomes {
-        let WriteOutcome::Failed(f) = outcome else {
-            panic!("expected the stub's failure");
-        };
-        assert_eq!(f.error.kind, ErrorKind::Unsupported);
-        assert!(f.error.message.contains("tag writing is not available"));
-    }
-    assert_eq!(fs::read(&file).unwrap(), bytes);
     assert!(!dir.path().join("missing.mp3").exists());
 }
 
 #[test]
 fn the_refusal_json_matches_the_documented_shape() {
-    let out = write_tags(
-        Path::new("a.mp3"),
-        &some_changes(),
-        &WriteOptions::default(),
-    );
+    let out = write_key(Path::new("a.mp3"), "8A", &KeyWriteOptions::default());
     let json = serde_json::to_value(&out).unwrap();
     assert_eq!(
         json,
         serde_json::json!({
             "status": "refused",
-            "schema_version": 1,
+            "schema_version": 2,
             "path": "a.mp3",
             "reason": "read_only_mode",
             "message": MESSAGE,
-            "planned": [],
+            "found": null,
         })
     );
 }

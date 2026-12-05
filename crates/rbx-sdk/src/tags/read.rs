@@ -9,7 +9,7 @@ use lofty::probe::Probe;
 use rbl_db::import::{self, ImportError};
 
 use super::model::{Artwork, AudioFormat, TagProvenance, TagsOutcome, TagsRead};
-use super::{artwork, convert, precheck};
+use super::{artwork, convert};
 use crate::error::TagError;
 use crate::model::FileFailure;
 use crate::version::TAGS_SCHEMA_VERSION;
@@ -33,7 +33,6 @@ pub fn read_tags(path: &Path) -> Result<TagsRead, TagError> {
         audio: convert::audio(&tags, path),
         fields: convert::fields(&tags),
         artwork: picture.as_deref().map(artwork::info),
-        writable: precheck::write_precheck(path),
         provenance: TagProvenance::current(),
     })
 }
@@ -179,7 +178,7 @@ mod tests {
     }
 
     /// Reading must raise no write event: a watcher on the music folder takes
-    /// `IN_CLOSE_WRITE` for a change, and `read_tags` runs `write_precheck`.
+    /// `IN_CLOSE_WRITE` for a change.
     #[cfg(target_os = "linux")]
     #[test]
     fn reading_raises_no_write_events() {

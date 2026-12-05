@@ -1,0 +1,216 @@
+{
+  "key_read": {
+    "failed": {
+      "error": {
+        "kind": "not_found",
+        "message": "io error: entity not found"
+      },
+      "path": "missing.mp3",
+      "schema_version": 2,
+      "status": "failed"
+    },
+    "read": {
+      "key": "8A",
+      "path": "a.mp3",
+      "schema_version": 2,
+      "status": "read"
+    },
+    "read_no_key": {
+      "key": null,
+      "path": "b.wav",
+      "schema_version": 2,
+      "status": "read"
+    }
+  },
+  "key_write": {
+    "failed": {
+      "error": {
+        "kind": "not_found",
+        "message": "io error: entity not found"
+      },
+      "path": "missing.mp3",
+      "schema_version": 2,
+      "status": "failed"
+    },
+    "read_only": {
+      "message": "the file is read-only for this user: passed over, as rekordbox passes it over",
+      "path": "d.aiff",
+      "schema_version": 2,
+      "status": "read_only"
+    },
+    "refused_key_changed": {
+      "found": "Fm",
+      "message": "the tag no longer holds the expected key; nothing was written",
+      "path": "a.mp3",
+      "reason": "key_changed",
+      "schema_version": 2,
+      "status": "refused"
+    },
+    "refused_read_only_mode": {
+      "found": null,
+      "message": "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)",
+      "path": "a.mp3",
+      "reason": "read_only_mode",
+      "schema_version": 2,
+      "status": "refused"
+    },
+    "unsupported": {
+      "message": "rekordbox writes a key only into MP3, AIFF and FLAC files; nothing was written",
+      "path": "b.m4a",
+      "schema_version": 2,
+      "status": "unsupported"
+    },
+    "written": {
+      "before": "Am",
+      "key": "8A",
+      "path": "a.mp3",
+      "schema_version": 2,
+      "status": "written"
+    },
+    "written_key_taken_out": {
+      "before": "Dbm",
+      "key": null,
+      "path": "c.flac",
+      "schema_version": 2,
+      "status": "written"
+    }
+  },
+  "tags": {
+    "read_failed": {
+      "error": {
+        "kind": "not_found",
+        "message": "io error: entity not found"
+      },
+      "path": "missing.mp3",
+      "schema_version": 2,
+      "status": "failed"
+    },
+    "read_flac": {
+      "artwork": null,
+      "audio": {
+        "bit_depth": 16,
+        "bitrate_kbps": 320,
+        "duration_sec": 61,
+        "file_size": 2457600,
+        "rekordbox_file_type": 5,
+        "sample_rate": 44100
+      },
+      "fields": {
+        "album": null,
+        "album_artist": null,
+        "artist": null,
+        "bpm": null,
+        "bpm_x100": null,
+        "comment": null,
+        "composer": null,
+        "disc_number": null,
+        "genre": null,
+        "isrc": null,
+        "key": null,
+        "label": null,
+        "lyricist": null,
+        "original_artist": null,
+        "release_date": null,
+        "remixer": null,
+        "subtitle": null,
+        "title": "c",
+        "track_number": null,
+        "year": null
+      },
+      "format": "flac",
+      "path": "c.flac",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "schema_version": 2,
+      "status": "read"
+    },
+    "read_full": {
+      "artwork": {
+        "bytes": 67,
+        "fnv1a64": "0123456789abcdef",
+        "mime": "image/png"
+      },
+      "audio": {
+        "bit_depth": 16,
+        "bitrate_kbps": 320,
+        "duration_sec": 61,
+        "file_size": 2457600,
+        "rekordbox_file_type": 1,
+        "sample_rate": 44100
+      },
+      "fields": {
+        "album": "Album",
+        "album_artist": "Album Artist",
+        "artist": "Artist",
+        "bpm": 127.5,
+        "bpm_x100": 12750,
+        "comment": "A comment",
+        "composer": "Composer",
+        "disc_number": 2,
+        "genre": "House",
+        "isrc": "USRC17607839",
+        "key": "8A",
+        "label": "Label",
+        "lyricist": "Lyricist",
+        "original_artist": "Original Artist",
+        "release_date": "1999-05-04",
+        "remixer": "Remixer",
+        "subtitle": "Subtitle",
+        "title": "Title",
+        "track_number": 3,
+        "year": 1999
+      },
+      "format": "mp3",
+      "path": "a.mp3",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "schema_version": 2,
+      "status": "read"
+    },
+    "read_minimal": {
+      "artwork": null,
+      "audio": {
+        "bit_depth": 16,
+        "bitrate_kbps": 320,
+        "duration_sec": 61,
+        "file_size": 2457600,
+        "rekordbox_file_type": null,
+        "sample_rate": 44100
+      },
+      "fields": {
+        "album": null,
+        "album_artist": null,
+        "artist": null,
+        "bpm": null,
+        "bpm_x100": null,
+        "comment": null,
+        "composer": null,
+        "disc_number": null,
+        "genre": null,
+        "isrc": null,
+        "key": null,
+        "label": null,
+        "lyricist": null,
+        "original_artist": null,
+        "release_date": null,
+        "remixer": null,
+        "subtitle": null,
+        "title": "b",
+        "track_number": null,
+        "year": null
+      },
+      "format": "m4a",
+      "path": "b.m4a",
+      "provenance": {
+        "sdk_version": "0.2.0-alpha.1",
+        "upstream_tag": "v1.11.0"
+      },
+      "schema_version": 2,
+      "status": "read"
+    }
+  }
+}
