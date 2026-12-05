@@ -60,9 +60,9 @@ field of `Added`, which a struct literal must name, hence the minor version
    `write`). The third removes tracks from the collection, rekordbox's
    Remove from Collection, through upstream's own removal (`delete_tracks`,
    feature `write`): out of every playlist, the files left where they are,
-   no Undo. For the edit and the removal, a library in use is refused, and
-   after every write the copy is reopened, passes `quick_check` and reads
-   back. See `docs/library-edits.md`.
+   no Undo. All three refuse a library in use, and after every write the
+   copy is reopened, passes `quick_check` and reads back. See
+   `docs/library-edits.md`.
 
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as

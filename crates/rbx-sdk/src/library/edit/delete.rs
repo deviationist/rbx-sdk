@@ -105,9 +105,10 @@ fn no_ids() -> Stop {
 /// and out of every playlist it was in, each of those playlists numbered
 /// 1 to n again. An id that is not a live track is passed over, as upstream
 /// passes it over, and named in `not_found`. The audio, analysis and
-/// artwork files, cues, plays in histories, Tag List and My Tag rows stay,
-/// as upstream leaves them. There is no Undo: the way back is the copy the
-/// caller keeps.
+/// artwork files and the track's rows in every other table that names it
+/// (for example its cues, plays in histories, Tag List and My Tag entries)
+/// stay, as upstream leaves them. There is no Undo: the way back is the
+/// copy the caller keeps.
 ///
 /// The target is a copy the caller owns, never the installed library or a
 /// library in use. With `options.access` read-only (the default) the
@@ -761,9 +762,10 @@ mod tests {
     }
 
     /// A failure after the call: a companion file the delete did not expect,
-    /// then read-backs that do not match what the writer's session saw. Each
-    /// is `failed`, `internal`, with `library_changed: true`, and the library
-    /// did change.
+    /// then read-backs that do not match what the writer's session saw
+    /// (another row count, live count, order or entry set; a track still
+    /// live). Each is `failed`, `internal`, with `library_changed: true`,
+    /// and the library did change.
     #[test]
     fn a_failure_after_the_call_says_the_library_changed() {
         let (_dir, master) = library();
@@ -807,11 +809,20 @@ mod tests {
         other_order.playlists.get_mut("900003").unwrap()[1].track_no = Some(9);
         let mut one_more = written.clone();
         one_more.playlists.get_mut("900003").unwrap().pop();
+        // A track upstream was given and did not remove: "Deep Current" is
+        // still live.
+        let mut still_live = written.clone();
+        still_live.tracks.push(TrackBefore {
+            id: "10001".into(),
+            entries: Vec::new(),
+            ..written.tracks[0].clone()
+        });
         for (claimed, says) in [
             (more_rows, "changed 6 rows"),
             (more_tracks, "10 live tracks, not 11"),
             (other_order, "in another order"),
             (one_more, "holds 3 entries, not the 2 it kept"),
+            (still_live, "after the delete 10001 is still a live track"),
         ] {
             let result = read_back(&master, &options, &claimed).map(|_| ());
             let Err(Stop::Failed {
@@ -842,5 +853,49 @@ mod tests {
         let tracks = read_back(&master, &options, &written).unwrap();
         let titles: Vec<&str> = tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Sunrise Groove", "Fast Lane"]);
+    }
+
+    /// A live entry that still points at a removed track (put back by hand
+    /// after the delete) fails the read-back: `failed`, `internal`,
+    /// `library_changed: true`.
+    #[test]
+    fn an_entry_left_pointing_at_a_removed_track_fails_the_read_back() {
+        let (_dir, master) = library();
+        let options = granted();
+        check_target(&master, &[]).unwrap();
+        let written = write(&master, &ids(&["10000"]), options.passphrase.as_ref()).unwrap();
+        assert!(read_back(&master, &options, &written).is_ok());
+        let location = rbl_db::LibraryLocation {
+            master_db: master.clone(),
+            share_root: master.with_file_name("share"),
+            passphrase: FIXTURE_PASSPHRASE.into(),
+            is_real_install: false,
+        };
+        rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite)
+            .unwrap()
+            .connection()
+            .execute_batch(
+                "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, \
+                 rb_local_deleted, created_at, updated_at) VALUES ('left-behind', '900005', \
+                 '10000', 3, 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00');",
+            )
+            .unwrap();
+        let result = read_back(&master, &options, &written).map(|_| ());
+        let Err(Stop::Failed {
+            error,
+            library_changed,
+        }) = result
+        else {
+            panic!("not a failure: {result:?}");
+        };
+        assert!(library_changed);
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error
+                .message
+                .contains("after the delete 1 live playlist entries point at 10000"),
+            "{}",
+            error.message
+        );
     }
 }

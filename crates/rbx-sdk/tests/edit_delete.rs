@@ -20,8 +20,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use edit_common::{
-    delete_failed, delete_granted, delete_refused, deleted, ids, library, rows_a_delete_leaves,
-    rows_by_id, tables_but, Lib, ARTWORK,
+    delete_failed, delete_granted, delete_refused, deleted, ids, library, raw_sql,
+    rows_a_delete_leaves, rows_by_id, tables_but, Lib, ARTWORK,
 };
 use rbx_sdk::library::PlaylistRef;
 use rbx_sdk::testing::{ids as playlist, LibrarySpec};
@@ -300,6 +300,9 @@ fn only_what_a_delete_may_change_changes() {
     let copy = still_opens(&lib);
     assert_eq!(tables_but(&copy, &changed), others);
     let content_now = rows_by_id(&copy, "djmdContent");
+    // No row made or lost in the three tables that change: a tombstone
+    // keeps its row.
+    assert!(content_now.keys().eq(content.keys()), "djmdContent ids");
     for (id, r) in &content_now {
         if id == "10000" {
             assert_eq!(
@@ -311,6 +314,10 @@ fn only_what_a_delete_may_change_changes() {
         }
     }
     let entries_now = rows_by_id(&copy, "djmdSongPlaylist");
+    assert!(
+        entries_now.keys().eq(entries.keys()),
+        "djmdSongPlaylist ids"
+    );
     for (id, r) in &entries_now {
         let want: &[&str] = if r["ContentID"].as_deref() == Some("10000") {
             &["rb_local_deleted", "rb_local_usn", "updated_at"]
@@ -338,6 +345,10 @@ fn only_what_a_delete_may_change_changes() {
             .collect()
     };
     let (registry_before, registry_now) = (registry(&start), registry(&copy));
+    assert!(
+        registry_now.keys().eq(registry_before.keys()),
+        "agentRegistry ids"
+    );
     for (key, r) in &registry_now {
         let want: &[&str] = if key == "localUpdateCount" {
             &["int_1", "updated_at"]
@@ -443,6 +454,61 @@ fn no_ids_fails_before_anything_is_looked_at() {
     assert_eq!(lib.state(), before);
 }
 
+/// An error from upstream's removal itself (step 7), end to end. An update
+/// counter at its maximum makes upstream refuse inside its transaction
+/// (`local update counter overflow`, a `WriteRefused`); a missing counter
+/// row fails it with another error. Each is `failed`, `internal`, with
+/// `library_changed: true`. Upstream's transaction rolled back, so the
+/// tables are as they were: `true` is the conservative answer (the SDK
+/// cannot tell where inside the transaction upstream stopped), not a claim
+/// that something was written.
+#[test]
+fn an_error_from_upstreams_removal_says_the_library_may_have_changed() {
+    let cases = [
+        (
+            "UPDATE agentRegistry SET int_1 = 9223372036854775807 \
+             WHERE registry_id = 'localUpdateCount';",
+            "removing the tracks: upstream refused: local update counter overflow",
+        ),
+        (
+            "DELETE FROM agentRegistry WHERE registry_id = 'localUpdateCount';",
+            "removing the tracks: ",
+        ),
+    ];
+    for (setup, says) in cases {
+        let lib = library(&LibrarySpec::default());
+        raw_sql(&lib, setup);
+        let before = tables_but(&lib.copy(), &[]);
+        let f = delete_failed(delete_tracks(
+            &lib.master,
+            &ids(&["10000"]),
+            &delete_granted(None),
+        ));
+        assert_eq!(f.error.kind, ErrorKind::Internal, "{}", f.error.message);
+        assert!(f.library_changed, "{setup}");
+        assert!(f.error.message.contains(says), "{}", f.error.message);
+        if !says.contains("upstream refused") {
+            assert!(
+                !f.error.message.contains("upstream refused"),
+                "not a WriteRefused: {}",
+                f.error.message
+            );
+        }
+        assert_eq!(f.ids, ids(&["10000"]));
+        assert_eq!(f.schema_version, EDIT_SCHEMA_VERSION);
+        // Rolled back: no companion file left, every table as it was.
+        let mut names: Vec<String> = fs::read_dir(lib.folder())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["master.db", "share"]);
+        let copy = still_opens(&lib);
+        assert_eq!(tables_but(&copy, &[]), before, "{setup}");
+        assert_eq!(copy.track("10000").unwrap().summary.title, "Sunrise Groove");
+    }
+}
+
 /// The target guards, as for an add and an edit: a library in use (each
 /// companion, any size, and each of rekordbox's working files), two hard
 /// links, a link, a folder, nothing there. Each refused before anything is
@@ -454,6 +520,9 @@ fn the_target_guards_and_a_library_in_use() {
     let folder = lib.folder();
     let before = lib.state();
     let given = ids(&["10000", "424242"]);
+    // Ids that are not numbers would be passed over without opening the
+    // writer: the guard still comes first.
+    let unaddressable = ids(&["x", " 1"]);
     for name in [
         "master.db-wal",
         "master.db-shm",
@@ -468,16 +537,18 @@ fn the_target_guards_and_a_library_in_use() {
     ] {
         for bytes in [&b""[..], b"not empty"] {
             fs::write(folder.join(name), bytes).unwrap();
-            let r = delete_refused(delete_tracks(&lib.master, &given, &options));
-            assert_eq!(
-                r.reason,
-                DeleteRefusalReason::NotAtRest,
-                "{name}: {}",
-                r.message
-            );
-            assert!(r.message.contains(name), "{}", r.message);
-            assert_eq!(r.ids, given);
-            assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+            for list in [&given, &unaddressable] {
+                let r = delete_refused(delete_tracks(&lib.master, list, &options));
+                assert_eq!(
+                    r.reason,
+                    DeleteRefusalReason::NotAtRest,
+                    "{name} {list:?}: {}",
+                    r.message
+                );
+                assert!(r.message.contains(name), "{}", r.message);
+                assert_eq!(&r.ids, list);
+                assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+            }
             fs::remove_file(folder.join(name)).unwrap();
             assert_eq!(lib.state(), before, "{name}");
         }
@@ -507,17 +578,10 @@ fn the_target_guards_and_a_library_in_use() {
 #[test]
 fn an_id_that_is_not_a_number_is_passed_over_before_the_writer() {
     let lib = library(&LibrarySpec::default());
-    let location = rbl_db::LibraryLocation {
-        master_db: lib.master.clone(),
-        share_root: lib.share.clone(),
-        passphrase: rbx_sdk::testing::FIXTURE_PASSPHRASE.to_string(),
-        is_real_install: false,
-    };
-    rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite)
-        .unwrap()
-        .connection()
-        .execute_batch("UPDATE djmdContent SET ID = 'x-1' WHERE ID = '10011';")
-        .unwrap();
+    raw_sql(
+        &lib,
+        "UPDATE djmdContent SET ID = 'x-1' WHERE ID = '10011';",
+    );
     let before = lib.state();
     let d = deleted(delete_tracks(
         &lib.master,
