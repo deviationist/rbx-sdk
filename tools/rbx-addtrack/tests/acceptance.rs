@@ -18,6 +18,11 @@
 //! see no write; no output names the live stand-in or the music folder, so
 //! the `RB_*` values were ignored.
 //!
+//! The empty fixture base (`make-fixture-base.sh`) gets the same watch: the
+//! local loop on it (new-work, the tool's `add`, `readback` and `diff`, each
+//! run in the scripts' sandbox, then discard-work), and `add.sh` and
+//! `compare-returned.sh` on it with no `--passphrase-file`.
+//!
 //! Linux only. Needs `setpriv` with Landlock: without it the scripts exit 30
 //! and this test fails; it does not skip.
 #![cfg(target_os = "linux")]
@@ -643,4 +648,447 @@ fn with_two_rows_of_a_key_the_track_ends_where_the_analysis_puts_it() {
     );
     assert_eq!(report["djmd_key_rows_made"], serde_json::json!([]));
     assert_eq!(key_track["key"], "5A", "{key_track:#}");
+}
+
+// ---- the empty fixture base ------------------------------------------------
+
+/// The write rights the scripts' sandbox grants under the root, read from
+/// `lib/sandbox.sh` (`TC_RIGHTS`): one list for the scripts and this test.
+fn sandbox_rights() -> String {
+    let text = fs::read_to_string(scripts().join("lib/sandbox.sh")).unwrap();
+    text.lines()
+        .find_map(|l| l.strip_prefix("TC_RIGHTS="))
+        .unwrap()
+        .to_string()
+}
+
+impl World {
+    /// One command run as the scripts run the tool inside their sandbox
+    /// (`tc_tool` after `tc_sandbox`): only `PATH`, `LANG`, a new `TMPDIR`
+    /// under `<root>/tmp/` and an empty `XDG_CONFIG_HOME`, through `setpriv`
+    /// with Landlock write access to the root (and `/dev/null`) only, under
+    /// `umask 077`. The run's folder is removed after it.
+    fn sandboxed(&self, program: &str, args: &[&str]) -> Output {
+        let rights = sandbox_rights();
+        let run = tempfile::Builder::new()
+            .prefix("run.")
+            .tempdir_in(self.root.join("tmp"))
+            .unwrap();
+        let (tmp, config) = (run.path().join("tmp"), run.path().join("config"));
+        fs::create_dir(&tmp).unwrap();
+        fs::create_dir(&config).unwrap();
+        Command::new("setpriv")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("LANG", "C.UTF-8")
+            .env("TMPDIR", &tmp)
+            .env("XDG_CONFIG_HOME", &config)
+            .arg("--landlock-access")
+            .arg(format!("fs:{rights}"))
+            .arg("--landlock-rule")
+            .arg(format!("path-beneath:{rights}:{}", self.root.display()))
+            .args(["--landlock-rule", "path-beneath:write-file:/dev/null", "--"])
+            // The scripts' umask inside the sandbox (`_tc_inside`).
+            .args(["sh", "-c", "umask 077 && exec \"$@\"", "sh", program])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// make-fixture-base under `name`; the base, checked.
+    fn fixture_base(&self, name: &str) -> PathBuf {
+        let out = self.script("make-fixture-base.sh", &["--name", name, "--tool", TOOL]);
+        let base = ok(&out);
+        assert_eq!(base, self.root.join("bases").join(name));
+        assert!(
+            text(&out).contains("was denied (self-test passed)"),
+            "{}",
+            text(&out)
+        );
+        let mut names: Vec<String> = fs::read_dir(&base)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "SHA256SUMS",
+                "base.json",
+                "fixture.json",
+                "fixture.passphrase",
+                "master.db",
+                "share"
+            ]
+        );
+        for (path, s) in snapshot(&base) {
+            assert_eq!(s.5 & 0o222, 0, "{} is writable", path.display());
+            if path.is_file() {
+                assert_eq!(s.4, 1, "{} has one link", path.display());
+            }
+        }
+        assert_eq!(
+            fs::read_dir(base.join("share/PIONEER/USBANLZ"))
+                .unwrap()
+                .count(),
+            0
+        );
+        let sums = Command::new("sha256sum")
+            .args(["--quiet", "-c", "SHA256SUMS"])
+            .current_dir(&base)
+            .output()
+            .unwrap();
+        assert!(sums.status.success(), "{}", text(&sums));
+        let base_json = json(&base.join("base.json"));
+        assert_eq!(base_json["fixture"], true, "{base_json:#}");
+        assert_eq!(base_json["tracks"], 0);
+        assert_eq!(
+            base_json["passphrase"],
+            "rbl_db::fixture::FIXTURE_PASSPHRASE"
+        );
+        assert_eq!(base_json["passphrase_file"], "fixture.passphrase");
+        let made = &base_json["made_by"];
+        assert_eq!(made, &json(&base.join("fixture.json")));
+        assert_eq!(made["upstream_tag"], rbx_sdk::UPSTREAM_TAG);
+        assert_eq!(made["tool_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(made["counts"]["tracks"], 0);
+        assert_eq!(made["counts"]["table_rows"]["djmdContent"], 0);
+        assert_eq!(made["counts"]["table_rows"]["djmdKey"], 0);
+        assert_eq!(
+            fs::read_to_string(base.join("fixture.passphrase")).unwrap(),
+            format!("{FIXTURE_PASSPHRASE}\n")
+        );
+        base
+    }
+
+    /// new-work on `base`; the working copy, carrying the base's passphrase.
+    fn fixture_work(&self, base: &Path, label: &str) -> PathBuf {
+        let name = base.file_name().unwrap().to_str().unwrap();
+        let out = self.script("new-work.sh", &["--base", name, "--label", label]);
+        let work = ok(&out);
+        let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
+        assert!(marker.contains("fixture=1\n"), "{marker}");
+        assert_eq!(
+            fs::read(work.join("fixture.passphrase")).unwrap(),
+            fs::read(base.join("fixture.passphrase")).unwrap()
+        );
+        work
+    }
+}
+
+/// The tool's JSON from a sandboxed run that must succeed with `code`.
+fn tool_json(out: &Output, code: i32) -> Value {
+    assert_eq!(out.status.code(), Some(code), "{}", text(out));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// The local loop on an empty fixture base, every step in the sandbox:
+/// make-fixture-base (and a refused second one of the same name), new-work,
+/// one analysed click track and one row-only track added with the tool, the
+/// read-back of both, the diff against the base (exactly the added rows and
+/// files), discard-work. Nothing outside the root is written.
+#[test]
+fn an_empty_fixture_base_takes_the_local_loop() {
+    let w = world();
+    let t = w.tmp.path().canonicalize().unwrap();
+    // The audio, outside the root: only read.
+    let audio = t.join("audio in");
+    fs::create_dir(&audio).unwrap();
+    let click = audio.join("click 124 bpm.wav");
+    let control = audio.join("control.wav");
+    write_wav_16(&click, 44_100, 1, &click_track(124.0, 30.0, 44_100)).unwrap();
+    write_wav_16(&control, 44_100, 1, &click_track(125.0, 10.0, 44_100)).unwrap();
+
+    let before = snapshot_except(&t, Some(&w.root));
+    let watch = Watch::new(&t, &w.root);
+
+    let base = w.fixture_base("empty");
+    let made = snapshot(&base);
+    let again = w.script("make-fixture-base.sh", &["--name", "empty", "--tool", TOOL]);
+    assert_eq!(again.status.code(), Some(1), "{}", text(&again));
+    assert!(text(&again).contains("bases are never written again"));
+    assert_eq!(snapshot(&base), made, "the base is untouched");
+
+    let work = w.fixture_work(&base, "loop");
+
+    // The tool's runs below are confined like the scripts' own.
+    let probe = t.join("outside-probe");
+    let denied = w.sandboxed("touch", &[probe.to_str().unwrap()]);
+    assert!(!denied.status.success(), "{}", text(&denied));
+    assert!(!probe.exists());
+
+    let db = work.join("library/master.db");
+    let db = db.to_str().unwrap();
+    let pass = work.join("fixture.passphrase");
+    let pass = pass.to_str().unwrap();
+    let map = format!("{PREFIX}={}", audio.display());
+    let add = |extra: &[&str], file: &Path| -> Value {
+        let mut args = vec![
+            "add",
+            "--db",
+            db,
+            "--path-map",
+            &map,
+            "--passphrase-file",
+            pass,
+        ];
+        args.extend(extra);
+        args.extend(["--json", "--", file.to_str().unwrap()]);
+        tool_json(&w.sandboxed(TOOL, &args), 0)["outcomes"][0].clone()
+    };
+    let analysed = add(&[], &click);
+    let row_only = add(&["--row-only"], &control);
+    for (o, name) in [(&analysed, "click 124 bpm.wav"), (&row_only, "control.wav")] {
+        assert_eq!(o["status"], "added", "{o:#}");
+        assert_eq!(o["stored_path"], format!("{PREFIX}/{name}"), "{o:#}");
+    }
+    assert_eq!(analysed["row_only"], false);
+    assert_eq!(
+        analysed["files"].as_array().unwrap().len(),
+        3,
+        "{analysed:#}"
+    );
+    assert!(analysed["beats"].as_u64().unwrap() > 0);
+    assert!((analysed["bpm"].as_f64().unwrap() - 124.0).abs() <= 0.5);
+    assert_eq!(row_only["row_only"], true);
+    assert_eq!(row_only["files"], serde_json::json!([]));
+    let (id_a, id_r) = (
+        analysed["id"].as_str().unwrap(),
+        row_only["id"].as_str().unwrap(),
+    );
+
+    // The read-back matches what the adds wrote.
+    let back = tool_json(
+        &w.sandboxed(
+            TOOL,
+            &[
+                "readback",
+                "--db",
+                db,
+                "--passphrase-file",
+                pass,
+                "--json",
+                "--",
+                id_a,
+                id_r,
+            ],
+        ),
+        0,
+    );
+    let (ta, tr) = (&back["tracks"][0], &back["tracks"][1]);
+    assert_eq!(ta["row"]["folder_path"], analysed["stored_path"], "{ta:#}");
+    assert_eq!(ta["row"]["analysed"], 105);
+    assert_eq!(ta["row"]["analysis_data_path"], analysed["analysis_path"]);
+    assert_eq!(ta["row"]["key_name"], analysed["key"]);
+    assert_eq!(ta["analysis"]["beats"], analysed["beats"]);
+    let sizes = |files: &Value| -> Vec<u64> {
+        files
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["size"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(sizes(&ta["analysis"]["files"]), sizes(&analysed["files"]));
+    for f in ta["analysis"]["files"].as_array().unwrap() {
+        assert_eq!(f["present"], true, "{f:#}");
+        assert_eq!(f["ppth"], "?/click 124 bpm.wav");
+    }
+    assert_eq!(tr["row"]["folder_path"], row_only["stored_path"], "{tr:#}");
+    assert_eq!(tr["row"]["analysis_data_path"], Value::Null);
+    assert_eq!(tr["row"]["analysed"], Value::Null);
+    assert!(tr.get("analysis").is_none());
+
+    // The diff against the base: the two rows, the analysed key's row (the
+    // base's djmdKey table is empty, so the analysis names a new one), the
+    // update counter, and the analysed track's three files; nothing else.
+    let against = base.join("master.db");
+    let diff = tool_json(
+        &w.sandboxed(
+            TOOL,
+            &[
+                "diff",
+                "--db",
+                db,
+                "--against",
+                against.to_str().unwrap(),
+                "--passphrase-file",
+                pass,
+                "--json",
+            ],
+        ),
+        1,
+    );
+    assert_eq!(diff["identical"], false);
+    assert_eq!(diff["tables_only_in_db"], serde_json::json!([]));
+    assert_eq!(diff["tables_only_in_against"], serde_json::json!([]));
+    let tables: BTreeMap<&str, &Value> = diff["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap(), t))
+        .collect();
+    // The tool's own word on the analysed key: a key, or none detected.
+    assert!(
+        analysed["key"].is_string() || analysed["key_note"]["reason"] == "not_detected",
+        "{analysed:#}"
+    );
+    let key = analysed["key"].as_str();
+    let mut want = vec!["agentRegistry", "djmdContent"];
+    if key.is_some() {
+        want.push("djmdKey");
+    }
+    assert_eq!(tables.keys().copied().collect::<Vec<_>>(), want, "{diff:#}");
+    for t in tables.values() {
+        assert_eq!(t["rows_removed"], serde_json::json!([]), "{t:#}");
+        assert_eq!(t["columns_added"], serde_json::json!([]), "{t:#}");
+        assert_eq!(t["columns_removed"], serde_json::json!([]), "{t:#}");
+    }
+    let column = |table: &str, name: &str| -> Vec<String> {
+        let mut v: Vec<String> = tables[table]["rows_added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[name].as_str().unwrap().to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    let mut ids = vec![id_a.to_string(), id_r.to_string()];
+    ids.sort();
+    assert_eq!(column("djmdContent", "ID"), ids);
+    assert_eq!(tables["djmdContent"]["rows_changed"], serde_json::json!([]));
+    if let Some(key) = key {
+        assert_eq!(column("djmdKey", "ScaleName"), [key]);
+        assert_eq!(tables["djmdKey"]["rows_changed"], serde_json::json!([]));
+    }
+    let counter = &tables["agentRegistry"];
+    assert_eq!(counter["rows_added"], serde_json::json!([]));
+    let changed = counter["rows_changed"].as_array().unwrap();
+    assert_eq!(changed.len(), 1, "{counter:#}");
+    assert_eq!(changed[0]["key"], "localUpdateCount");
+    let mut columns: Vec<&String> = changed[0]["columns"].as_object().unwrap().keys().collect();
+    columns.sort();
+    assert_eq!(columns, ["int_1", "updated_at"]);
+    let files = diff["analysis"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{diff:#}");
+    assert_eq!(files[0]["id"], id_a);
+    let by_ext: BTreeMap<&str, &Value> = files[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["extension"].as_str().unwrap(), f))
+        .collect();
+    for (written, ext) in analysed["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["DAT", "EXT", "2EX"])
+    {
+        assert_eq!(by_ext[ext]["db"]["sha256"], written["sha256"], "{ext}");
+        assert_eq!(by_ext[ext]["against"], Value::Null, "{ext}");
+    }
+    assert_eq!(by_ext["3EX"]["db"], Value::Null);
+    assert_eq!(by_ext["3EX"]["against"], Value::Null);
+
+    // discard-work; the base stays as made.
+    let out = w.script("discard-work.sh", &["--work", work.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(!work.exists());
+    assert_eq!(snapshot(&base), made);
+
+    // Nothing outside the root was written; every run's temp folder is gone.
+    assert_eq!(
+        watch.events(),
+        Vec::<String>::new(),
+        "watched {:?}",
+        watch.folders
+    );
+    let after = snapshot_except(&t, Some(&w.root));
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>()
+    );
+    for (path, s) in &before {
+        assert_eq!(Some(s), after.get(path), "{} changed", path.display());
+    }
+    let left: Vec<_> = fs::read_dir(w.root.join("tmp")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// add.sh and compare-returned.sh on a fixture base's working copy, with no
+/// `--passphrase-file`: the working copy's own is used. The acceptance set
+/// passes on the empty library: its first analysed click track makes the
+/// analysed key's row (the table is empty), and the key track the row its
+/// tag names, in the library's notation.
+#[test]
+fn add_and_compare_returned_use_a_fixture_base_s_own_passphrase() {
+    let w = world();
+    let t = w.tmp.path().canonicalize().unwrap();
+    let before = snapshot_except(&t, Some(&w.root));
+    let watch = Watch::new(&t, &w.root);
+
+    let base = w.fixture_base("empty");
+    let work = w.fixture_work(&base, "accept");
+    let w_str = work.to_str().unwrap();
+    let out = w.script(
+        "add.sh",
+        &["--work", w_str, "--tool", TOOL, "--library-prefix", PREFIX],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let report = json(&work.join("reports/accept-report.json"));
+    assert_eq!(report["ok"], true, "{report:#}");
+    assert_eq!(report["tracks"].as_array().unwrap().len(), 8, "{report:#}");
+    let key = &report["key_track"];
+    assert_eq!(key["new_row"], true, "{key:#}");
+    // The first add (an analysed click track), as the tool printed it: it
+    // found a key, which makes that key's row in the empty table, or found
+    // none.
+    let first = json(&work.join("reports/add-0.json"))["outcomes"][0].clone();
+    assert_eq!(first["row_only"], false, "{first:#}");
+    assert!(
+        first["key"].is_string() || first["key_note"]["reason"] == "not_detected",
+        "{first:#}"
+    );
+    let made = report["djmd_key_rows_made"].clone();
+    if let Some(found) = first["key"].as_str() {
+        let mut want = vec![key["expect_name"].as_str().unwrap(), found];
+        want.sort_unstable();
+        want.dedup();
+        assert_eq!(made, serde_json::json!(want));
+    } else {
+        assert!(
+            made.as_array().unwrap().contains(&key["expect_name"]),
+            "{made:#}"
+        );
+    }
+
+    // The library comes back unchanged; compare-returned needs no flag either.
+    let returned = work.join("returned");
+    fs::copy(work.join("library/master.db"), returned.join("master.db")).unwrap();
+    let status = Command::new("cp")
+        .args(["-R", "--"])
+        .arg(work.join("library/share"))
+        .arg(returned.join("share"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let out = w.script("compare-returned.sh", &["--work", w_str, "--tool", TOOL]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("identical: yes"),
+        "{}",
+        text(&out)
+    );
+
+    let out = w.script("discard-work.sh", &["--work", w_str]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        watch.events(),
+        Vec::<String>::new(),
+        "watched {:?}",
+        watch.folders
+    );
+    let after = snapshot_except(&t, Some(&w.root));
+    assert_eq!(before, after);
 }

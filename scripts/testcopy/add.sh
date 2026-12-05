@@ -6,7 +6,8 @@
 # <prefix> is the folder on the rekordbox machine the test audio goes to (an
 # absolute path there, never the music folders); the map is
 # <prefix>=<work>/audio. Writes reports/accept-report.json and
-# reports/accept-summary.txt; exit 1 on any mismatch.
+# reports/accept-summary.txt; exit 1 on any mismatch. A working copy of a
+# fixture base needs no --passphrase-file: its own fixture.passphrase is used.
 # docs/library-edits.md, *Test copies*.
 set -euo pipefail
 # shellcheck source=lib/sandbox.sh
@@ -63,6 +64,10 @@ tc_exact "$W/library/share" >/dev/null || exit
   tc_die 1 "library/master.db changed outside these scripts; discard the working copy"
 if [ "$(tc_marker_get "$M" adds)" != 0 ] || [ -n "$(ls -A "$A")" ] || [ -e "$R/manifest.json" ]; then
   tc_die 1 "$WORK already ran the acceptance; make a new working copy"
+fi
+if [ "${#pass_args[@]}" -eq 0 ]; then
+  P=$(tc_work_passphrase "$W" "$M") || exit
+  [ -z "$P" ] || pass_args=(--passphrase-file "$P")
 fi
 case $A in *\;* | *=*) tc_die 1 "the working copy's path holds ; or =, which a path map cannot carry" ;; esac
 # An --audio file is only read (copied in); it may sit in a protected folder.

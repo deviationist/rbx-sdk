@@ -28,6 +28,30 @@ log = os.path.join(os.environ["TMPDIR"], "stub-calls.log")
 with open(log, "a") as f:
     f.write(cmd + "\n")
 db = flag("--db")
+# A command that opens a library: with ctl/want_pass, only with the fixture's
+# passphrase file (as the fixture command writes it).
+if cmd in ("keys", "diff") and on("want_pass"):
+    p = flag("--passphrase-file")
+    if not p or open(p).read() != "stub-fixture-pass\n":
+        print(json.dumps({"error": "wrong passphrase"}))
+        sys.exit(2)
+if cmd == "fixture":
+    d = flag("--dir")
+    if os.listdir(d):
+        print(json.dumps({"error": "not empty"}))
+        sys.exit(2)
+    with open(os.path.join(d, "master.db"), "w") as f:
+        f.write("stub fixture library\n")
+    os.makedirs(os.path.join(d, "share", "PIONEER", "USBANLZ"))
+    with open(os.path.join(d, "fixture.passphrase"), "w") as f:
+        f.write("stub-fixture-pass\n")
+    with open(os.path.join(d, "fixture.json"), "w") as f:
+        json.dump({"made_by": "stub", "passphrase": "stub-name", "passphrase_file": "fixture.passphrase",
+                   "counts": {"tracks": 0}}, f)
+    if on("fixture_extra"):
+        open(os.path.join(d, "master.db-wal"), "w").close()
+    print(json.dumps({"ok": True}))
+    sys.exit(0)
 if cmd == "source-check":
     m, d = os.stat(db), os.stat(os.path.dirname(db))
     snap = lambda s: {"size": s.st_size, "mtime_ns": s.st_mtime_ns, "ctime_ns": s.st_ctime_ns,
@@ -43,7 +67,8 @@ if cmd == "quick-check":
         os.mkdir(os.path.join(os.path.dirname(db), "unreadable"), 0)
     if on("link_on_quick"):
         os.link(db, os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "a-second-link"))
-    print(json.dumps({"ok": not on("quick_fail"), "quick_check": ["ok"], "tracks": 3}))
+    tracks = 0 if os.path.exists(os.path.join(os.path.dirname(db), "fixture.passphrase")) else 3
+    print(json.dumps({"ok": not on("quick_fail"), "quick_check": ["ok"], "tracks": tracks}))
     sys.exit(1 if on("quick_fail") else 0)
 if cmd == "keys":
     keys = [{"pitch": p, "minor": m, "rows": 0, "classic": "Am", "camelot": "8A", "name": "Am",
@@ -284,6 +309,180 @@ case_tc_take_base() {
   rm "$TC/ctl/source_fail"
   eq "$RC" 1 "a source that is not at rest is refused"
   if [ ! -e "$TCR/bases/b3" ] && [ ! -e "$TCR/bases/b4" ]; then pass; else fail "refused bases are not made"; fi
+}
+
+case_tc_make_fixture_base() {
+  tc_world
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  eq "$RC" 0 "a fixture base is made ($OUT)"
+  local base=$TCR/bases/fx
+  eq "$(tail -n1 <<<"$OUT")" "$base" "prints the base's path"
+  has "$OUT" "was denied (self-test passed)" "in the sandbox"
+  eq "$(cd "$base" && find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort | tr '\n' ' ')" \
+    "SHA256SUMS base.json fixture.json fixture.passphrase master.db share share/PIONEER share/PIONEER/USBANLZ " \
+    "the base holds the tool's files, base.json and SHA256SUMS"
+  eq "$(find "$base" -perm /222 | wc -l)" 0 "the base is read-only"
+  eq "$(find "$base" -type f -links +1 | wc -l)" 0 "one link per file"
+  if (cd "$base" && sha256sum --quiet -c SHA256SUMS); then pass; else fail "SHA256SUMS matches"; fi
+  eq "$(cut -c67- "$base/SHA256SUMS" | tr '\n' ' ')" "master.db base.json fixture.json fixture.passphrase " \
+    "SHA256SUMS covers every file"
+  local bj
+  bj=$(cat "$base/base.json")
+  has "$bj" '"fixture": true' "base.json marks a fixture"
+  has "$bj" '"tracks": 0' "and has its track count"
+  has "$bj" '"passphrase_file": "fixture.passphrase"' "and names its passphrase file"
+  has "$bj" '"made_by": {' "and the tool's record"
+  eq "$(ls -A "$TCR/tmp")" "" "the staging folder went with the run"
+  # A name that exists: refused, the base untouched.
+  local sums
+  sums=$(cat "$base/SHA256SUMS")
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  eq "$RC" 1 "an existing name is refused"
+  has "$OUT" "bases are never written again" "it says why"
+  eq "$(cat "$base/SHA256SUMS")" "$sums" "the base is unchanged"
+  if (cd "$base" && sha256sum --quiet -c SHA256SUMS); then pass; else fail "the base still matches"; fi
+  tc_base b1
+  tcrun make-fixture-base.sh --name b1 --tool "$TC/tool"
+  eq "$RC" 1 "a taken base's name is refused too"
+  # A fixture folder with anything else in it: refused, nothing kept.
+  : >"$TC/ctl/fixture_extra"
+  tcrun make-fixture-base.sh --name fx2 --tool "$TC/tool"
+  rm "$TC/ctl/fixture_extra"
+  eq "$RC" 1 "a fixture folder with a -wal is refused"
+  has "$OUT" "does not hold exactly the tool's files" "it says why"
+  if [ ! -e "$TCR/bases/fx2" ]; then pass; else fail "no base is made"; fi
+  for n in "a/b" ".."; do
+    tcrun make-fixture-base.sh --name "$n" --tool "$TC/tool"
+    eq "$RC" 2 "base name '$n' refused"
+  done
+}
+
+case_tc_fixture_base_passphrase_goes_with_the_working_copy() {
+  tc_world
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  eq "$RC" 0 "a fixture base ($OUT)"
+  tcrun new-work.sh --base fx --label f
+  eq "$RC" 0 "new-work from a fixture base ($OUT)"
+  W=$(tail -n1 <<<"$OUT")
+  eq "$(marker fixture)" 1 "the marker says fixture=1"
+  if cmp -s "$W/fixture.passphrase" "$TCR/bases/fx/fixture.passphrase"; then pass; else fail "the passphrase file is copied"; fi
+  # add.sh and compare-returned.sh use it with no --passphrase-file: the stub
+  # refuses keys and diff without it.
+  : >"$TC/ctl/want_pass"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  hasnt "$OUT" "keys failed" "add.sh passes the working copy's passphrase file"
+  has "$OUT" "generating the audio" "and goes on"
+  cp "$W/library/master.db" "$W/returned/master.db"
+  mkdir -p "$W/returned/share"
+  tcrun compare-returned.sh --work "$W" --tool "$TC/tool"
+  hasnt "$OUT" "the diff failed" "compare-returned passes it too"
+  has "$OUT" "the report could not be written" "and gets past the diff (the stub's has no tables)"
+  # A copy base's working copy gets none: the stub's keys refuses.
+  tc_base b1
+  tcrun new-work.sh --base b1 --label c
+  W=$(tail -n1 <<<"$OUT")
+  eq "$(marker fixture)" 0 "a copy base's marker says fixture=0"
+  if [ ! -e "$W/fixture.passphrase" ]; then pass; else fail "no passphrase file"; fi
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  has "$OUT" "keys failed" "no passphrase file is made up for a copy base"
+  rm "$TC/ctl/want_pass"
+  # A fixture base whose SHA256SUMS lacks the passphrase file is refused.
+  chmod -R u+w "$TCR/bases/fx"
+  sed -i '/fixture.passphrase$/d' "$TCR/bases/fx/SHA256SUMS"
+  chmod -R a-w "$TCR/bases/fx"
+  tcrun new-work.sh --base fx --label g
+  eq "$RC" 1 "a fixture base without its passphrase in SHA256SUMS is refused"
+  has "$OUT" "no fixture.passphrase in its SHA256SUMS" "it says why"
+}
+
+case_tc_pack_refuses_a_fixture_base_s_working_copy() {
+  tc_world
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  eq "$RC" 0 "a fixture base ($OUT)"
+  tcrun new-work.sh --base fx --label p
+  eq "$RC" 0 "new-work from it ($OUT)"
+  W=$(tail -n1 <<<"$OUT")
+  # Accepted as far as pack.sh reads it: only the fixture marks stop it.
+  echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
+  tcrun pack.sh --work "$W"
+  eq "$RC" 1 "pack.sh refuses a fixture base's working copy: exit 1"
+  has "$OUT" "its .rbx-work says fixture=1" "by the marker"
+  has "$OUT" "rekordbox cannot open a fixture library" "it says why"
+  has "$OUT" "needs a base taken from a rekordbox library with take-base.sh" "and what the check needs"
+  if [ ! -e "$W/outbox" ]; then pass; else fail "no outbox is made"; fi
+  # Without the marker line: the base's base.json still says fixture.
+  sed -i '/^fixture=/d' "$W/.rbx-work"
+  tcrun pack.sh --work "$W"
+  eq "$RC" 1 "refused by base.json alone"
+  has "$OUT" "its base's base.json says fixture" "named"
+  if [ ! -e "$W/outbox" ]; then pass; else fail "still no outbox"; fi
+  # A copy base's working copy gets past the marks.
+  tc_base b1
+  tcrun new-work.sh --base b1 --label c
+  W=$(tail -n1 <<<"$OUT")
+  echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
+  tcrun pack.sh --work "$W"
+  hasnt "$OUT" "fixture library" "a copy base's working copy is not refused as a fixture"
+  # Unless it holds a fixture.passphrase.
+  chmod -R u+w "$W/outbox" 2>/dev/null
+  rm -rf "$W/outbox"
+  printf 'x\n' >"$W/fixture.passphrase"
+  tcrun pack.sh --work "$W"
+  eq "$RC" 1 "refused by a fixture.passphrase in the working copy"
+  has "$OUT" "it holds fixture.passphrase" "named"
+  if [ ! -e "$W/outbox" ]; then pass; else fail "no outbox"; fi
+}
+
+case_tc_make_fixture_base_removes_what_it_made_on_failure() {
+  tc_world
+  # quick-check of the copy fails: the base folder, its files and share/
+  # are already made by then.
+  : >"$TC/ctl/quick_fail"
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  rm "$TC/ctl/quick_fail"
+  eq "$RC" 1 "a quick-check that fails stops the run"
+  has "$OUT" "fails quick_check alone" "it says why"
+  if [ ! -e "$TCR/bases/fx" ]; then pass; else fail "no bases/fx is left"; fi
+  eq "$(ls -A "$TCR/tmp")" "" "the staging folder went with the run"
+  # The name is free again.
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  eq "$RC" 0 "the base can be made afterwards ($OUT)"
+}
+
+case_tc_fixture_passphrase_missing_or_overridden() {
+  tc_world
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  eq "$RC" 0 "a fixture base ($OUT)"
+  tcrun new-work.sh --base fx --label o
+  W=$(tail -n1 <<<"$OUT")
+  : >"$TC/ctl/want_pass"
+  printf 'stub-fixture-pass\n' >"$TC/right-pass"
+  printf 'wrong\n' >"$TC/wrong-pass"
+  # An explicit --passphrase-file wins over the working copy's own.
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T --passphrase-file "$TC/wrong-pass"
+  eq "$RC" 1 "the explicit file is used"
+  has "$OUT" "keys failed" "so the stub's keys refuses the wrong one"
+  eq "$(ls -A "$W/audio")" "" "nothing generated"
+  # fixture=1 with fixture.passphrase missing: refused, before anything.
+  rm "$W/fixture.passphrase"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "a fixture working copy without its passphrase file is refused"
+  has "$OUT" "holds no fixture.passphrase" "it says why"
+  hasnt "$OUT" "the library's keys" "the tool is not called"
+  eq "$(ls -A "$W/audio")" "" "nothing generated"
+  # With an explicit file, the missing one is not needed.
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T --passphrase-file "$TC/right-pass"
+  hasnt "$OUT" "keys failed" "the explicit file opens it"
+  has "$OUT" "generating the audio" "and the run goes on"
+  # compare-returned refuses the same way without the file or a flag.
+  cp "$W/library/master.db" "$W/returned/master.db"
+  mkdir -p "$W/returned/share"
+  tcrun compare-returned.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "compare-returned refuses it too"
+  has "$OUT" "holds no fixture.passphrase" "it says why"
+  tcrun compare-returned.sh --work "$W" --tool "$TC/tool" --passphrase-file "$TC/right-pass"
+  hasnt "$OUT" "the diff failed" "an explicit file is enough"
+  rm "$TC/ctl/want_pass"
 }
 
 case_tc_take_base_removes_only_what_it_made() {

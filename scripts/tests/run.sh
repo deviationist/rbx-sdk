@@ -1634,6 +1634,8 @@ x(OpenMode::ReadWrite)
 x(ReadWrite)
 x(OpenMode::from(1))
 Writer::new()
+rbl_db::fixture::build(d, s)
+fixture :: build(d, s)
 include!("w.rs")
 EOF
 
@@ -1658,6 +1660,8 @@ use tempfile as t;
 use rustix::fs as rf;
 use std::fs::*;
 use std::fs::{self, *};
+use rbl_db::fixture::build as b;
+use rbl_db::fixture::{build, Shape};
 use std::fs::{write, rename};
 use std::fs::copy;
 EOF

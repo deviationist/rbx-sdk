@@ -1,7 +1,8 @@
 //! `rbx-addtrack`: the dev tool the test-copy scripts (`scripts/testcopy/`)
 //! drive. It adds tracks to a working copy of a library with the SDK's
-//! `add_track`, reads them back, and checks and diffs library copies. Never
-//! published; the plan is `docs/plans/add-track.md`, the procedure
+//! `add_track`, reads them back, and checks and diffs library copies; it also
+//! makes the empty fixture library a fixture base starts from (`fixture.rs`).
+//! Never published; the plan is `docs/plans/add-track.md`, the procedure
 //! `docs/library-edits.md` (*Test copies*).
 //!
 //! Its own code reads no environment variable: every input is a flag. (Rust's
@@ -15,6 +16,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod diff;
+mod fixture;
 mod keys;
 mod source;
 
@@ -49,12 +51,14 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   keys         --db <file> [--passphrase-file <file>]
   readback     --db <file> [--passphrase-file <file>] <id>...
   diff         --db <file> --against <file> [--passphrase-file <file>]
+  fixture      --dir <empty folder>
 Every input is a flag; no environment variable is read. JSON on stdout.";
 
 /// The flags of one command line.
 #[derive(Debug, Default)]
 struct Args {
     db: Option<PathBuf>,
+    dir: Option<PathBuf>,
     against: Option<PathBuf>,
     path_map: Option<String>,
     preset: Option<String>,
@@ -78,6 +82,7 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
             "--passphrase-file",
         ],
         "diff" => &["--db", "--against", "--passphrase-file"],
+        "fixture" => &["--dir"],
         _ => return None,
     })
 }
@@ -111,6 +116,7 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             .ok_or_else(|| format!("{arg} needs a value"))?;
         match arg.as_str() {
             "--db" => args.db = Some(PathBuf::from(value)),
+            "--dir" => args.dir = Some(PathBuf::from(value)),
             "--against" => args.against = Some(PathBuf::from(value)),
             "--path-map" => args.path_map = Some(value),
             "--preset" => args.preset = Some(value),
@@ -125,7 +131,14 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             _ => args.partial_suffixes = Some(value),
         }
     }
-    if args.db.is_none() {
+    if command == "fixture" {
+        if args.dir.is_none() {
+            return Err("fixture needs --dir".into());
+        }
+        if !args.rest.is_empty() {
+            return Err("fixture takes no other argument".into());
+        }
+    } else if args.db.is_none() {
         return Err(format!("{command} needs --db"));
     }
     Ok(args)
@@ -303,6 +316,7 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
         "add" => add(args, &db),
         "keys" => keys::run(&open(&db, passphrase(args)?.as_deref())?, &db),
         "readback" => readback(args, &db),
+        "fixture" => fixture::run(args.dir.as_deref().unwrap_or(Path::new(""))),
         _ => {
             let against = args.against.clone().ok_or("diff needs --against")?;
             diff::run(&db, &against, passphrase(args)?.as_deref())
@@ -363,5 +377,11 @@ mod tests {
         let a = parse("add", &argv(&["--db", "x", "--json", "--", "--odd.wav"])).unwrap();
         assert_eq!(a.rest, ["--odd.wav"]);
         assert!(parse("source-check", &argv(&["--db", "x", "--settle-secs", "-1"])).is_err());
+        let f = parse("fixture", &argv(&["--dir", "d", "--json"])).unwrap();
+        assert_eq!(f.dir.as_deref(), Some(Path::new("d")));
+        assert!(parse("fixture", &argv(&["--db", "x"])).is_err(), "no --db");
+        assert!(parse("fixture", &argv(&[])).is_err(), "--dir is required");
+        assert!(parse("fixture", &argv(&["--dir", "d", "extra"])).is_err());
+        assert!(parse("add", &argv(&["--db", "x", "--dir", "d"])).is_err());
     }
 }

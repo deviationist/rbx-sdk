@@ -3,8 +3,9 @@
 # (<work>/returned/: master.db and share/) with the working copy's: every
 # table (djmdKey included) and the added tracks' analysis files. Reads only.
 #   compare-returned.sh --work <dir> --tool <rbx-addtrack> [--passphrase-file <file>]
-# Writes reports/returned-<UTC stamp>.json and .txt and prints the report.
-# docs/library-edits.md, *Test copies*.
+# Writes reports/returned-<UTC stamp>.json and .txt and prints the report. A
+# working copy of a fixture base needs no --passphrase-file: its own
+# fixture.passphrase is used. docs/library-edits.md, *Test copies*.
 set -euo pipefail
 # shellcheck source=lib/sandbox.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/sandbox.sh"
@@ -45,6 +46,10 @@ tc_exact "$W/returned/share" >/dev/null || exit
   tc_die 1 "library/master.db changed outside these scripts"
 [ -f "$R/accept-report.json" ] || tc_die 1 "no reports/accept-report.json: run add.sh first"
 [ -f "$RET" ] || tc_die 1 "no returned/master.db: copy the test account's library folder back first"
+if [ "${#pass_args[@]}" -eq 0 ]; then
+  P=$(tc_work_passphrase "$W" "$M") || exit
+  [ -z "$P" ] || pass_args=(--passphrase-file "$P")
+fi
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 out="$R/returned-$stamp"
