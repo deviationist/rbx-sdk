@@ -526,8 +526,8 @@ rb library delete [OPTIONS] (<ID>... | --local-path <PATH>...)
 
 The acceptance scripts check this table whole: the dev tool's `diff`
 compares every table, row by row, and every analysis file byte for byte,
-against a snapshot taken before each step. The audio files are checked by
-stat snapshot and SHA-256.
+against a snapshot taken before each step. The audio files and the share
+folder's files are checked by SHA-256 before and after.
 
 ### Test copies only
 
@@ -609,9 +609,9 @@ probe check and every doc for no gain. New subcommands, same conventions
 
 | Command | Does | Writes |
 |---|---|---|
-| `edit --db <file> --id <id> --set <field=value>... [--path-map ...]` | `edit_track` per `--set`, in order; stops at a failure that may have changed the library | the target |
+| `edit --db <file> --id <id> --set <field=value>... [--path-map ...]` | `edit_track` per `--set`, in order; stops at any failure and at a refusal about the copy (*Several edits on one copy*) | the target |
 | `delete --db <file> [--path-map ...] <id>...` | `delete_tracks` | the target |
-| `write-key --file <audio> --key <key>`, `read-key --file <audio>` | the SDK's `write_key` and `read_key`, so `edit.sh` can write the key tag as rb does | the audio file given (`write-key` only) |
+| `write-key --work <dir> --file <audio> --key <key>`, `read-key --file <audio>` | the SDK's `write_key` and `read_key`, so `edit.sh` can write the key tag as rb does; `write-key` refuses (exit 1), before the SDK is called, a file whose canonical path is not under the working copy's `audio/` | the audio file given (`write-key` only) |
 | `fixture --dir <empty folder> [--shape empty\|default]` | as today, with the shape | that folder |
 
 ### The scripts: `scripts/testcopy/`
@@ -627,7 +627,10 @@ deletes. `snapshots/` joins the working copy's parts: made by the scripts,
 checked by `tc_inside_root` like the others, 0700 and 0600, and removed with
 the working copy. A run that stops in either state leaves it, and the next run
 refuses: discard the working copy and start again, as after `adding`.
-`pack.sh` and `compare-returned.sh` are not changed in this cycle.
+`pack.sh` refuses an edited or deleted working copy (`edits` or `deletes`
+in `.rbx-work` above 0, or `snapshots/`, `reports/edit-plan.json` or
+`reports/delete-ids.txt` there): edits and deletes are not packed for the
+rekordbox machine in this cycle. `compare-returned.sh` is not changed.
 
 ## Tests
 
@@ -707,8 +710,8 @@ Branch `feat/edit-delete-tooling`, after E2. The tool's new subcommands, the
 populated fixture base, `edit.sh` and `delete.sh` with their in-use cases and
 the reopen after each step, the marks, the end-to-end fixture flow (add,
 analyse, edit, delete), the canary's `write` test line, `library-edits.md`
-(*Test copies*). No packing: `pack.sh` and `compare-returned.sh` stay as
-they are.
+(*Test copies*). No packing: `pack.sh` refuses an edited or deleted working
+copy, and `compare-returned.sh` stays as it is.
 
 Targeted checks: `cargo clippy --locked --all-targets -p rbx-addtrack -- -D warnings`;
 `RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack` (the end-to-end flow);
