@@ -1,5 +1,5 @@
-//! The access mode: a read-only write call refuses before it looks at
-//! anything. Needs the feature `write` (`docs/access.md`). What a granted
+//! The access mode: a read-only write call (a key write, `add_track`,
+//! `edit_track`) refuses before it looks at anything. Needs the feature `write` (`docs/access.md`). What a granted
 //! key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use rbx_sdk::testing::{audio_fixture, fixture_library, Fixture, LibrarySpec};
 use rbx_sdk::{
-    add_track, swap_key, write_key, AccessMode, AddOutcome, AddRefusalReason, AddTrackOptions,
+    add_track, edit_track, swap_key, write_key, AccessMode, AddOutcome, AddRefusalReason,
+    AddTrackOptions, EditField, EditOutcome, EditRefusalReason, EditTrackOptions, FieldEdit,
     KeyRefusalReason, KeyWriteOptions, KeyWriteOutcome, PathMap, EDIT_SCHEMA_VERSION,
     TAGS_SCHEMA_VERSION,
 };
@@ -80,6 +81,7 @@ fn the_defaults_are_read_only() {
     assert_eq!(AccessMode::default(), AccessMode::ReadOnly);
     assert_eq!(KeyWriteOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(AddTrackOptions::default().access, AccessMode::ReadOnly);
+    assert_eq!(EditTrackOptions::default().access, AccessMode::ReadOnly);
 }
 
 /// `add_track` read-only: refused before the target, the local path or the
@@ -133,6 +135,90 @@ fn a_read_only_add_refuses_before_looking_at_anything() {
     }
     assert_eq!(fs::read(&master).unwrap(), before);
     assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+/// `edit_track` read-only: refused before the target, the id, the value or
+/// the options are looked at, whatever they are, for every field; nothing
+/// changes, and the library's folder lists as it did.
+#[test]
+fn a_read_only_edit_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let before = snapshot(&master);
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing();
+    let shapes = [
+        EditTrackOptions::default(),
+        EditTrackOptions {
+            path_map: Some(PathMap::parse("/Volumes/Music=/x").unwrap()),
+            passphrase: Some("wrong".into()),
+            ..EditTrackOptions::default()
+        },
+    ];
+    let targets = [
+        master.clone(),
+        dir.path().join("missing.db"),
+        dir.path().to_path_buf(),
+        PathBuf::new(),
+    ];
+    for options in &shapes {
+        for target in &targets {
+            for id in ["10000", "424242", ""] {
+                for field in EditField::ALL {
+                    for value in ["", "x", "6", "not a key"] {
+                        let edit = FieldEdit {
+                            field,
+                            value: value.into(),
+                        };
+                        let EditOutcome::Refused(r) = edit_track(target, id, &edit, options) else {
+                            panic!("not refused: {} {id} {field}={value}", target.display());
+                        };
+                        assert_eq!(r.reason, EditRefusalReason::ReadOnlyMode);
+                        assert_eq!(r.message, MESSAGE);
+                        assert_eq!(
+                            (r.id.as_str(), r.field, r.value.as_str()),
+                            (id, field, value)
+                        );
+                        assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
+    assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+#[test]
+fn the_edit_refusal_json_matches_the_documented_shape() {
+    let out = edit_track(
+        Path::new("master.db"),
+        "10000",
+        &FieldEdit {
+            field: EditField::Genre,
+            value: "Techno".into(),
+        },
+        &EditTrackOptions::default(),
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "id": "10000",
+            "field": "genre",
+            "value": "Techno",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
 }
 
 #[test]

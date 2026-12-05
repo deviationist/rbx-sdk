@@ -18,8 +18,9 @@ use rbx_sdk::testing::{
     click_track, fixture_library, write_wav_16, LibrarySpec, FIXTURE_PASSPHRASE,
 };
 use rbx_sdk::{
-    AccessMode, AddFailure, AddOutcome, AddRefusal, AddTrackOptions, Added, LibraryCopy,
-    LibraryOptions, PathMap,
+    AccessMode, AddFailure, AddOutcome, AddRefusal, AddTrackOptions, Added, EditFailure, EditField,
+    EditOutcome, EditRefusal, EditTrackOptions, Edited, FieldEdit, LibraryCopy, LibraryOptions,
+    PathMap,
 };
 
 /// A fixture library as an add takes it: `<root>/library/master.db` with
@@ -198,6 +199,69 @@ pub fn failed(outcome: AddOutcome) -> AddFailure {
         AddOutcome::Failed(f) => f,
         other => panic!("expected failed, got {other:#?}"),
     }
+}
+
+/// Granted edit options with the fixture passphrase and an optional map.
+pub fn edit_granted(map: Option<&str>) -> EditTrackOptions {
+    EditTrackOptions {
+        access: AccessMode::ReadWrite,
+        path_map: map.map(|spec| PathMap::parse(spec).unwrap()),
+        passphrase: Some(FIXTURE_PASSPHRASE.into()),
+    }
+}
+
+/// One field and its value.
+pub fn set(field: EditField, value: &str) -> FieldEdit {
+    FieldEdit {
+        field,
+        value: value.into(),
+    }
+}
+
+pub fn edited(outcome: EditOutcome) -> Edited {
+    match outcome {
+        EditOutcome::Edited(e) => e,
+        other => panic!("expected edited, got {other:#?}"),
+    }
+}
+
+pub fn edit_refused(outcome: EditOutcome) -> EditRefusal {
+    match outcome {
+        EditOutcome::Refused(r) => r,
+        other => panic!("expected refused, got {other:#?}"),
+    }
+}
+
+pub fn edit_failed(outcome: EditOutcome) -> EditFailure {
+    match outcome {
+        EditOutcome::Failed(f) => f,
+        other => panic!("expected failed, got {other:#?}"),
+    }
+}
+
+/// Every table's rows, but the tables named in `skip`: what an edit must
+/// leave as it was.
+pub fn tables_but(copy: &LibraryCopy, skip: &[&str]) -> BTreeMap<String, Vec<Vec<Option<String>>>> {
+    copy.tables()
+        .unwrap()
+        .into_iter()
+        .filter(|t| !skip.contains(&t.name.as_str()))
+        .map(|t| (t.name, t.rows))
+        .collect()
+}
+
+/// The live id of the row named `name` in a lookup table (`djmdArtist`,
+/// `djmdKey`, ...), by its name column.
+pub fn lookup_id(copy: &LibraryCopy, table: &str, column: &str, name: &str) -> Option<String> {
+    let mut found: Vec<String> = rows_by_id(copy, table)
+        .into_iter()
+        .filter(|(_, r)| {
+            r[column].as_deref() == Some(name) && r["rb_local_deleted"].as_deref() != Some("1")
+        })
+        .map(|(id, _)| id)
+        .collect();
+    assert!(found.len() <= 1, "{table}: {name} on {found:?}");
+    found.pop()
 }
 
 /// `djmdKey` names of the live rows, sorted (a name may repeat).

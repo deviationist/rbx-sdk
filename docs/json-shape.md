@@ -153,7 +153,8 @@ cannot be addressed). The tag surface gives no `refused` error: a key write
 that is declined is the `refused` status, with a `reason` (*Key tag*).
 The add outcome's `added` gained `analysed_key` (an optional field, so the
 edit version stays 1; an outcome written before it reads with the field
-`null`).
+`null`). The edit surface gained the edit outcome (`edit_track`): new
+types, so additive, and the edit version stays 1.
 
 ## Tags
 
@@ -378,8 +379,8 @@ means it exists and is not a folder; its tracks then count `missing`.
 
 ## Edits
 
-Feature `rekordbox` for the types; `add_track` itself needs `write`.
-`schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
+Feature `rekordbox` for the types; `add_track` and `edit_track` themselves
+need `write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
 `library-edits.md`.
 
 ### Add outcome
@@ -436,6 +437,48 @@ grow (the Rust enum is `#[non_exhaustive]`).
 ```
 
 (Abridged: `files` has all three.)
+
+### Edit outcome
+
+One per `edit_track` call; `status` is `edited`, `refused` or `failed`.
+
+| `status` | Fields |
+|---|---|
+| `edited` | below |
+| `refused` | `schema_version`, `id`, `field`, `value` (both as given), `reason`, `message` |
+| `failed` | `schema_version`, `id`, `field`, `value`, `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy) |
+
+`reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`,
+`not_found`, `invalid_value`. The set may grow (the Rust enum is
+`#[non_exhaustive]`). `field` is one of `title`, `artist`, `album`,
+`genre`, `label`, `original_artist`, `composer`, `remixer`, `lyricist`,
+`year`, `track_number`, `disc_number`, `play_count`, `key`, `rating`,
+`color`, `comment` (also `#[non_exhaustive]`).
+
+`edited`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `id` | string | the track, as given |
+| `title` | string | the track's title before the edit (a title edit's new one is `after`) |
+| `field`, `value` | string | as given |
+| `column` | string | the `djmdContent` column written (`GenreID`, `Rating`, ...) |
+| `changed` | bool | upstream wrote the row; `false` when the track already showed the value, and its row, `rb_local_usn` and `updated_at` are as they were |
+| `before`, `after` | string, integer or `null` | the field as the track details show it: a name, a number, the colour's name in this library, text; `null` for none (an empty reference, a year or track number of 0, no key, no colour) |
+| `stored_before`, `stored_after` | string, integer or `null` | the column as stored: a reference's or the key's row id and the colour id as text, numbers as integers, `null` for NULL |
+| `stored_path` | string | `FolderPath` as stored |
+| `local_path` | string | the library path through the path map, as the library reads give it |
+| `mapped` | bool, absent | whether a pair of the map matched; absent when no map is set, as in the library reads |
+
+```json
+{ "status": "edited", "schema_version": 1, "id": "123456789",
+  "title": "click 120", "field": "genre", "value": "Techno",
+  "column": "GenreID", "changed": true, "before": "House", "after": "Techno",
+  "stored_before": "41", "stored_after": "987654321",
+  "stored_path": "/Volumes/Music/set/click 120.aiff",
+  "local_path": "/local/music/set/click 120.aiff", "mapped": true }
+```
 
 ### The stored path
 

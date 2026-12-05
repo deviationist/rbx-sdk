@@ -11,6 +11,7 @@ fn main() {}
 mod probe {
     // One `use` per item: rustc folds a braced list into a single E0432.
     use rbx_sdk::add_track;
+    use rbx_sdk::edit_track;
     use rbx_sdk::swap_key;
     use rbx_sdk::write_key;
 
@@ -22,5 +23,11 @@ mod probe {
         let master = std::path::Path::new("master.db");
         let add = rbx_sdk::AddTrackOptions::default();
         let _ = rbx_sdk::add_track(master, path, &add);
+        let edit = rbx_sdk::FieldEdit {
+            field: rbx_sdk::EditField::Genre,
+            value: String::new(),
+        };
+        let edit_options = rbx_sdk::EditTrackOptions::default();
+        let _ = rbx_sdk::edit_track(master, "1", &edit, &edit_options);
     }
 }

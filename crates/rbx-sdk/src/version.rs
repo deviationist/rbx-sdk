@@ -20,6 +20,7 @@ pub const TAGS_SCHEMA_VERSION: u32 = 2;
 /// `rekordbox`).
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
-/// The JSON schema version of the edit surface (`add_track` and its
-/// read-back, feature `rekordbox`; `add_track` itself needs `write`).
+/// The JSON schema version of the edit surface (`add_track`, `edit_track`
+/// and the read-back, feature `rekordbox`; the two edits themselves need
+/// `write`).
 pub const EDIT_SCHEMA_VERSION: u32 = 1;
