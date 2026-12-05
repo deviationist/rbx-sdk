@@ -1,7 +1,7 @@
 # Phase 3, next edits: edit a track's fields, and delete tracks
 
-Status: proposed 2026-12-05, for the operator's decisions (*Open decisions
-for the operator*). Base branch: `main`. Slug: `edit-delete-tracks`. One
+Status: proposed 2026-12-05; the operator's decisions recorded the same day
+(*Decisions recorded*). Base branch: `main`. Slug: `edit-delete-tracks`. One
 development cycle (`docs/releasing.md`, *Development cycles*): one SDK
 release (`0.8.0`) and one rb-cli release (`0.9.0`). Builds on `add-track.md`
 (the target rules, the test copies, the dev tool and its scripts),
@@ -29,6 +29,9 @@ rb-cli is the first consumer.
 4. **Test copies only** while this is built: the dev tool and the scripts
    gain edit and delete, a fixture base with playlists, and the end-to-end
    flow the operator asked for: add, analyse, edit, delete.
+5. **The library stays usable**: a library in use is refused, and the copy
+   must reopen, pass `quick_check` and read back after every write
+   (decision 5).
 
 ## The rules this round follows
 
@@ -53,13 +56,14 @@ rb-cli is the first consumer.
   The way back is the copy the caller keeps.
 - **What only upstream's app does**: a typed BPM through its grid editor,
   all-or-none edits over a selection, the My Tag comment rule, the "Library
-  Protection" preference, the confirm dialog (rb's own confirm is decision 4).
+  Protection" preference, the confirm dialog (rb asks for `--yes` instead,
+  decision 4).
 - **Installing into a live library.** Unchanged from `add-track.md`: the SDK
   never installs, and nothing here writes a live library or its share folder.
 - **Deleting files.** Upstream's removal leaves the audio, analysis and
   artwork files; so does the SDK.
 - Cue, playlist and My Tag catalog edits, Reload Tag, the analysis lock and
-  artwork (follow-ups; decision 1 lists what the first cycle takes).
+  artwork (follow-ups; decision 1 settles what the first cycle takes).
 
 ## What upstream offers at `v1.11.0`
 
@@ -173,8 +177,8 @@ wants in-process Undo is a follow-up.
 The crate's batches are `delete_tracks` (many tracks, one transaction),
 `step_track_edits_at_once` (Undo or Redo of many edits at once) and
 `write_my_tag_comments_with_undo`. A field edit over a selection is the app's
-loop (`each_track`), all or none through `roll_back`: app code. Decision 2
-settles what the SDK and rb do.
+loop (`each_track`), all or none through `roll_back`: app code. So the SDK
+edits one track per call, and rb applies the calls in order (decision 2).
 
 ## Design
 
@@ -245,6 +249,16 @@ are what upstream's app calls and they carry rekordbox's rule that a track
 already showing the value is not written; the `TrackEdit` they return is
 read for whether it is empty and then dropped (no Undo).
 
+Refused before anything is written:
+
+| Reason | When |
+|---|---|
+| `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
+| `not_at_rest` | **the library is in use**: a listing of the copy's folder (taken before any stat) holds a `-wal`, `-shm` or `-journal` of any database, of any size, or rekordbox's own working files (`masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, `master.backup*.db`; names compared ignoring case). Checked before upstream's writer opens the copy, so nothing is opened for writing |
+| `target_unsafe` | `master_db` is not there, is a symlink, is not a regular file, has more than one hard link, or is the installed library |
+| `not_found` | the id is not a live track |
+| `invalid_value` | upstream refuses the value (its message), or `rating` is not a number, or `color` is not empty or `1` to `8` |
+
 Steps, in order. The library does not change before step 6; every refusal
 comes before it.
 
@@ -263,10 +277,11 @@ comes before it.
 7. After, in the same session: `changed` (the edit upstream returned is not
    empty), the column as stored, the field as shown.
 8. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain.
-9. Read-back through a fresh private copy (`library.md`, *The copy rule*):
-   `quick_check`; the track's details show `after`; the column holds
-   `stored_after`; when `changed` is false, the row's `rb_local_usn` and
-   `updated_at` are what they were. A mismatch is `failed`, `internal`,
+9. **The library still opens**: the copy is reopened and decrypted through
+   a fresh private copy (`library.md`, *The copy rule*), and `quick_check`
+   passes. Then the read-back: the track's details show `after`; the column
+   holds `stored_after`; when `changed` is false, the row's `rb_local_usn`
+   and `updated_at` are what they were. A mismatch is `failed`, `internal`,
    `library_changed: true`.
 10. `edited`.
 
@@ -301,6 +316,20 @@ pub struct DeleteTracksOptions {
 rekordbox's Remove from Collection, through upstream's `Writer::delete_tracks`:
 every track given, in one transaction.
 
+Refused before anything is written:
+
+| Reason | When |
+|---|---|
+| `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
+| `not_at_rest` | **the library is in use**: the same listing and the same files as for `edit_track`, checked before upstream's writer opens the copy |
+| `target_unsafe` | as for `edit_track` |
+
+No ids is `failed`, `invalid_options`, `library_changed: false`; an id that
+is not a live track is not a refusal but goes to `not_found`, as upstream
+passes it over.
+
+Steps, in order. The library does not change before step 7.
+
 1. `access` is read-only: `refused`, `read_only_mode`.
 2. No ids: `failed`, `invalid_options`, `library_changed: false`. A
    repeated id is taken once.
@@ -315,7 +344,8 @@ every track given, in one transaction.
 7. `Writer::delete_tracks(<the live ids>)`. An error is `failed`,
    `library_changed: true`.
 8. The writer is dropped; no `-wal`, `-shm` or `-journal` may remain.
-9. Read-back through a fresh private copy: `quick_check`; no id is a live
+9. **The library still opens**: reopened and decrypted through a fresh
+   private copy, `quick_check` passes. Then the read-back: no id is a live
    track; no live `djmdSongPlaylist` row points at one; each playlist it was
    in holds its members before, less the removed ones, in the same order,
    numbered 1..n; the live track count is the count before less the tracks
@@ -336,9 +366,9 @@ holds, so a caller knows; the SDK removes nothing.
 | `refused` | `schema_version`, `ids`, `reason`, `message` |
 | `failed` | `schema_version`, `ids`, `error`, `library_changed` |
 
-`reason`: `read_only_mode`, `target_unsafe`, `not_at_rest`. If decision 3
-takes the checked removal: also `library_mismatch`, `path_changed`,
-`shared_file`, `too_many`, from upstream's refusals.
+`reason`: `read_only_mode`, `target_unsafe`, `not_at_rest` (the table
+above). The checked removal (`delete_tracks_checked`) is not wrapped
+(decision 3), so its refusals do not appear.
 
 ### The key tag on a key edit
 
@@ -451,8 +481,13 @@ rb library edit [OPTIONS] --set <FIELD=VALUE>... (<ID>... | --local-path <PATH>.
 ```
 rb library delete [OPTIONS] (<ID>... | --local-path <PATH>...)
       --db <PATH>, --path-map <FROM=TO>, --local-path <PATH>, --format <FORMAT>, --json   as above
-      --yes                    (decision 4)
+      --yes                    required: confirms the removal (decision 4)
 ```
+
+- **Confirmation**: `--yes` is required, as upstream's app and rekordbox ask
+  before a removal that has no Undo. Without it, exit 2 before the library
+  or any file is opened. It is checked after the read-only gate, which it
+  never lifts, until rb has an interactive confirm.
 
 - **One call**: every track in one SDK `delete_tracks` call, one
   transaction.
@@ -465,7 +500,7 @@ rb library delete [OPTIONS] (<ID>... | --local-path <PATH>...)
 |---|---|---|
 | 0 | every field edited on every track (changed or not); with `--write-key-tag`, each key written, passed over or not needed | every track removed |
 | 1 | a track or value refused, or a failure; a key write refused or failed; output closed while work was left | an id or path not found; refused; failed |
-| 2 | usage: no library, no `--set`, a malformed `--set`, an unknown field, `title` for several tracks, `--write-key-tag` without `--set key=`; a config error; read-only mode | usage: no library, no track; a config error; read-only mode; without `--yes` when decision 4 asks for it |
+| 2 | usage: no library, no `--set`, a malformed `--set`, an unknown field, `title` for several tracks, `--write-key-tag` without `--set key=`; a config error; read-only mode | usage: no library, no track, no `--yes`; a config error; read-only mode |
 
 ## Safety
 
@@ -494,6 +529,24 @@ isolation test it already has. The key tag is written only into the working
 copy's own generated audio (`<work>/audio/`) or a test's temp file, never a
 music folder.
 
+### The library stays usable (decision 5)
+
+rekordbox is not run in this cycle. Two automated checks, both of which
+`add_track` already has, stand in for it, for every edit and every delete:
+
+1. **A library in use is refused.** `edit_track` and `delete_tracks` keep
+   add's `not_at_rest` refusal through the shared target guard: no write
+   when the copy's folder shows a library in use (a `-wal`, `-shm` or
+   `-journal`, or rekordbox's own working files). It is checked before
+   upstream's writer opens anything for writing (the refusal tables of
+   *Editing a field* and *Deleting tracks*). Tested for edit and for
+   delete, each file kind on its own.
+2. **The library still opens after a write.** After each edit or delete
+   the copy is reopened and decrypted (a fresh private copy), `quick_check`
+   passes, and the read-back matches what was written. In the SDK's own
+   steps (step 9 of each call), in its tests, and in the fixture flow
+   below after every step: add, analyse, edit, delete.
+
 ### The fixture bases
 
 - **`empty`** (as today): no tracks, an empty `djmdKey`.
@@ -505,8 +558,7 @@ music folder.
   records the shape. It gives a delete what an empty base cannot: tracks in
   playlists, with cues and plays.
 
-Neither opens in rekordbox (the passphrase). They prove the calls and the
-tooling locally.
+They prove the calls and the tooling locally.
 
 ### The end-to-end flow: add, analyse, edit, delete
 
@@ -518,13 +570,17 @@ On a fixture base, all inside the sandbox, no real library anywhere:
    the key rows the analysis makes), the AIFF whose `TKEY` names a key the
    base lacks, and the row-only control.
 4. `edit.sh` (new): the edit acceptance set (below) on the added tracks and
-   on fixture tracks, then the key edit with the key tag on the AIFF.
+   on fixture tracks, then the key edit with the key tag on the AIFF, and
+   the in-use case (`not_at_rest`).
 5. `delete.sh` (new): an added track and a fixture track that sits in two
-   playlists, then the same ids again (`not_found`).
-6. `rbx-addtrack readback` and `diff` against the base: the base's tracks
+   playlists, then the same ids again (`not_found`), and the in-use case.
+6. After each of steps 3 to 5: `rbx-addtrack quick-check` (the copy
+   reopened and decrypted, `quick_check`) and `readback` of the tracks the
+   step touched.
+7. `rbx-addtrack readback` and `diff` against the base: the base's tracks
    and the added ones, less the two deleted; every other row as the base
    had it, but for the rows each step may change.
-7. `discard-work.sh`.
+8. `discard-work.sh`.
 
 The end-to-end test (`tools/rbx-addtrack/tests/acceptance.rs`) runs this
 flow under the watch it already keeps (the live, frozen-copy and music
@@ -549,16 +605,15 @@ probe check and every doc for no gain. New subcommands, same conventions
 | Script | Does |
 |---|---|
 | `make-fixture-base.sh --shape <empty\|default>` | as today; `default` builds the populated base |
-| `edit.sh --work <dir> --tool <path>` | Once per working copy, which must be `ready` with its recorded SHA-256 after `add.sh`. Marks `editing` before each call and `ready` after it, with the new SHA-256; a refusal must leave the SHA-256 unchanged. Snapshots `library/` into `snapshots/<step>/` before each step. The set: every field set on a track and read back; the same value again (`changed: false`, the row's `rb_local_usn` and `updated_at` unchanged); each empty value upstream defines (`""` reference, 0, NULL key, no colour); a new artist name (one `djmdArtist` row more); refusals that change nothing: `year=abc`, `year=10000`, `rating=6`, `color=9`, a key the library lacks, an unknown id; a key edit to another row the library has, then `write-key` of the edited name into the AIFF in `audio/` and `read-key` back; the same on a WAV (`unsupported`). After each step, `diff` against its snapshot shows only what *Safety* allows. Writes `reports/edit-report.json` and `.txt`; exit 1 on any mismatch. |
-| `delete.sh --work <dir> --tool <path> <id>...` | The same marks (`deleting`). Deletes the ids given, reads back, diffs against the snapshot (only what *Safety* allows; the analysis files and the audio unchanged byte for byte), then deletes them again and expects `not_found` with the SHA-256 unchanged. Writes `reports/delete-report.json` and `.txt`. |
+| `edit.sh --work <dir> --tool <path>` | Once per working copy, which must be `ready` with its recorded SHA-256 after `add.sh`. Marks `editing` before each call and `ready` after it, with the new SHA-256; a refusal must leave the SHA-256 unchanged. Snapshots `library/` into `snapshots/<step>/` before each step. The set: every field set on a track and read back; the same value again (`changed: false`, the row's `rb_local_usn` and `updated_at` unchanged); each empty value upstream defines (`""` reference, 0, NULL key, no colour); a new artist name (one `djmdArtist` row more); refusals that change nothing: `year=abc`, `year=10000`, `rating=6`, `color=9`, a key the library lacks, an unknown id; a key edit to another row the library has, then `write-key` of the edited name into the AIFF in `audio/` and `read-key` back; the same on a WAV (`unsupported`); the in-use case: an empty `master.db-journal` the script makes beside the copy gives `not_at_rest` with the SHA-256 unchanged, and the script removes it. After each step, the tool's `quick-check` (reopened and decrypted, `quick_check`) and `diff` against its snapshot, which shows only what *Safety* allows. Writes `reports/edit-report.json` and `.txt`; exit 1 on any mismatch. |
+| `delete.sh --work <dir> --tool <path> <id>...` | The same marks (`deleting`). The in-use case first, as in `edit.sh`. Deletes the ids given, runs `quick-check`, reads back, diffs against the snapshot (only what *Safety* allows; the analysis files and the audio unchanged byte for byte), then deletes them again and expects `not_found` with the SHA-256 unchanged. Writes `reports/delete-report.json` and `.txt`. |
 
 `.rbx-work` gains the states `editing` and `deleting`, and counts edits and
 deletes. `snapshots/` joins the working copy's parts: made by the scripts,
 checked by `tc_inside_root` like the others, 0700 and 0600, and removed with
 the working copy. A run that stops in either state leaves it, and the next run
 refuses: discard the working copy and start again, as after `adding`.
-`pack.sh` is unchanged unless decision 5 asks for the check on the
-rekordbox machine.
+`pack.sh` and `compare-returned.sh` are not changed in this cycle.
 
 ## Tests
 
@@ -566,13 +621,15 @@ rekordbox machine.
 |---|---|
 | Fixtures | `testing::fixture_library` on upstream's builder, default shape (tracks in playlists, cues, history); `djmdKey` rows made for the tests with upstream's `ensure_detected_key`; generated audio for the key tag (AIFF, MP3, FLAC from the committed fixtures; a WAV) |
 | Each field | set, read back through the details and the stored column; `changed: false` on the same value with `rb_local_usn` and `updated_at` unchanged; each empty value; a new reference name makes one lookup row, an existing one makes none; the key by exact name, an unknown key refused with the library's names in the message |
-| Refusals | read-only first (no stat, no inotify event); every target guard (each sidecar, two hard links, the installed library, rekordbox's other files beside it); `not_found`; each `invalid_value` with upstream's message; after each, the copy's SHA-256 unchanged |
+| Refusals | read-only first (no stat, no inotify event); every target guard (two hard links, a symlink, the installed library); `not_found`; each `invalid_value` with upstream's message; after each, the copy's SHA-256 unchanged |
+| In use (decision 5) | for `edit_track` and for `delete_tracks` alike: each of `-wal`, `-shm` and `-journal` (empty and not) beside the copy, and each of rekordbox's working files, gives `not_at_rest`; `master.db` is never opened for writing (inotify: no open for write, no modify) and its SHA-256 is unchanged |
+| Still opens (decision 5) | after every write in every test: the copy reopened and decrypted through a fresh private copy, `quick_check` passes, the read-back matches |
 | Failure | an injected failure after the upstream call: `failed`, `library_changed: true` |
 | Delete | tracks and their memberships tombstoned; each playlist renumbered 1..n with its order kept; USNs unique and the counter at the highest (as upstream's own test); cues, history plays, Tag List and My Tag rows and the analysis and artwork files untouched; `not_found`; a repeated id; a second delete of the same ids |
 | No writes outside | inotify: with write access, `edit_track` and `delete_tracks` write nothing outside the target's folder but their private temp copies, and never an audio file or the share folder |
 | Upstream pins | fail loudly when upstream changes what these calls write: the column per `TrackField`, the skip of an unchanged track by the `*_with_undo` calls, the empty-value rules, the key lookup, the rows `delete_tracks` changes and its renumbering. The nightly canary runs them with `write` |
 | JSON | `tests/schema_edit.rs`: both outcomes, every status |
-| Scripts | `scripts/tests/cases-testcopy.sh`: the new marks and states, `edit.sh` and `delete.sh` with a stub tool, a refusal that changes the SHA-256 (the script fails) |
+| Scripts | `scripts/tests/cases-testcopy.sh`: the new marks and states, `edit.sh` and `delete.sh` with a stub tool, a refusal that changes the SHA-256 (the script fails), an in-use file the stub does not refuse (the script fails), the in-use file removed after its case |
 | End to end | the flow above in `acceptance.rs` |
 | rb-cli | `tests/library_edit_cli.rs`, `tests/library_delete_cli.rs` on fixture copies: every exit code; the order of `--set` over the tracks; `title` with several tracks; `--local-path`; `--write-key-tag` writes only changed tracks, passes over WAV, and leaves the edit standing on a refused write; read-only refusal before anything is opened (`tests/read_only_cli.rs`, `tests/read_only_no_write_events.rs`); a closed output |
 
@@ -633,8 +690,11 @@ in place of the edit tests.
 ### E3: the dev tool and the scripts (SDK)
 
 Branch `feat/edit-delete-tooling`, after E2. The tool's new subcommands, the
-populated fixture base, `edit.sh`, `delete.sh`, the marks, the end-to-end
-flow, the canary's `write` test line, `library-edits.md` (*Test copies*).
+populated fixture base, `edit.sh` and `delete.sh` with their in-use cases and
+the reopen after each step, the marks, the end-to-end fixture flow (add,
+analyse, edit, delete), the canary's `write` test line, `library-edits.md`
+(*Test copies*). No packing: `pack.sh` and `compare-returned.sh` stay as
+they are.
 
 Targeted checks: `cargo clippy --locked --all-targets -p rbx-addtrack -- -D warnings`;
 `RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack` (the end-to-end flow);
@@ -654,8 +714,8 @@ Targeted checks: `cargo fmt --check`; `cargo clippy --locked --all-targets -- -D
 
 ### R2: `rb library delete` (rb-cli)
 
-On the same branch, once E2 has merged. The command, its confirm (decision
-4), the README section, the allowlist entry.
+On the same branch, once E2 has merged. The command, its required `--yes`
+(decision 4), the README section, the allowlist entry.
 
 Targeted checks: as R1, with `--test library_delete_cli`.
 
@@ -706,74 +766,32 @@ review. R1 can start on E1's merge commit while E2 is built.
    file's key as it was, with no Undo, as `rb library add --write-key-tag`
    leaves it. rb says so and exits 1.
 7. **rekordbox versions**: upstream's observations span 7.2.11 to 7.2.19.
+8. **rekordbox is not run in this cycle** (decision 5). That rekordbox
+   accepts an edited or deleted copy rests on the writes being upstream's
+   own, on the in-use refusal, and on the copy reopening with
+   `quick_check` and the read-back after every write.
 
-## Open decisions for the operator
+## Decisions recorded
 
-1. **Which fields in the first cycle?**
-   - A. The fields upstream writes as plain database columns: title, artist,
-     album, genre, label, original artist, composer, remixer, lyricist,
-     year, track number, disc number, DJ play count, key (with the key tag
-     in rb), rating, colour, comment. One upstream path, no file written but
-     the optional key tag.
-   - B. A, plus My Tags (by tag id). The SDK has no read of the My Tag
-     catalog yet, and the app's "Add My Tag to the Comments" rule would not
-     be done.
-   - C. A, plus artwork and a typed BPM. Both write files into the share
-     folder, and the crate's BPM call (20 to 400 BPM, a new analysis folder)
-     is not the path upstream's app takes (its grid editor, app only).
+### Operator (2026-12-05)
 
-   Recommended: **A**.
+| # | Question | Decision |
+|---|---|---|
+| 1 | Which fields in the first cycle | The plain fields: title, artist, album, genre, label, original artist, composer, remixer, lyricist, year, track number, disc number, DJ play count, key (the key tag written by rb), rating, colour, comment. My Tags, artwork and a typed BPM are follow-ups. |
+| 2 | An edit over several tracks | One track per SDK call; rb applies the calls in order. Settled by the mirror rule, not by the operator: the all-or-none loop (`each_track`, `roll_back`) is upstream's app code, and wrapping it would be a port. |
+| 3 | Which removal the SDK wraps | `delete_tracks`, Remove from Collection. The checked removal (`delete_tracks_checked`) is not wrapped. |
+| 4 | Does `rb library delete` ask first | `--yes` is required; without it, exit 2 before anything is opened. |
+| 5 | A rekordbox session in this cycle | None. Two automated checks instead, both of which add already has (*The library stays usable*): a library in use is refused (`not_at_rest`, from the shared target guard, before anything is opened for writing; in each call's refusal table and tested for edit and for delete), and the library still opens after a write (reopened and decrypted, `quick_check` passes, the read-back matches; in the SDK tests and in the fixture flow: add, analyse, edit, delete). No packing for edits and deletes. |
 
-2. **An edit over several tracks.**
-   - A. One track per SDK call. rb applies each field to each track in
-     order, as rekordbox writes a selection; a failure stops the run and
-     leaves the tracks before it edited (on a copy: discard it).
-   - B. An SDK call for several tracks, all or none: on a failure the
-     tracks already edited are put back with upstream's `undo_track_edit`,
-     as upstream's app does. That loop is app code (`each_track`,
-     `roll_back`), so this is a port.
+## Open questions
 
-   Recommended: **A**.
-
-3. **Which removal does the SDK wrap?**
-   - A. `delete_tracks`, Remove from Collection: ids; an id that is not in
-     the collection is passed over and reported.
-   - B. `delete_tracks_checked`, the scripting removal for companion apps:
-     each id with the stored path the caller expects, the library's id, 1
-     to 200 tracks; the whole batch is refused when the library, a path, or
-     another live track on the same file differs. It was made for companions
-     that remove the files afterwards, which this cycle does not do.
-   - C. Both, the checked one as an option (`--expect-path` in rb).
-
-   Recommended: **A**; B when a consumer removes files.
-
-4. **Does `rb library delete` ask first?** Upstream's app and rekordbox ask,
-   and a delete has no Undo; rb writes by default.
-   - A. `--yes` is required until rb's interactive confirm exists; without
-     it, exit 2 before anything is opened.
-   - B. No confirmation: the target is a copy the caller keeps.
-
-   Recommended: **A**.
-
-5. **A check on the rekordbox machine in this cycle?**
-   - A. None: both calls are upstream's own writes, which its app makes on
-     libraries rekordbox opens, and nothing crosses machines but the key
-     tag, the same write as `rb tags write-key`. The fixture flow and the
-     whole-library diffs are the evidence.
-   - B. Yes, as for add: a base taken from the frozen copy, edited and
-     deleted with the scripts, `pack.sh`, opened in rekordbox in the
-     separate account (the fields shown, the removed tracks gone, the
-     playlists without holes, no repair prompt), then `compare-returned.sh`.
-   - C. Build B's packing now; run the check when the operator chooses.
-
-   Recommended: **A**.
+None outstanding.
 
 ## Follow-ups
 
 - The fields decision 1 leaves out: My Tags, artwork, BPM, Reload Tag, the
   analysis lock; cue and playlist edits.
-- The checked removal, if decision 3 leaves it out.
+- The checked removal, when a consumer removes files.
 - In-process Undo for a long-running consumer, if one needs it.
 - A batch read-back for many edits at once.
-- The live write: unchanged from `add-track.md`, *After the rekordbox machine
-  says yes*.
+- Installing into a live library stays a later round (`add-track.md`).
