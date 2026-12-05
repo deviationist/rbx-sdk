@@ -17,9 +17,10 @@ by local path and the path check are the path mapping round
 and `tests/library_lookup.rs`; the path check's in `tests/library_paths.rs`,
 `tests/library_paths_no_open.rs` and `src/library/paths.rs`.
 
-The library edits, adding a track to a library copy (`add_track`) and
-editing one field of a track (`edit_track`), both feature `write`, and
-their read-back (`LibraryCopy::row_snapshot`, `summarize_analysis`) are in
+The library edits, adding a track to a library copy (`add_track`),
+editing one field of a track (`edit_track`) and removing tracks from the
+collection (`delete_tracks`), each feature `write`, and their read-back
+(`LibraryCopy::row_snapshot`, `summarize_analysis`) are in
 `library-edits.md`.
 
 ## The copy rule

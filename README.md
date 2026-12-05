@@ -57,9 +57,12 @@ field of `Added`, which a struct literal must name, hence the minor version
    artist, album, genre, label, original artist, composer, remixer,
    lyricist, year, track and disc number, DJ play count, key, rating,
    colour, comment) through upstream's own calls (`edit_track`, feature
-   `write`): a library in use is refused, and after every write the copy is
-   reopened, passes `quick_check` and reads back. See
-   `docs/library-edits.md`.
+   `write`). The third removes tracks from the collection, rekordbox's
+   Remove from Collection, through upstream's own removal (`delete_tracks`,
+   feature `write`): out of every playlist, the files left where they are,
+   no Undo. For the edit and the removal, a library in use is refused, and
+   after every write the copy is reopened, passes `quick_check` and reads
+   back. See `docs/library-edits.md`.
 
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as
@@ -200,10 +203,11 @@ read a dependency's `.cargo/config.toml`.
   precheck and the tag probe were retired
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path check
-- `docs/library-edits.md`: adding a track to a library copy (`add_track`)
-  and editing one field of a track (`edit_track`): the target, the stored
-  path, the steps, keys, duplicates and spelling, the field edits, the
-  read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
+- `docs/library-edits.md`: adding a track to a library copy (`add_track`),
+  editing one field of a track (`edit_track`) and removing tracks from the
+  collection (`delete_tracks`): the target, the stored path, the steps,
+  keys, duplicates and spelling, the field edits, the removal and what it
+  leaves, the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
   `scripts/testcopy/` and their sandbox, the empty fixture base) and the
   operator's check on the rekordbox machine
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,

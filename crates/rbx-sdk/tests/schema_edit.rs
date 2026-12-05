@@ -1,4 +1,4 @@
-//! Shape lock for the edit surface (the add and edit outcomes, the
+//! Shape lock for the edit surface (the add, edit and delete outcomes, the
 //! read-back): a hand-built value of each type serialises to exactly the
 //! fixture and round-trips. Any change here is a
 //! deliberate fixture edit in the same PR (`docs/json-shape.md`, versioning
@@ -8,9 +8,11 @@
 
 use std::collections::BTreeMap;
 
+use rbx_sdk::library::PlaylistRef;
 use rbx_sdk::{
     AddFailure, AddOutcome, AddRefusal, AddRefusalReason, Added, AnalysedKey, AnalysisFileSummary,
-    AnalysisFilesSummary, EditFailure, EditField, EditOutcome, EditRefusal, EditRefusalReason,
+    AnalysisFilesSummary, DeleteFailure, DeleteOutcome, DeleteRefusal, DeleteRefusalReason,
+    Deleted, DeletedTrack, EditFailure, EditField, EditOutcome, EditRefusal, EditRefusalReason,
     Edited, ErrorInfo, ErrorKind, FieldValue, FolderSpelling, KeyNote, KeyNoteReason,
     LibraryPathFor, PairUsed, RowSnapshot, SpellingNote, WrittenFile, EDIT_SCHEMA_VERSION,
 };
@@ -164,6 +166,60 @@ fn edited_cleared() -> Edited {
     }
 }
 
+/// One track removed through a map: its playlist, its analysis path.
+fn deleted_mapped() -> Deleted {
+    Deleted {
+        schema_version: EDIT_SCHEMA_VERSION,
+        tracks: vec![DeletedTrack {
+            id: "123456789".into(),
+            title: "click 120".into(),
+            stored_path: "/Volumes/Music/set/click 120.aiff".into(),
+            local_path: "/local/music/set/click 120.aiff".into(),
+            mapped: Some(true),
+            analysis_path: Some(ANALYSIS.into()),
+            artwork_path: None,
+            playlists: vec![PlaylistRef {
+                id: "55".into(),
+                name: "Warm-up".into(),
+                path: vec!["Sets".into(), "Warm-up".into()],
+            }],
+        }],
+        not_found: Vec::new(),
+        rows: 2,
+    }
+}
+
+/// No map (`mapped` absent), artwork and no analysis, two playlists, and an
+/// id that is not a live track.
+fn deleted_unmapped() -> Deleted {
+    Deleted {
+        schema_version: EDIT_SCHEMA_VERSION,
+        tracks: vec![DeletedTrack {
+            id: "987654321".into(),
+            title: "control".into(),
+            stored_path: "/local/music/control.wav".into(),
+            local_path: "/local/music/control.wav".into(),
+            mapped: None,
+            analysis_path: None,
+            artwork_path: Some("/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png".into()),
+            playlists: vec![
+                PlaylistRef {
+                    id: "55".into(),
+                    name: "Warm-up".into(),
+                    path: vec!["Sets".into(), "Warm-up".into()],
+                },
+                PlaylistRef {
+                    id: "57".into(),
+                    name: "Loose".into(),
+                    path: vec!["Loose".into()],
+                },
+            ],
+        }],
+        not_found: vec!["424242".into()],
+        rows: 3,
+    }
+}
+
 fn built() -> Value {
     let reasons: Vec<Value> = [
         AddRefusalReason::ReadOnlyMode,
@@ -260,6 +316,58 @@ fn built() -> Value {
         assert_eq!(back, outcome, "{name} round-trips");
         out.insert(name.into(), value);
     }
+    let deletes: Vec<(&str, DeleteOutcome)> = vec![
+        ("deleted_mapped", DeleteOutcome::Deleted(deleted_mapped())),
+        (
+            "deleted_unmapped",
+            DeleteOutcome::Deleted(deleted_unmapped()),
+        ),
+        (
+            "delete_refused_not_at_rest",
+            DeleteOutcome::Refused(DeleteRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                ids: vec!["123456789".into(), "987654321".into()],
+                reason: DeleteRefusalReason::NotAtRest,
+                message: "the folder of /copies/a/master.db holds master.db-journal: a library \
+                          in use, not a copy at rest"
+                    .into(),
+            }),
+        ),
+        (
+            "delete_failed_after_the_call",
+            DeleteOutcome::Failed(DeleteFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                ids: vec!["123456789".into()],
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "after the delete 123456789 is still a live track".into(),
+                },
+                library_changed: true,
+            }),
+        ),
+    ];
+    for (name, outcome) in deletes {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: DeleteOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let delete_reasons: Vec<Value> = [
+        DeleteRefusalReason::ReadOnlyMode,
+        DeleteRefusalReason::TargetUnsafe,
+        DeleteRefusalReason::NotAtRest,
+    ]
+    .iter()
+    .map(|r| {
+        assert_eq!(serde_json::to_value(r).unwrap(), Value::from(r.as_str()));
+        assert_eq!(r.to_string(), r.as_str());
+        serde_json::to_value(r).unwrap()
+    })
+    .collect();
+    out.insert(
+        "delete_refusal_reasons".into(),
+        Value::Array(delete_reasons),
+    );
     let edit_reasons: Vec<Value> = [
         EditRefusalReason::ReadOnlyMode,
         EditRefusalReason::TargetUnsafe,
@@ -429,12 +537,13 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 5 add outcomes, the row snapshot, the summary and 5 edit outcomes.
-    assert_eq!(found, 12);
+    // 5 add outcomes, the row snapshot, the summary, 5 edit outcomes and 4
+    // delete outcomes.
+    assert_eq!(found, 16);
 }
 
 /// A field name that is not an edit field parses to nothing; `mapped`
-/// missing reads as `None`.
+/// missing (an edit's, a deleted track's) reads as `None`.
 #[test]
 fn other_field_names_and_a_missing_mapped() {
     for name in [
@@ -451,4 +560,8 @@ fn other_field_names_and_a_missing_mapped() {
     assert!(value.get("mapped").is_none());
     let back: EditOutcome = serde_json::from_value(value).unwrap();
     assert_eq!(back, EditOutcome::Edited(edited_unchanged()));
+    let value = serde_json::to_value(DeleteOutcome::Deleted(deleted_unmapped())).unwrap();
+    assert!(value["tracks"][0].get("mapped").is_none());
+    let back: DeleteOutcome = serde_json::from_value(value).unwrap();
+    assert_eq!(back, DeleteOutcome::Deleted(deleted_unmapped()));
 }

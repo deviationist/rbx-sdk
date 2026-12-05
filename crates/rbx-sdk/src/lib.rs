@@ -19,9 +19,10 @@
 //! both directions, and the lexical normaliser ([`normalize`]) every path
 //! comparison uses. It needs no feature.
 //!
-//! The library edits, adding a track to a library copy (`add_track`) and
-//! editing one field of a track (`edit_track`), need `write` as well; their
-//! options, outcome and read-back types need `rekordbox` only
+//! The library edits, adding a track to a library copy (`add_track`),
+//! editing one field of a track (`edit_track`) and removing tracks from the
+//! collection (`delete_tracks`), need `write` as well; their options,
+//! outcome and read-back types need `rekordbox` only
 //! (`docs/library-edits.md`).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -52,13 +53,15 @@ pub use error::{AnalyzeError, ErrorInfo, ErrorKind};
 #[cfg(feature = "rekordbox")]
 pub use error::{LibraryError, TagError};
 #[cfg(feature = "write")]
-pub use library::{add_track, edit_track};
+pub use library::{add_track, delete_tracks, edit_track};
 #[cfg(feature = "rekordbox")]
 pub use library::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
-    Added, AnalysedKey, AnalysisFileSummary, AnalysisFilesSummary, EditFailure, EditField,
-    EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit, FieldValue,
-    FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, WrittenFile,
+    Added, AnalysedKey, AnalysisFileSummary, AnalysisFilesSummary, DeleteFailure, DeleteOutcome,
+    DeleteRefusal, DeleteRefusalReason, DeleteTracksOptions, Deleted, DeletedTrack, EditFailure,
+    EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit,
+    FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
+    WrittenFile,
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{

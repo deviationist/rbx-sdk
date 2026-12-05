@@ -8,12 +8,22 @@ use super::open::guard;
 use super::playlists;
 use super::query::{SearchField, SortKey, TrackQuery, TrackSource};
 use crate::error::LibraryError;
+use crate::path_map::PathMap;
 use crate::tags::AudioFormat;
 use crate::version::LIBRARY_SCHEMA_VERSION;
 
 /// Bit 0x80 of `djmdContent.Analysed`: the analysis lock
 /// (`rbl_index::Library::unanalysed_rows`' comment).
 const ANALYSIS_LOCK: i64 = 0x80;
+
+/// A library path through the path map, as the library reads give it: the
+/// local path (unchanged when no pair matches), and whether a pair matched
+/// (`None` when no map is set and for an empty library path).
+pub(super) fn local_path_of(map: &PathMap, library_path: &str) -> (String, Option<bool>) {
+    let mapped =
+        (!map.is_empty() && !library_path.is_empty()).then(|| map.map_path(library_path).is_some());
+    (map.apply(library_path), mapped)
+}
 
 /// The upstream column a sort key names.
 pub(super) fn column(key: SortKey) -> SortColumn {
@@ -148,9 +158,7 @@ impl LibraryCopy {
         };
         let raw = self.analysed_raw.get(&id).copied().unwrap_or(0);
         let library_path = index.folder_path.get(at).to_string();
-        let map = &self.options.path_map;
-        let mapped = (!map.is_empty() && !library_path.is_empty())
-            .then(|| map.map_path(&library_path).is_some());
+        let (local_path, mapped) = local_path_of(&self.options.path_map, &library_path);
         TrackSummary {
             schema_version: LIBRARY_SCHEMA_VERSION,
             id: id.to_string(),
@@ -170,7 +178,7 @@ impl LibraryCopy {
             file_type: audio_format(index.file_type[at]),
             file_size: index.file_size[at],
             file_name: index.file_name.get(at).to_string(),
-            local_path: self.options.path_map.apply(&library_path),
+            local_path,
             library_path,
             mapped,
             analysis: AnalysisState {

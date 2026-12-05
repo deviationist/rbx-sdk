@@ -8,7 +8,7 @@ each with its own schema version and its own fixture:
 | Analysis (below) | `SCHEMA_VERSION` (1) | `src/model.rs` | `tests/fixtures/schema-v1.json` |
 | Tags (feature `rekordbox`; the key writes need `write`) | `TAGS_SCHEMA_VERSION` (2) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v2.json` |
 | Library (feature `rekordbox`) | `LIBRARY_SCHEMA_VERSION` (1) | `src/library/model.rs` | `tests/fixtures/schema-library-v1.json` |
-| Edits (feature `rekordbox`; `add_track` needs `write`) | `EDIT_SCHEMA_VERSION` (1) | `src/library/edit/model.rs`, `LibraryPathFor` in `src/path_map.rs` | `tests/fixtures/schema-edit-v1.json` |
+| Edits (feature `rekordbox`; the edits themselves need `write`) | `EDIT_SCHEMA_VERSION` (1) | `src/library/edit/model.rs`, `LibraryPathFor` in `src/path_map.rs`, `PlaylistRef` in `src/library/model.rs` (a deleted track's playlists, the library reads' shape) | `tests/fixtures/schema-edit-v1.json` |
 
 Field names are `snake_case`. No upstream type appears in the shape. Times are
 milliseconds (analysis) or whole seconds (`duration_sec`, tags and library). A
@@ -153,8 +153,9 @@ cannot be addressed). The tag surface gives no `refused` error: a key write
 that is declined is the `refused` status, with a `reason` (*Key tag*).
 The add outcome's `added` gained `analysed_key` (an optional field, so the
 edit version stays 1; an outcome written before it reads with the field
-`null`). The edit surface gained the edit outcome (`edit_track`): new
-types, so additive, and the edit version stays 1.
+`null`). The edit surface gained the edit outcome (`edit_track`) and the
+delete outcome (`delete_tracks`): new types, so additive, and the edit
+version stays 1.
 
 ## Tags
 
@@ -379,8 +380,8 @@ means it exists and is not a folder; its tracks then count `missing`.
 
 ## Edits
 
-Feature `rekordbox` for the types; `add_track` and `edit_track` themselves
-need `write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
+Feature `rekordbox` for the types; `add_track`, `edit_track` and
+`delete_tracks` themselves need `write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
 `library-edits.md`.
 
 ### Add outcome
@@ -478,6 +479,51 @@ One per `edit_track` call; `status` is `edited`, `refused` or `failed`.
   "stored_before": "41", "stored_after": "987654321",
   "stored_path": "/Volumes/Music/set/click 120.aiff",
   "local_path": "/local/music/set/click 120.aiff", "mapped": true }
+```
+
+### Delete outcome
+
+One per `delete_tracks` call; `status` is `deleted`, `refused` or `failed`.
+
+| `status` | Fields |
+|---|---|
+| `deleted` | below |
+| `refused` | `schema_version`, `ids` (as given), `reason`, `message` |
+| `failed` | `schema_version`, `ids` (as given), `error` (`{ kind, message }`), `library_changed` (true once upstream's removal has been called: discard the copy). No ids is `failed` with `error.kind` `invalid_options` and `library_changed: false` |
+
+`reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`. The set
+may grow (the Rust enum is `#[non_exhaustive]`).
+
+`deleted`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `tracks` | array | the tracks removed, in input order, each once; empty when none of the ids was a live track |
+| `not_found` | array of strings | the ids given that are not live tracks (and those that are not a number in their own decimal spelling), in input order, each once: passed over, as upstream passes them over |
+| `rows` | integer | the rows upstream's removal changed: the tracks and their playlist entries (the renumbered entries are not counted) |
+
+Each track:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id`, `title` | string | the track |
+| `stored_path` | string | `FolderPath` as stored |
+| `local_path` | string | the library path through the path map, as the library reads give it: the file stays there |
+| `mapped` | bool, absent | whether a pair of the map matched; absent when no map is set, as in the library reads |
+| `analysis_path` | string or `null` | `AnalysisDataPath` as stored (share-relative): the `.DAT` the share folder still holds, `.EXT` and `.2EX` beside it |
+| `artwork_path` | string or `null` | `ImagePath` as stored (share-relative): the artwork file the share folder still holds |
+| `playlists` | array | `{ id, name, path }` per playlist the track was removed from, as the library reads name them (`path` from the root), in the order of the playlist tree |
+
+```json
+{ "status": "deleted", "schema_version": 1,
+  "tracks": [{ "id": "123456789", "title": "click 120",
+               "stored_path": "/Volumes/Music/set/click 120.aiff",
+               "local_path": "/local/music/set/click 120.aiff", "mapped": true,
+               "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+               "artwork_path": null,
+               "playlists": [{ "id": "55", "name": "Warm-up", "path": ["Sets", "Warm-up"] }] }],
+  "not_found": [], "rows": 2 }
 ```
 
 ### The stored path

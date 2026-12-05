@@ -13,8 +13,8 @@ use std::path::PathBuf;
 
 use rbx_sdk::testing::{audio_fixture, Fixture};
 use rbx_sdk::{
-    add_track, edit_track, swap_key, write_key, AddTrackOptions, EditField, EditTrackOptions,
-    FieldEdit, KeyWriteOptions,
+    add_track, delete_tracks, edit_track, swap_key, write_key, AddTrackOptions,
+    DeleteTracksOptions, EditField, EditTrackOptions, FieldEdit, KeyWriteOptions,
 };
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
@@ -106,6 +106,22 @@ fn write_calls_raise_no_event() {
             let _ = edit_track(&dir.path().join("master.db"), "10000", &edit, &options);
             for file in &files {
                 let _ = edit_track(file, "10000", &edit, &options);
+            }
+        }
+    }
+    // A read-only delete, pointed at the folder as a library and at each
+    // file, with ids and with none.
+    for options in [
+        DeleteTracksOptions::default(),
+        DeleteTracksOptions {
+            passphrase: Some("wrong".into()),
+            ..DeleteTracksOptions::default()
+        },
+    ] {
+        for ids in [vec!["10000".to_string(), "424242".to_string()], Vec::new()] {
+            let _ = delete_tracks(&dir.path().join("master.db"), &ids, &options);
+            for file in &files {
+                let _ = delete_tracks(file, &ids, &options);
             }
         }
     }

@@ -1,10 +1,12 @@
 //! Read-only SQL on a library copy for the edit surface: the read-back
 //! (`row_snapshot`, `tables`, `quick_check`), what an add reads before it
-//! writes (live paths, key rows, the stored drives), and what an edit reads
-//! before and after its write (one column as stored, the key names). The
-//! copy's queries run on its own read-only connection; an edit's before and
-//! after run on upstream's writer's connection, between its writes. Every
-//! query only selects; nothing here writes.
+//! writes (live paths, key rows, the stored drives), what an edit reads
+//! before and after its write (one column as stored, the key names), and
+//! what a delete reads before and after (the raw row, the playlist entries
+//! of a track and of a playlist). The copy's queries run on its own
+//! read-only connection; an edit's or a delete's before and after run on
+//! upstream's writer's connection, between its writes. Every query only
+//! selects; nothing here writes.
 
 use super::model::{FieldValue, RowSnapshot, TableDump};
 use super::names::{KeyRow, LibraryKeys};
@@ -80,43 +82,7 @@ impl LibraryCopy {
         &self,
         id: &str,
     ) -> Result<RowSnapshot, LibraryError> {
-        let found = text_rows!(
-            self.db.connection(),
-            "SELECT CAST(c.FolderPath AS TEXT), CAST(c.FileNameL AS TEXT), \
-                    CAST(c.rb_file_id AS TEXT), CAST(c.UUID AS TEXT), \
-                    CAST(c.Analysed AS TEXT), CAST(c.AnalysisDataPath AS TEXT), \
-                    CAST(c.ContentLink AS TEXT), CAST(c.AnalysisUpdated AS TEXT), \
-                    CAST(c.TrackInfoUpdated AS TEXT), CAST(c.KeyID AS TEXT), \
-                    CAST(k.ScaleName AS TEXT), CAST(c.ImagePath AS TEXT) \
-             FROM djmdContent c \
-             LEFT JOIN djmdKey k ON k.ID = c.KeyID AND k.rb_local_deleted = 0 \
-             WHERE c.ID = ?1 AND c.rb_local_deleted = 0",
-            [id],
-            12
-        )?;
-        let [row] = found.as_slice() else {
-            return Err(if found.is_empty() {
-                LibraryError::UnknownTrack(id.to_string())
-            } else {
-                LibraryError::Internal(format!("{} live rows have the id `{id}`", found.len()))
-            });
-        };
-        Ok(RowSnapshot {
-            schema_version: EDIT_SCHEMA_VERSION,
-            id: id.to_string(),
-            folder_path: text(row, 0),
-            file_name_l: text(row, 1),
-            rb_file_id: text(row, 2),
-            uuid: text(row, 3),
-            analysed: number(row[4].as_ref()),
-            analysis_data_path: text(row, 5),
-            content_link: number(row[6].as_ref()),
-            analysis_updated: number(row[7].as_ref()),
-            track_info_updated: number(row[8].as_ref()),
-            key_id: text(row, 9),
-            key_name: text(row, 10),
-            image_path: text(row, 11),
-        })
+        row_snapshot(&self.db, id)
     }
 
     /// [`LibraryCopy::tables`].
@@ -264,6 +230,109 @@ impl LibraryCopy {
             (non_empty(text(row, 0)), non_empty(text(row, 1)))
         }))
     }
+}
+
+/// The raw columns of the live track `id` that its details do not show, on
+/// any connection to the library (a copy's, or upstream's writer's). No
+/// live track with that id is `UnknownTrack`.
+pub(crate) fn row_snapshot(lib: &rbl_db::Library, id: &str) -> Result<RowSnapshot, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(c.FolderPath AS TEXT), CAST(c.FileNameL AS TEXT), \
+                CAST(c.rb_file_id AS TEXT), CAST(c.UUID AS TEXT), \
+                CAST(c.Analysed AS TEXT), CAST(c.AnalysisDataPath AS TEXT), \
+                CAST(c.ContentLink AS TEXT), CAST(c.AnalysisUpdated AS TEXT), \
+                CAST(c.TrackInfoUpdated AS TEXT), CAST(c.KeyID AS TEXT), \
+                CAST(k.ScaleName AS TEXT), CAST(c.ImagePath AS TEXT) \
+         FROM djmdContent c \
+         LEFT JOIN djmdKey k ON k.ID = c.KeyID AND k.rb_local_deleted = 0 \
+         WHERE c.ID = ?1 AND c.rb_local_deleted = 0",
+        [id],
+        12
+    )?;
+    let [row] = found.as_slice() else {
+        return Err(if found.is_empty() {
+            LibraryError::UnknownTrack(id.to_string())
+        } else {
+            LibraryError::Internal(format!("{} live rows have the id `{id}`", found.len()))
+        });
+    };
+    Ok(RowSnapshot {
+        schema_version: EDIT_SCHEMA_VERSION,
+        id: id.to_string(),
+        folder_path: text(row, 0),
+        file_name_l: text(row, 1),
+        rb_file_id: text(row, 2),
+        uuid: text(row, 3),
+        analysed: number(row[4].as_ref()),
+        analysis_data_path: text(row, 5),
+        content_link: number(row[6].as_ref()),
+        analysis_updated: number(row[7].as_ref()),
+        track_info_updated: number(row[8].as_ref()),
+        key_id: text(row, 9),
+        key_name: text(row, 10),
+        image_path: text(row, 11),
+    })
+}
+
+/// One live playlist entry (`djmdSongPlaylist`), as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlaylistEntry {
+    /// The entry's own id.
+    pub id: String,
+    pub playlist_id: String,
+    pub content_id: String,
+    /// `TrackNo`: `None` for NULL or a value that is not a number.
+    pub track_no: Option<i64>,
+}
+
+fn playlist_entries(rows: Vec<Vec<Option<String>>>) -> Vec<PlaylistEntry> {
+    rows.into_iter()
+        .map(|row| PlaylistEntry {
+            id: text(&row, 0).unwrap_or_default(),
+            playlist_id: text(&row, 1).unwrap_or_default(),
+            content_id: text(&row, 2).unwrap_or_default(),
+            track_no: number(row[3].as_ref()),
+        })
+        .collect()
+}
+
+/// The live playlist entries of the track `id` (its id as stored), on any
+/// connection to the library, by playlist, then number.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn entries_of_track(
+    lib: &rbl_db::Library,
+    id: &str,
+) -> Result<Vec<PlaylistEntry>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT), CAST(PlaylistID AS TEXT), CAST(ContentID AS TEXT), \
+                CAST(TrackNo AS TEXT) \
+         FROM djmdSongPlaylist WHERE ContentID = ?1 AND rb_local_deleted = 0 \
+         ORDER BY PlaylistID, TrackNo, ID",
+        [id],
+        4
+    )?;
+    Ok(playlist_entries(found))
+}
+
+/// Every live entry of the playlist `playlist_id`, on any connection to the
+/// library, by number (ties by the entry's id).
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn entries_of_playlist(
+    lib: &rbl_db::Library,
+    playlist_id: &str,
+) -> Result<Vec<PlaylistEntry>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT), CAST(PlaylistID AS TEXT), CAST(ContentID AS TEXT), \
+                CAST(TrackNo AS TEXT) \
+         FROM djmdSongPlaylist WHERE PlaylistID = ?1 AND rb_local_deleted = 0 \
+         ORDER BY TrackNo, ID",
+        [playlist_id],
+        4
+    )?;
+    Ok(playlist_entries(found))
 }
 
 /// One `djmdContent` column of a live track as stored, and the row's
