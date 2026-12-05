@@ -59,7 +59,6 @@ at_commit=$(git -C "$SDK_GIT" show "$MERGE_SHA:Cargo.toml" 2>/dev/null |
 
 next_steps() {
   printf 'next: make bump-consumers TAG=%s\n' "$TAG"
-  printf 'also run the nightly once by hand (docs/upstream-tracking.md, the nightly unit)\n'
 }
 
 # A tag already on the remote is never moved: same commit is done, any other is an error.
