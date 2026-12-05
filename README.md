@@ -115,7 +115,8 @@ rename, truncate, remove or change the permissions of a file: `OpenOptions` and
 writes, rustix and libc write calls, handle writes (`write_all`, `save_to`),
 temp files and `persist`, `ReadWrite` and `Writer`, SQLite writes, upstream's
 fixture builder (`fixture::build`) and key-tag writer (`key_tag::write_key`,
-`key_tag::swap_key`), `include!`, and any `use ... as ...` or
+`key_tag::swap_key`), any call of a `write_key` or `swap_key` (a `fn` of
+that name is not a call), `include!`, and any `use ... as ...` or
 `fs::*` import of such items. Each permitted site is a line in
 `scripts/write-surface-allowlist.txt`: `path | rule | count | reason`. The
 count must match exactly, so a new write site in a listed file fails until

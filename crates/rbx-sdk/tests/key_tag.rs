@@ -443,6 +443,37 @@ fn a_key_the_tag_cannot_hold_fails_and_writes_nothing() {
     assert_eq!(names(dir.path()).len(), 3, "no temporary file is left");
 }
 
+/// A key with characters outside Latin-1, into a file whose `TKEY` is
+/// Latin-1: upstream keeps the frame's encoding (as rekordbox's `TagLib`
+/// does), its read-back does not give the key back, and the file is left as
+/// it was.
+#[test]
+fn a_key_outside_latin1_into_a_latin1_tkey_fails_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = mp3_with_tag(
+        dir.path(),
+        "a.mp3",
+        &Tag::new(3).frame("TKEY", 0, b"\x00Am"),
+    )
+    .unwrap();
+    let before = snapshot(&path);
+
+    let out = write_key(&path, "F\u{266F}m", &granted());
+
+    let KeyWriteOutcome::Failed(f) = out else {
+        panic!("expected a failure, got {out:?}");
+    };
+    assert_eq!(
+        f.error.kind,
+        ErrorKind::InvalidOptions,
+        "{}",
+        f.error.message
+    );
+    assert_eq!(snapshot(&path), before, "unchanged");
+    assert_eq!(key_of(&path).as_deref(), Some("Am"));
+    assert_eq!(names(dir.path()).len(), 1, "no temporary file is left");
+}
+
 /// Upstream's `write_key` is `swap_key` with nothing expected, which the
 /// SDK's `write_key` calls (for `before`). The same input gives the same
 /// bytes both ways, so an upstream change to that fails here.

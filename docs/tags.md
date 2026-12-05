@@ -84,7 +84,9 @@ is retired with it: no SDK writer is left whose rules it would choose.
   the file is written only while its key still reads as that (`Some(None)`:
   no key), checked under upstream's write lock: an undo cannot put an old key
   back over one written since. `expected` is compared as text, so it may be
-  anything a file holds.
+  anything a file holds. The lock is upstream's and per process: it does not
+  hold off another process, and a change another program makes to the file
+  between upstream's read and its rename is overwritten.
 
 Both write calls take `KeyWriteOptions { access }`: read-only (the default)
 is refused (`read_only_mode`) before the path or the key is looked at
@@ -106,10 +108,18 @@ The key is written as given, as upstream writes it: what an analysis gives
 rekordbox writes them), or any other text, such as an edited spelling
 (`G#m`, `1m`). The empty string empties the tag's key, as clearing the key
 in rekordbox's information panel does. The SDK checks no key itself: text
-the tag cannot hold as given is upstream's to find (its read-back of the new
-file does not give the key back, as for a key that is only a NUL in an ID3v2
-tag, or the FLAC comment with it is over a metadata block's 16 MiB), and it
-is `failed` with `invalid_options`, the file unchanged.
+the tag cannot hold as given is upstream's to find, and it is `failed` with
+`invalid_options`, the file unchanged. Three cases are known:
+
+- a key that is only a NUL, in an ID3v2 tag: upstream's read-back of the new
+  file does not give it back;
+- characters outside Latin-1 (`F♯m`) written into a file whose `TKEY` frame
+  is Latin-1: upstream keeps the frame's encoding, as rekordbox's `TagLib`
+  does, so the read-back does not give the key back;
+- a FLAC comment that, with the key, is over a metadata block's 16 MiB.
+  Upstream's error for that ("metadata block too large") can also come from
+  the padding: a comment that shrinks hands its bytes to the padding block,
+  and one already near the limit goes over it. It is `invalid_options` too.
 
 ### How a file is written
 
@@ -121,10 +131,15 @@ These are upstream's guarantees; the SDK adds none and removes none.
   after its ID3v2 tag, every AIFF chunk but `ID3 `, a FLAC's frames and every
   metadata block but the comment and the padding), every other tag item as it
   was (ID3 frames, Vorbis comments), the key as written. Only then is it
-  renamed over the original, with the original's owner, group and creation
-  date (the group where this user belongs to it; otherwise upstream logs it
-  and still replaces the file, which its owner keeps). A failure at any step
-  removes the new file and leaves the original unchanged.
+  renamed over the original, with the original's owner, group, mode and
+  creation date (the group where this user belongs to it; otherwise upstream
+  logs it and still replaces the file, which its owner keeps; the creation
+  date on macOS and Windows only). A failure at any step removes the new file
+  and leaves the original unchanged.
+- **A new file, on Linux.** The replacement is a new inode, its modification
+  time is the write's, and it does not carry the original's extended
+  attributes or ACLs: it gets the folder's inherited ACL, as any new file
+  there does. (Upstream's copy keeps them where the platform's copy does.)
 - **One write at a time** in a process (upstream's lock), so two writes of
   one file cannot both build from the same original.
 - **A symlink is followed**: its target gets the key, the link stays a link.
@@ -147,7 +162,7 @@ its sound therefore decodes to a few more samples at its end than before
 | `unsupported` | a format rekordbox writes no key into; nothing written |
 | `read_only` | the file is not writable for this user, judged by opening it for writing as rekordbox does (a mode without write bits, or another user's file without write access); passed over, as rekordbox passes it over |
 | `refused` | declined on purpose, with a `reason` (below); the file is unchanged |
-| `failed` | `not_found`; `unreadable` (another I/O error: the folder does not take the new file, the path is a folder); `invalid_options` (the tag cannot hold the key as given: *The key text*); `internal` (the new file did not check out). The file is unchanged |
+| `failed` | `not_found`; `unreadable` (another I/O error: the folder does not take the new file, the path is a folder, or an OS error upstream reports as a tag error); `invalid_options` (the tag cannot hold the key as given: *The key text*); `internal` (the new file did not check out). The file is unchanged |
 
 | `reason` | Meaning |
 |---|---|
@@ -160,6 +175,15 @@ its sound therefore decodes to a few more samples at its end than before
 
 Upstream reports every tag it leaves alone as one error kind with a message;
 the SDK tells the reasons apart by those messages
-(`crates/rbx-sdk/src/tags/write/mod.rs`), and the tests pin them against
-upstream for the cases a test file can produce. An unknown message is
-`unreadable_tag`, with upstream's message.
+(`crates/rbx-sdk/src/tags/write/mod.rs`). The tests pin each message the SDK
+reads against upstream's source, and by behaviour where a test file can
+produce it. An unknown message is `unreadable_tag`, with upstream's message;
+a bare OS error (`Permission denied (os error 13)`) is `failed`,
+`unreadable`.
+
+A granted call opens the file for writing before it decides anything (that
+is how upstream judges `read_only`, as rekordbox does), so a folder watcher
+sees an open and a close-after-write (`IN_OPEN`, `IN_CLOSE_WRITE`) even when
+the answer is `unsupported`, a refusal such as `hard_links` or
+`key_changed`, or a failure, and nothing was written. A read-only call opens
+nothing (`access.md`).

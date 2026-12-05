@@ -15,10 +15,9 @@ pub enum ErrorKind {
     Unsupported,
     /// The options were rejected.
     InvalidOptions,
-    /// The call was understood and declined on purpose: a write the SDK
-    /// refuses rather than risk a file, the installed library, or a lookup
-    /// by local path the SDK will not guess (several tracks match, or the
-    /// one that does cannot be addressed).
+    /// The call was understood and declined on purpose: the installed
+    /// library, or a lookup by local path the SDK will not guess (several
+    /// tracks match, or the one that does cannot be addressed).
     Refused,
     /// A bug or an upstream failure.
     Internal,

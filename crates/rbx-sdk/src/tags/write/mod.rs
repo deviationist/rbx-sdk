@@ -14,7 +14,7 @@ use std::path::Path;
 use rbl_db::key_tag::{self, KeySwap, KeyTagError};
 
 use crate::access::AccessMode;
-use crate::error::TagError;
+use crate::error::{ErrorInfo, ErrorKind, TagError};
 use crate::model::FileFailure;
 use crate::tags::key::{failure, KeyWriteOptions};
 use crate::tags::model::{KeyRefusal, KeyRefusalReason, KeySkipped, KeyWriteOutcome, KeyWritten};
@@ -23,6 +23,27 @@ use crate::version::TAGS_SCHEMA_VERSION;
 /// The refusal message of a read-only call (`docs/access.md`).
 const READ_ONLY_MESSAGE: &str =
     "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
+
+// Upstream's messages (`crates/rbl-db/src/key_tag.rs`) the SDK tells its
+// answers apart by: upstream gives one error variant for many causes. Each
+// prefix is pinned against upstream's source (`messages_are_upstreams`), so
+// a bump that rewords one fails the canary's write run.
+/// `Tag`: a replacement would split the file from its other names.
+const HARD_LINKS: &str = "the file has other hard links";
+/// `Tag`: the replacement could not be handed back to the file's owner.
+const FOREIGN_OWNER: &str = "the file belongs to another user";
+/// `Tag`: the ID3 tag repeats a frame lofty keeps once.
+const REPEATED_FRAME: &str = "the tag repeats a ";
+/// `Verify`: the new MP3 or AIFF tag did not give the key back.
+const TKEY_READ_BACK: &str = "TKEY reads back as";
+/// `Verify`: the new FLAC comment did not give the key back.
+const INITIALKEY_READ_BACK: &str = "INITIALKEY reads back wrong";
+/// `Tag`: the FLAC comment does not fit its length field.
+const FLAC_COMMENT_TOO_LARGE: &str = "FLAC: comment too large";
+/// `Tag`: a FLAC metadata block is over 16 MiB: the comment with the key,
+/// or (rarely) the padding, when a comment that shrinks hands its bytes to
+/// a padding block already near the limit.
+const FLAC_BLOCK_TOO_LARGE: &str = "FLAC: metadata block too large";
 
 /// Writes `key` into the tag of the audio file at `path`, as rekordbox does
 /// with "Write the value to the ID3 tag" on: `TKEY` in an MP3 (the tag saved
@@ -115,19 +136,30 @@ fn invalid_key(path: &Path, error: &KeyTagError) -> KeyWriteOutcome {
 
 /// Whether upstream's error says the key itself cannot be stored as given:
 /// the read-back of the new file did not give the key back (a key that is
-/// only a NUL, in an `ID3v2` tag), or the FLAC comment with it is too large
-/// for a metadata block. The SDK checks no key itself; these are upstream's
-/// messages (`crates/rbl-db/src/key_tag.rs`).
+/// only a NUL in an `ID3v2` tag, or characters outside Latin-1 in a file
+/// whose `TKEY` is Latin-1), or the FLAC comment with it is too large. The
+/// SDK checks no key itself.
 fn key_not_storable(error: &KeyTagError) -> bool {
     match error {
         KeyTagError::Verify(m) => {
-            m.starts_with("TKEY reads back as") || m.starts_with("INITIALKEY reads back wrong")
+            m.starts_with(TKEY_READ_BACK) || m.starts_with(INITIALKEY_READ_BACK)
         }
-        KeyTagError::Tag(m) => {
-            m == "FLAC: comment too large" || m == "FLAC: metadata block too large"
-        }
+        KeyTagError::Tag(m) => m == FLAC_COMMENT_TOO_LARGE || m == FLAC_BLOCK_TOO_LARGE,
         KeyTagError::Io(_) => false,
     }
+}
+
+/// Whether a `Tag` message is a bare OS error (`Permission denied (os error
+/// 13)`): upstream turns lofty's I/O errors into tag errors, so a file that
+/// could not be read or written arrives as one. It is a failure to read or
+/// write, not a tag left alone.
+fn is_os_error(message: &str) -> bool {
+    message
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" (os error "))
+        .is_some_and(|(what, code)| {
+            !what.is_empty() && !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 fn skipped(path: &Path, message: &str) -> KeySkipped {
@@ -138,20 +170,17 @@ fn skipped(path: &Path, message: &str) -> KeySkipped {
     }
 }
 
-/// Which refusal an upstream `Tag` error is, by its message. Upstream gives
-/// one error variant for every tag it leaves alone; the messages below are
-/// upstream's (`crates/rbl-db/src/key_tag.rs`; the ones a test file can
-/// produce are pinned against upstream in `tests/key_tag.rs`). Any other is
-/// a tag that could not be read strictly.
+/// Which refusal an upstream `Tag` error is, by its message. Any message not
+/// named here is a tag that could not be read strictly. (Upstream's own
+/// `write_key` also reports a key that changed during the write this way;
+/// the SDK never calls it, and a swap's `Changed` is not an error.)
 fn refusal_reason(message: &str) -> KeyRefusalReason {
-    if message.starts_with("the file has other hard links") {
+    if message.starts_with(HARD_LINKS) {
         KeyRefusalReason::HardLinks
-    } else if message.starts_with("the file belongs to another user") {
+    } else if message.starts_with(FOREIGN_OWNER) {
         KeyRefusalReason::ForeignOwner
-    } else if message.starts_with("the tag repeats a ") {
+    } else if message.starts_with(REPEATED_FRAME) {
         KeyRefusalReason::RepeatedFrame
-    } else if message.starts_with("the key changed while it was written") {
-        KeyRefusalReason::KeyChanged
     } else {
         KeyRefusalReason::UnreadableTag
     }
@@ -185,6 +214,16 @@ fn outcome(
             "the file is read-only for this user: passed over, as rekordbox passes it over",
         )),
         Err(e) if key_not_storable(&e) => invalid_key(path, &e),
+        Err(KeyTagError::Tag(message)) if is_os_error(&message) => {
+            KeyWriteOutcome::Failed(FileFailure {
+                schema_version: TAGS_SCHEMA_VERSION,
+                path: lossy(path),
+                error: ErrorInfo {
+                    kind: ErrorKind::Unreadable,
+                    message: format!("io error: {message}"),
+                },
+            })
+        }
         Err(KeyTagError::Tag(message)) => {
             let reason = refusal_reason(&message);
             let message = if reason == KeyRefusalReason::UnreadableTag {
@@ -201,7 +240,6 @@ fn outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ErrorKind;
 
     #[test]
     fn read_only_refuses_before_the_key_or_the_path() {
@@ -315,10 +353,6 @@ mod tests {
                 KeyRefusalReason::RepeatedFrame,
             ),
             (
-                "the key changed while it was written",
-                KeyRefusalReason::KeyChanged,
-            ),
-            (
                 "the TIT2 frame could not be read",
                 KeyRefusalReason::UnreadableTag,
             ),
@@ -336,6 +370,87 @@ mod tests {
             assert_eq!(r.reason, reason, "{message}");
             assert!(r.message.contains(message), "{}", r.message);
             assert_eq!(r.found, None);
+        }
+    }
+
+    /// Upstream turns lofty's I/O errors into tag errors: a bare OS error is
+    /// a failure to read or write (`unreadable`), not a tag left alone.
+    #[test]
+    fn an_os_error_inside_a_tag_error_is_unreadable() {
+        for message in [
+            "Permission denied (os error 13)",
+            "No space left on device (os error 28)",
+        ] {
+            let out = outcome(
+                Path::new("a.mp3"),
+                Some("Am"),
+                Err(KeyTagError::Tag(message.into())),
+            );
+            let KeyWriteOutcome::Failed(f) = out else {
+                panic!("expected a failure for {message}");
+            };
+            assert_eq!(f.error.kind, ErrorKind::Unreadable, "{message}");
+            assert!(f.error.message.contains(message), "{}", f.error.message);
+        }
+        for message in [
+            "os error",
+            "(os error 13)",
+            "x (os error )",
+            "x (os error 1a)",
+        ] {
+            assert!(!is_os_error(message), "{message}");
+        }
+    }
+
+    /// Every message prefix the SDK tells upstream's answers apart by is in
+    /// upstream's source, quoted. The cases a test file can produce are also
+    /// pinned by behaviour (`tests/key_tag.rs`); this covers the rest
+    /// (another owner, a FLAC comment over its length field). rbl-db is
+    /// found as `tests/pins.rs` finds upstream: `cargo metadata --offline`.
+    #[test]
+    fn messages_are_upstreams() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let out = std::process::Command::new(cargo)
+            .args(["metadata", "--offline", "--format-version", "1"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let meta: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let manifest = meta["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "rbl-db")
+            .expect("rbl-db in the dependency graph")["manifest_path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let source = std::path::Path::new(&manifest)
+            .parent()
+            .unwrap()
+            .join("src/key_tag.rs");
+        let text = std::fs::read_to_string(&source)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", source.display()));
+        for prefix in [
+            HARD_LINKS,
+            FOREIGN_OWNER,
+            REPEATED_FRAME,
+            TKEY_READ_BACK,
+            INITIALKEY_READ_BACK,
+            FLAC_COMMENT_TOO_LARGE,
+            FLAC_BLOCK_TOO_LARGE,
+        ] {
+            assert!(
+                text.contains(&format!("\"{prefix}")),
+                "upstream's {} no longer says {prefix:?}",
+                source.display()
+            );
         }
     }
 }

@@ -145,11 +145,12 @@ The fixture tests fail on any change, so every shape change is a deliberate
 fixture edit in the same PR, and each fixture test asserts that every
 `schema_version` in its fixture equals its surface's constant.
 
-`error.kind` gained `refused` with the tag and library surfaces (an additive
-value, so the analysis version stays 1). `refused` means the call was
-understood and declined on purpose: a write the SDK will not risk, the
-installed library, or a lookup by local path it will not guess (several
-tracks match, or the one that does has an id that cannot be addressed).
+`error.kind` gained `refused` with the library surface (an additive value, so
+the analysis version stays 1). `refused` means the call was understood and
+declined on purpose: the installed library, or a lookup by local path it
+will not guess (several tracks match, or the one that does has an id that
+cannot be addressed). The tag surface gives no `refused` error: a key write
+that is declined is the `refused` status, with a `reason` (*Key tag*).
 
 ## Tags
 

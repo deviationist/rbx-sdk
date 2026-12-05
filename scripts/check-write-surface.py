@@ -66,6 +66,9 @@ RULES = {
     # Upstream's key-tag writer rewrites an audio file (a new file renamed
     # over it); its writes happen inside rbl_db, so the calls are the sites.
     "upstream_key_tag": r"\bkey_tag\s*::\s*(?:(?:write_key|swap_key)\b|\{[^}]*(?:\b(?:write_key|swap_key)\b|\*)|\*)",
+    # A call of a key write by any path (the SDK's own, or upstream's
+    # imported bare); a `fn` definition of that name is not a call.
+    "key_write": r"\b(?:write_key|swap_key)" + CALL,
     "include": r"\binclude!\s*\(",
     # Statement rules (over whole `use` items); see use_findings().
     "alias": "",
@@ -73,6 +76,7 @@ RULES = {
     "fs_import": "",
 }
 RULE_RES = {k: re.compile(v) for k, v in RULES.items() if v}
+FN_BEFORE = re.compile(r"\bfn\s+$")
 USE_STMT = re.compile(r"\buse\s[^;]*;")
 ALIAS_WATCH = re.compile(
     r"\b(?:fs|File|OpenOptions|Writer|OpenMode|ReadWrite|tempfile|rustix|libc|rusqlite|"
@@ -247,7 +251,10 @@ def scan_file(path):
     spans = test_spans(code)
     hits = []
     for rule, rx in RULE_RES.items():
-        hits += [(m.start(), rule, m.group(0)) for m in rx.finditer(code)]
+        for m in rx.finditer(code):
+            if rule == "key_write" and FN_BEFORE.search(code[max(0, m.start() - 40):m.start()]):
+                continue  # the definition, not a call
+            hits.append((m.start(), rule, m.group(0)))
     hits += use_findings(code)
     findings = []
     for pos, rule, text in hits:
