@@ -2,7 +2,8 @@
 # Build the outbox for the rekordbox machine from a working copy (never from
 # a base): outbox/library/master.db, outbox/library/share/, outbox/audio/
 # laid out by each added track's stored path, CHECKLIST.txt and SHA256SUMS.
-# Nothing renames over a master.db.
+# Nothing renames over a master.db. A working copy of a fixture base
+# (fixture=1 in .rbx-work) is refused, exit 30: rekordbox cannot open it.
 #   pack.sh --work <dir>
 # Prints the outbox's path. docs/library-edits.md, *Test copies*.
 set -euo pipefail
@@ -33,6 +34,8 @@ DB=$(tc_exact "$W/library/master.db") || exit
 SHARE=$(tc_exact "$W/library/share") || exit
 tc_exact "$W/audio" >/dev/null || exit
 [ -f "$M" ] || tc_die 1 "$WORK holds no .rbx-work"
+[ "$(tc_marker_get "$M" fixture)" != 1 ] ||
+  tc_die 30 "$WORK is a working copy of a fixture base: rekordbox cannot open a fixture library (it is encrypted with the fixture passphrase, not rekordbox's), so the check on the rekordbox machine needs a base taken from a rekordbox library with take-base.sh"
 [ "$(tc_marker_get "$M" state)" = ready ] || tc_die 1 "$WORK is marked '$(tc_marker_get "$M" state)', not ready"
 [ "$(tc_sha "$DB")" = "$(tc_marker_get "$M" master_sha256)" ] ||
   tc_die 1 "library/master.db changed outside these scripts; discard the working copy"

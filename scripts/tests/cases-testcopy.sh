@@ -395,6 +395,29 @@ case_tc_fixture_base_passphrase_goes_with_the_working_copy() {
   has "$OUT" "no fixture.passphrase in its SHA256SUMS" "it says why"
 }
 
+case_tc_pack_refuses_a_fixture_base_s_working_copy() {
+  tc_world
+  tcrun make-fixture-base.sh --name fx --tool "$TC/tool"
+  eq "$RC" 0 "a fixture base ($OUT)"
+  tcrun new-work.sh --base fx --label p
+  eq "$RC" 0 "new-work from it ($OUT)"
+  W=$(tail -n1 <<<"$OUT")
+  # Accepted as far as pack.sh reads it: only the fixture mark stops it.
+  echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
+  tcrun pack.sh --work "$W"
+  eq "$RC" 30 "pack.sh refuses a fixture base's working copy: exit 30"
+  has "$OUT" "rekordbox cannot open a fixture library" "it says why"
+  has "$OUT" "needs a base taken from a rekordbox library with take-base.sh" "and what the check needs"
+  if [ ! -e "$W/outbox" ]; then pass; else fail "no outbox is made"; fi
+  # The same report on a copy base's working copy gets past the mark.
+  tc_base b1
+  tcrun new-work.sh --base b1 --label c
+  W=$(tail -n1 <<<"$OUT")
+  echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
+  tcrun pack.sh --work "$W"
+  hasnt "$OUT" "fixture library" "a copy base's working copy is not refused as a fixture"
+}
+
 case_tc_take_base_removes_only_what_it_made() {
   tc_world
   tc_base b1
