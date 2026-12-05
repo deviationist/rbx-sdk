@@ -47,13 +47,6 @@ const NO: u8 = 1;
 const ERROR: u8 = 2;
 const USAGE: u8 = 30;
 
-/// The tool's one grant, for the commands that write (`add`, `edit`,
-/// `delete`, `write-key`): on the working copy and the test audio the
-/// scripts made, inside their sandbox. The SDK's calls themselves refuse
-/// anything that is not a plain library copy, and a key write touches only
-/// the file named.
-const GRANT: AccessMode = AccessMode::ReadWrite;
-
 const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   source-check --db <file> --settle-secs N --partial-suffixes <a:b:...|none>
   quick-check  --db <file> [--passphrase-file <file>]
@@ -65,7 +58,7 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   edit         --db <file> --id <id> --set <field=value>... [--path-map <from=to;...>]
                [--passphrase-file <file>]
   delete       --db <file> [--path-map <from=to;...>] [--passphrase-file <file>] <id>...
-  write-key    --file <audio> --key <key>
+  write-key    --work <working copy> --file <audio under its audio/> --key <key>
   read-key     --file <audio>
   fixture      --dir <empty folder> [--shape empty|default]
 Every input is a flag; no environment variable is read. JSON on stdout.";
@@ -76,6 +69,7 @@ struct Args {
     db: Option<PathBuf>,
     dir: Option<PathBuf>,
     file: Option<PathBuf>,
+    work: Option<PathBuf>,
     id: Option<String>,
     key: Option<String>,
     shape: Option<String>,
@@ -106,7 +100,7 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
         "diff" => &["--db", "--against", "--passphrase-file"],
         "edit" => &["--db", "--id", "--set", "--path-map", "--passphrase-file"],
         "delete" => &["--db", "--path-map", "--passphrase-file"],
-        "write-key" => &["--file", "--key"],
+        "write-key" => &["--work", "--file", "--key"],
         "read-key" => &["--file"],
         "fixture" => &["--dir", "--shape"],
         _ => return None,
@@ -144,6 +138,7 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             "--db" => args.db = Some(PathBuf::from(value)),
             "--dir" => args.dir = Some(PathBuf::from(value)),
             "--file" => args.file = Some(PathBuf::from(value)),
+            "--work" => args.work = Some(PathBuf::from(value)),
             "--id" => args.id = Some(value),
             "--key" => args.key = Some(value),
             "--shape" => args.shape = Some(value),
@@ -179,6 +174,9 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             }
             if command == "write-key" && args.key.is_none() {
                 return Err("write-key needs --key (it may be empty)".into());
+            }
+            if command == "write-key" && args.work.is_none() {
+                return Err("write-key needs --work (the file must be under its audio/)".into());
             }
         }
         _ if args.db.is_none() => return Err(format!("{command} needs --db")),
@@ -291,7 +289,7 @@ fn add(args: &Args, db: &Path) -> Result<u8, String> {
     let options = AddTrackOptions {
         // An add on the working copy the scripts made. `add_track` itself
         // refuses anything that is not such a copy.
-        access: GRANT,
+        access: AccessMode::ReadWrite,
         path_map,
         passphrase: passphrase(args)?,
         analyze,
@@ -396,6 +394,7 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
         "edit" => edit::edit(args, &db),
         "delete" => edit::delete(args, &db),
         "write-key" => Ok(edit::tag_key_write(
+            args.work.as_deref().unwrap_or(Path::new("")),
             args.file.as_deref().unwrap_or(Path::new("")),
             args.key.as_deref().unwrap_or(""),
         )),
@@ -547,17 +546,27 @@ mod tests {
 
     #[test]
     fn the_key_commands_take_a_file_and_no_library() {
-        let w = parse("write-key", &argv(&["--file", "a.aiff", "--key", ""])).unwrap();
+        let w = parse(
+            "write-key",
+            &argv(&["--work", "w", "--file", "a.aiff", "--key", ""]),
+        )
+        .unwrap();
+        assert_eq!(w.work.as_deref(), Some(Path::new("w")));
         assert_eq!(w.file.as_deref(), Some(Path::new("a.aiff")));
         assert_eq!(w.key.as_deref(), Some(""));
         assert!(
-            parse("write-key", &argv(&["--file", "a.aiff"])).is_err(),
+            parse("write-key", &argv(&["--work", "w", "--file", "a.aiff"])).is_err(),
             "--key"
         );
         assert!(
-            parse("write-key", &argv(&["--key", "Am"])).is_err(),
+            parse("write-key", &argv(&["--work", "w", "--key", "Am"])).is_err(),
             "--file"
         );
+        assert!(
+            parse("write-key", &argv(&["--file", "a.aiff", "--key", "Am"])).is_err(),
+            "--work"
+        );
+        assert!(parse("read-key", &argv(&["--work", "w", "--file", "a"])).is_err());
         assert!(parse("read-key", &argv(&["--file", "a.aiff", "--key", "Am"])).is_err());
         assert!(parse("read-key", &argv(&["--db", "x", "--file", "a"])).is_err());
         assert!(parse("read-key", &argv(&["--file", "a", "b"])).is_err());

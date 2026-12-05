@@ -9,17 +9,20 @@
 //! the value (`not_found`, `invalid_value`) lets the next be tried; any
 //! other refusal (about the copy) and any failure stop the run. `delete`
 //! makes one `delete_tracks` call with every id given: one transaction.
+//! `write-key` writes only a file under a working copy's `audio/`
+//! (`--work`), checked before the SDK is called; `read-key` reads any file.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use rbx_sdk::{
-    delete_tracks, edit_track, read_key, write_key, DeleteOutcome, DeleteTracksOptions,
+    delete_tracks, edit_track, read_key, write_key, AccessMode, DeleteOutcome, DeleteTracksOptions,
     EditOutcome, EditRefusalReason, EditTrackOptions, KeyReadOutcome, KeyWriteOptions,
     KeyWriteOutcome,
 };
 use serde_json::{json, Value};
 
-use crate::{passphrase, path_map, print, shown, Args, ERROR, GRANT, NO, YES};
+use crate::{passphrase, path_map, print, shown, Args, ERROR, NO, YES};
 
 /// Whether a refusal lets the next edit be tried: one about the track or the
 /// value. One about the copy, or a reason the SDK adds later, stops the run.
@@ -35,7 +38,7 @@ pub fn edit(args: &Args, db: &Path) -> Result<u8, String> {
     let options = EditTrackOptions {
         // An edit of the working copy the scripts made. `edit_track` itself
         // refuses anything that is not such a copy.
-        access: GRANT,
+        access: AccessMode::ReadWrite,
         path_map: path_map(args)?,
         passphrase: passphrase(args)?,
     };
@@ -77,7 +80,7 @@ pub fn delete(args: &Args, db: &Path) -> Result<u8, String> {
     let options = DeleteTracksOptions {
         // A removal from the working copy the scripts made. `delete_tracks`
         // itself refuses anything that is not such a copy.
-        access: GRANT,
+        access: AccessMode::ReadWrite,
         path_map: path_map(args)?,
         passphrase: passphrase(args)?,
     };
@@ -95,11 +98,60 @@ pub fn delete(args: &Args, db: &Path) -> Result<u8, String> {
     Ok(code)
 }
 
-/// `write-key`, the SDK's `write_key`: written, or passed over
-/// (`unsupported`, `read_only`), as rb passes it over, is yes; refused is
-/// no; failed is an error.
-pub fn tag_key_write(file: &Path, key: &str) -> u8 {
-    let outcome = write_key(file, key, &KeyWriteOptions { access: GRANT });
+/// The file `write-key` may write: `file`'s canonical path (every symlink
+/// resolved), when `work` is a working copy (it holds a `.rbx-work` file)
+/// and that path is under its `audio/` folder, itself a plain folder, as
+/// `edit.sh` checks before it calls the tool. Anything else is refused with
+/// why.
+fn in_work_audio(work: &Path, file: &Path) -> Result<PathBuf, String> {
+    let marker = work.join(".rbx-work");
+    if !fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+        return Err(format!(
+            "{} is not a working copy (no .rbx-work file)",
+            work.display()
+        ));
+    }
+    let audio = work.join("audio");
+    if !fs::symlink_metadata(&audio).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("{} is not a plain folder", audio.display()));
+    }
+    let audio = fs::canonicalize(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
+    let canonical = fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if canonical == audio || !canonical.starts_with(&audio) {
+        return Err(format!(
+            "{} resolves to {}, which is not under {}",
+            file.display(),
+            canonical.display(),
+            audio.display()
+        ));
+    }
+    Ok(canonical)
+}
+
+/// `write-key`, the SDK's `write_key`, on a file under the working copy's
+/// `audio/` only (refused, no, before the SDK is called, otherwise):
+/// written, or passed over (`unsupported`, `read_only`), as rb passes it
+/// over, is yes; refused is no; failed is an error.
+pub fn tag_key_write(work: &Path, file: &Path, key: &str) -> u8 {
+    let file = match in_work_audio(work, file) {
+        Ok(canonical) => canonical,
+        Err(why) => {
+            print(&json!({
+                "status": "refused",
+                "path": shown(file),
+                "reason": "outside_work_audio",
+                "message": format!("write-key writes only a file under the working copy's audio/: {why}"),
+            }));
+            return NO;
+        }
+    };
+    let outcome = write_key(
+        &file,
+        key,
+        &KeyWriteOptions {
+            access: AccessMode::ReadWrite,
+        },
+    );
     let code = match &outcome {
         KeyWriteOutcome::Written(_)
         | KeyWriteOutcome::Unsupported(_)
@@ -146,27 +198,75 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_wav_is_passed_over_and_a_missing_file_is_an_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        let wav = tmp.path().join("click.wav");
+    /// A working copy's skeleton: `.rbx-work` and `audio/`.
+    fn work(root: &Path) -> PathBuf {
+        let work = root.join("work");
+        fs::create_dir_all(work.join("audio")).unwrap();
+        fs::write(work.join(".rbx-work"), "state=ready\n").unwrap();
+        work
+    }
+
+    fn wav(path: &Path) -> Vec<u8> {
         rbx_sdk::testing::write_wav_16(
-            &wav,
+            path,
             44_100,
             1,
             &rbx_sdk::testing::click_track(120.0, 2.0, 44_100),
         )
         .unwrap();
-        let bytes = std::fs::read(&wav).unwrap();
-        assert_eq!(tag_key_write(&wav, "Am"), YES);
-        assert_eq!(
-            std::fs::read(&wav).unwrap(),
-            bytes,
-            "a WAV is never written"
-        );
-        assert_eq!(tag_key_read(&wav), YES);
-        let missing = tmp.path().join("missing.aiff");
+        fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn a_wav_under_audio_is_passed_over_and_a_missing_file_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = work(tmp.path());
+        let file = work.join("audio/click.wav");
+        let bytes = wav(&file);
+        assert_eq!(tag_key_write(&work, &file, "Am"), YES);
+        assert_eq!(fs::read(&file).unwrap(), bytes, "a WAV is never written");
+        assert_eq!(tag_key_read(&file), YES);
+        let missing = work.join("audio/missing.aiff");
         assert_eq!(tag_key_read(&missing), ERROR);
-        assert_eq!(tag_key_write(&missing, "Am"), ERROR);
+        assert_eq!(tag_key_write(&work, &missing, "Am"), NO);
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn write_key_refuses_a_file_outside_the_working_copy_s_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = work(tmp.path());
+        let outside = tmp.path().join("music.wav");
+        let bytes = wav(&outside);
+        // Outside, through a link under audio/, the library itself, audio/
+        // as a whole, and a folder that is not a working copy.
+        std::os::unix::fs::symlink(&outside, work.join("audio/link.wav")).unwrap();
+        fs::create_dir(work.join("library")).unwrap();
+        fs::write(work.join("library/master.db"), b"db").unwrap();
+        for file in [
+            outside.clone(),
+            work.join("audio/link.wav"),
+            work.join("audio/../library/master.db"),
+            work.join("library/master.db"),
+            work.join("audio"),
+        ] {
+            assert_eq!(tag_key_write(&work, &file, "Am"), NO, "{}", file.display());
+        }
+        let bare = tmp.path().join("bare");
+        fs::create_dir_all(bare.join("audio")).unwrap();
+        let inside = bare.join("audio/click.wav");
+        wav(&inside);
+        assert_eq!(tag_key_write(&bare, &inside, "Am"), NO, "no .rbx-work");
+        // audio/ as a link to a folder elsewhere.
+        let linked = tmp.path().join("linked");
+        fs::create_dir(&linked).unwrap();
+        fs::write(linked.join(".rbx-work"), "state=ready\n").unwrap();
+        std::os::unix::fs::symlink(tmp.path(), linked.join("audio")).unwrap();
+        assert_eq!(
+            tag_key_write(&linked, &linked.join("audio/music.wav"), "Am"),
+            NO
+        );
+        assert_eq!(fs::read(&outside).unwrap(), bytes);
+        assert_eq!(fs::read(work.join("library/master.db")).unwrap(), b"db");
     }
 }

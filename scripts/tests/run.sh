@@ -2044,6 +2044,24 @@ checksum = "10.0.1abcdef"' "crates.io source and a checksum"
   eq "$rc" 0 "this repo passes its own check ($out)"
 }
 
+# The dev tool's grants are counted where they are written: one more
+# AccessMode::ReadWrite in tools/rbx-addtrack/src/edit.rs than its allowlist
+# entry says fails the check.
+case_write_surface_counts_the_dev_tool_s_grants() {
+  local g="$SCRIPTS/check-write-surface.py" r="$T/wsg" out rc f="tools/rbx-addtrack/src/edit.rs"
+  mkdir -p "$r/tools/rbx-addtrack/src" "$r/scripts"
+  printf '[package]\nname = "rbx-addtrack"\n' >"$r/tools/rbx-addtrack/Cargo.toml"
+  cp "$SCRIPTS/../$f" "$r/$f"
+  grep "^$f |" "$SCRIPTS/write-surface-allowlist.txt" >"$r/scripts/write-surface-allowlist.txt"
+  has "$(cat "$r/scripts/write-surface-allowlist.txt")" "$f | db_readwrite | 3 |" "edit.rs has its three grants allowlisted"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 0 "edit.rs as it is passes with its own entries ($out)"
+  printf '\npub fn more() -> rbx_sdk::AccessMode { rbx_sdk::AccessMode::ReadWrite }\n' >>"$r/$f"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 1 "one more grant in edit.rs fails"
+  has "$out" "$f: db_readwrite: 4 match(es), allowlist says 3" "the count is named"
+}
+
 # ---- no prompts, no config override ---------------------------------------
 
 case_git_env() {
