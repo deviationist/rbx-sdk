@@ -1,29 +1,19 @@
 # Tags
 
-Reading and writing the tags of an audio file. Feature `rekordbox`; the code
-is `crates/rbx-sdk/src/tags/`, the JSON shape is in `json-shape.md`
-(*Tags*). Phase 2 plan: `plans/phase-2-tags-library.md`.
-
-Status of this page: **reading is built; writing is not available in this
-release.** `write_tags` and `write_tags_files` exist only with the cargo
-feature `write`, and every call needs `AccessMode::ReadWrite` in its options
-(`access.md`). Read-only (the default) is refused with `read_only_mode`; a
-granted call keeps its signature but returns `Failed` for every file, with
-kind `unsupported` and the message
-"tag writing is not available in this release"; nothing is read or changed
-(`TagChanges::require_non_empty` still checks a set of changes, for a caller
-that validates before it calls). Writing is parked in
-`plans/phase-2-tags-library.md` (*S2*) and waits for the operator's decisions
-there. *Writing*, the rules after it, *Verification* and *Padding* describe
-the intended contract, not behaviour you can use yet.
+Reading the tags of an audio file, and the one tag the SDK writes: the
+musical key. Feature `rekordbox`; writing the key needs `write` as well
+(`access.md`). The code is `crates/rbx-sdk/src/tags/`, the JSON shape is in
+`json-shape.md` (*Tags*, *Key tag*). Phase 2 plan:
+`plans/phase-2-tags-library.md` (its writer slice, S2, is retired: *Why the
+general writer was retired*, below).
 
 ## Reading
 
 `read_tags(path)` returns every field rekordbox import reads from the file,
-the audio properties, a fingerprint of the artwork and whether the SDK would
-write the file (`writable`). It calls upstream's own reader
-(`rbl_db::import::read_tags` and `read_artwork`), so the SDK reads exactly
-what rekordbox import reads.
+the audio properties, a fingerprint of the artwork and the `writable`
+precheck's answer (*The `writable` precheck*, below). It calls upstream's
+own reader (`rbl_db::import::read_tags` and `read_artwork`), so the SDK
+reads exactly what rekordbox import reads.
 
 Which tag each field comes from (an MP3's ID3v2 against its ID3v1 and APE
 tags, a WAV's RIFF INFO, a FLAC's Vorbis comments, the label and key
@@ -52,95 +42,146 @@ stops at a failed file.
 
 ## Writing
 
-> Not available in this release: the calls below answer `unsupported` (or
-> are refused when read-only). This section is the contract a later release
-> implements. The feature and the access mode are in `access.md`.
+Tag writing mirrors upstream: [rbxport](https://github.com/chrisle/rbxport)
+writes exactly one tag into audio files, the musical key, as rekordbox does
+with Preferences > Analysis > Key Analysis > "Write the value to the ID3
+tag". So does the SDK, through upstream's own writer (`rbl_db::key_tag`),
+never a copy of it. The API is `read_key`, `write_key` and `swap_key`, below
+(*The key tag*); no other field is written.
 
-`write_tags(path, &changes, &options)` applies a set of field changes with a
-verified rewrite: a new file is built beside the original, its audio is
-compared byte for byte with the original's, every other tag item is kept, and
-only then is it renamed over the original. The SDK refuses rather than risk
-losing a frame, and never touches a field it was not asked to change. Which
-fields a caller may write is the caller's policy.
+### Why the general writer was retired
 
-A refusal is a normal answer (`refused`, with a `reason`), not an error; so is
-`unchanged`: a write whose every value already equals the file's rewrites
-nothing and leaves the file and its mtime alone. Once writing exists, an empty set of changes will be a
-`failed` with `invalid_options` (`TagChanges::require_non_empty` builds that
-error). **In this release none of this runs: a read-only call is refused
-(`read_only_mode`), any other write call, with or without changes, returns
-`failed` with `unsupported` before anything is checked.**
+The SDK wraps upstream's code and offers what upstream does, no more.
+rekordbox writes no tag but the key into a file, and upstream follows it. The
+general writer designed here (every field, with the SDK's own verified
+rewrite, dry runs and a compare-and-swap per field) would have been the SDK's
+own code rewriting people's audio files, with rules of its own to prove and
+keep up, for writes rekordbox never makes. It never got past a stub that
+answered `unsupported`, so nothing that wrote is lost: `write_tags`,
+`write_tags_files`, `TagChanges`, `TagValue`, `WriteOptions` and
+`WriteOutcome` (with its report, change and refusal types) are gone, and so
+are the refusal reasons only that writer gave. `TagField` stays: it names
+the fields for the test helpers that tag a generated file.
 
-`WriteOptions.dry_run` builds the candidate in a private temp folder (not
-beside the original), runs every check, reports and deletes it; the original's
-folder is not touched. `WriteOptions.expect` is compare-and-swap: the write
-happens only while each named field still reads as given (`None` = absent),
-checked under the write lock and again before the rename; otherwise
-`expect_mismatch`.
+## The key tag
 
-### Writable formats
+- `read_key(path)` (feature `rekordbox`): the key the file's tag holds, or
+  `null` for a file without one and for a format with no key tag. Upstream's
+  `read_key`; it opens the file for reading only.
+- `write_key(path, key, &options)` (feature `write`): writes `key`. Upstream's
+  `write_key` is its `swap_key` with nothing expected; the SDK calls that, so
+  the answer also says what the tag held (`before`).
+- `swap_key(path, expected, key, &options)` (feature `write`): `key` `Some`
+  sets the key, `None` takes it out (the `TKEY` frame, or the first
+  `INITIALKEY` comment, goes; an ID3v2 tag left with nothing else goes too,
+  so a file that had no tag before has none again). With `expected` `Some`,
+  the file is written only while its key still reads as that (`Some(None)`:
+  no key), checked under upstream's write lock: an undo cannot put an old key
+  back over one written since. `expected` is compared as text, so it may be
+  anything a file holds.
+- `validate_key(key)`: the check both write calls make, for a caller that
+  reports a bad key before it calls.
 
-| Format | Write | Tag |
+Both write calls take `KeyWriteOptions { access }`: read-only (the default)
+is refused (`read_only_mode`) before the path or the key is looked at
+(`access.md`).
+
+### Where the key goes
+
+| File | Where | Notes |
 |---|---|---|
-| MP3, AIFF | yes | ID3v2 |
-| FLAC | yes | Vorbis comments |
-| M4A, WAV | no, `unsupported_format` | rekordbox writes no tag into them and upstream has no MP4 or RIFF writer to follow |
-| ogg, opus, aac | no | not written in this phase |
+| MP3 | ID3v2 `TKEY`, the tag saved as ID3v2.4 | the first `TKEY` is replaced and keeps its encoding; a new one is UTF-8 |
+| AIFF | `TKEY` in the file's `ID3 ` chunk | as MP3; a file without the chunk gets one |
+| FLAC | Vorbis comment `INITIALKEY` | the first value is replaced (others stay); a comment without one gets it at the end; a file without a comment block gets one after `STREAMINFO`. A change in size comes out of the padding when there is enough, so the audio does not move |
+| M4A, WAV, others | nothing: `unsupported` | rekordbox writes no key into them either |
 
-Artwork is not written.
+### Keys accepted
 
-### Fields
+The names rekordbox, and upstream's app, write after an analysis, in the
+classic or the Camelot notation (the `name` and `camelot` of an analysis
+`key` result are always accepted), the names rekordbox itself gives a key:
 
-`TagChanges::set`, `clear` and `parse_set` check a value when it is added; a
-bad one is a usage error (`invalid_options`). That check works in this release, but
-`write_tags` itself answers `unsupported` first, whatever the changes hold.
+- a classic name in rekordbox's spelling, flats except `F#`: `C` `Db` `D`
+  `Eb` `E` `F` `F#` `G` `Ab` `A` `Bb` `B`, and each with `m` for minor
+  (`Am`, `F#m`, `Dbm`);
+- a Camelot code, `1A` to `12A` and `1B` to `12B` (no leading zero, capital
+  letter);
+- the empty string, which empties the tag's key, as clearing the key in
+  rekordbox's information panel does.
 
-| Field | Accepted | Written as |
-|---|---|---|
-| text fields | any non-empty string without NUL; an empty value is an error, `clear` removes | as given |
-| `year` | 1 to 9999 | the year, zero-padded to 4 digits (`0999`); an existing full date keeps its `-MM-DD` |
-| `release_date` | `YYYY-MM-DD`, a valid date | as given |
-| `track_number`, `disc_number` | 1 to 65535 | the number; an existing `/total` in the same frame or field is kept |
-| `bpm` | 20 to 400, at most 2 decimals | trailing zeros trimmed: `128`, `127.5` |
-| `key` | any non-empty string (rekordbox keeps it as written) | as given |
+Anything else (`G#m`, `8a`, Open Key `1m`, `Am ` with a space) is `failed`
+with `invalid_options`; a caller trims its input first. Upstream's writer
+itself takes any text, and its app writes an edited key as edited (one of the
+library's key names, which a file's tag may have brought in another
+spelling); the SDK holds a write to these names.
 
-`set` and `clear` of one field in one call is an error. A second `set` of a
-field replaces the first. The text fields are `title`, `artist`, `album`,
-`album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`,
-`subtitle`, `isrc`, `genre`, `label`, `comment`.
+### How a file is written
 
-### Where each field is written
+These are upstream's guarantees; the SDK adds none and removes none.
 
-The native key is lofty's `ItemKey::map_key` for that tag type unless named
-here, and a read-back test proves each row against upstream's reader. The
-ID3v2.3 column applies only if the version rule (below) keeps v2.3.
+- **Never in place.** A new file is built beside the original (same folder,
+  so the rename is a rename), the key is written into it, and it is read back
+  and compared with the original: the audio byte for byte (an MP3's frames
+  after its ID3v2 tag, every AIFF chunk but `ID3 `, a FLAC's frames and every
+  metadata block but the comment and the padding), every other tag item as it
+  was (ID3 frames, Vorbis comments), the key as written. Only then is it
+  renamed over the original, with the original's owner, group and creation
+  date (the group where this user belongs to it; otherwise upstream logs it
+  and still replaces the file, which its owner keeps). A failure at any step
+  removes the new file and leaves the original unchanged.
+- **One write at a time** in a process (upstream's lock), so two writes of
+  one file cannot both build from the same original.
+- **A symlink is followed**: its target gets the key, the link stays a link.
+- **Leftovers.** The new file is named `.<name>.rbx-key-<pid>-<nanos>.tmp`. A
+  crash between building it and the rename leaves it behind; the next write
+  of the same file removes such files older than an hour. A folder that
+  another program syncs should ignore `.*.rbx-key-*.tmp`.
 
-| Field | ID3v2.4 | ID3v2.3 | FLAC (Vorbis) |
-|---|---|---|---|
-| title, artist, album | TIT2, TPE1, TALB | same | TITLE, ARTIST, ALBUM |
-| album_artist, original_artist, composer, remixer, lyricist, subtitle | TPE2, TOPE, TCOM, TPE4, TEXT, TIT3 | same | lofty's mapping; **`original_artist` has none: unsupported in FLAC** |
-| isrc, genre, label | TSRC, TCON, TPUB | same | ISRC, GENRE, LABEL |
-| comment | COMM, language and description of the existing frame lofty maps to `Comment`; a new one `eng`, description empty | same | COMMENT |
-| year | TDRC (date part kept) | TYER | DATE (rest kept) |
-| release_date | TDRL | TXXX `RELEASEDATE` (upstream reads it) | RELEASEDATE |
-| track_number, disc_number | TRCK, TPOS | same | TRACKNUMBER, DISCNUMBER |
-| bpm | TBPM | same | BPM |
-| key | TKEY | same | INITIALKEY |
+An AIFF's sound is unchanged byte for byte, but the decoder upstream's
+analysis uses (symphonia's AIFF reader) reads 8 bytes past the sound data
+when another chunk follows it. An AIFF whose new `ID3 ` chunk was added after
+its sound therefore decodes to a few more samples at its end than before
+(`tests/key_tag.rs`). rekordbox's own key write adds the chunk the same way.
 
-**FLAC `original_artist` is unsupported.** lofty has no Vorbis mapping for it
-(it refuses to write one) and upstream's reader could not read such a comment
-back, so a write of that field to a FLAC file is refused (`unsupported_format`).
-The other fields in the table are written and read back in FLAC.
+### Outcomes
 
-A text frame keeps the encoding of the frame it replaces; a new frame is
-UTF-8 in v2.4 and UTF-16 in v2.3, as lofty writes them. In FLAC, a field
-written replaces its first value; a field that holds more than one value is
-refused `repeated_frame`.
+| `status` | Meaning |
+|---|---|
+| `written` | the tag holds `key` now (`null`: a swap took it out); `before` is what it held |
+| `unsupported` | a format rekordbox writes no key into; nothing written |
+| `read_only` | the file is not writable for this user, judged by opening it for writing as rekordbox does (a mode without write bits, or another user's file without write access); passed over, as rekordbox passes it over |
+| `refused` | declined on purpose, with a `reason` (below); the file is unchanged |
+| `failed` | `not_found`; `unreadable` (another I/O error: the folder does not take the new file, the path is a folder); `invalid_options` (the key); `internal` (the new file did not check out). The file is unchanged |
 
-## Who may write: the owner rule and the xattr rule
+| `reason` | Meaning |
+|---|---|
+| `read_only_mode` | the caller's options say read-only (`AccessMode::ReadOnly`); nothing was looked at. Not the `read_only` status, which is about the file (`access.md`) |
+| `unreadable_tag` | the tag could not be read strictly (a frame lofty cannot read, a comment block that does not parse): rewriting a tag that was only partly understood is how other frames get lost |
+| `repeated_frame` | the ID3 tag repeats a frame lofty keeps once (two `TKEY`s, two `COMM`s with one language and description, two `TXXX` with one description). rekordbox keeps them all; the rewrite could not |
+| `hard_links` | the file has other hard links, which a replacement would split off (rekordbox writes in place, so every name sees the key) |
+| `foreign_owner` | the file belongs to another user, and a replacement could not be handed back to them |
+| `key_changed` | a swap: the tag no longer holds the expected key; `found` is the key it holds (`null`: none) |
 
-Both are checked up front by `write_precheck`, and again after the
-replacement is made.
+Upstream reports every tag it leaves alone as one error kind with a message;
+the SDK tells the reasons apart by those messages
+(`crates/rbx-sdk/src/tags/write/mod.rs`), and the tests pin them against
+upstream for the cases a test file can produce. An unknown message is
+`unreadable_tag`, with upstream's message.
+
+## The `writable` precheck
+
+`writable` in a tag read says whether this user, here, could replace the
+file. It was made for the general writer (*Why the general writer was
+retired*) and decides no write now: a key write is upstream's and follows the
+rules above. The two disagree in places: the precheck refuses a file with
+extended attributes, which upstream's writer does not, and lets another
+user's file through when its folder hands its group on, where upstream's
+writer refuses any file it cannot give back to its owner. Whether `writable`
+stays, changes or goes is open.
+
+### The owner rule and the xattr rule
+
+Both are checked by `write_precheck`.
 
 **Owner rule.** The replacement may end up owned by the writing user (not the
 original owner) only when the file's folder hands its group on (the setgid
@@ -169,7 +210,7 @@ not a refusal. Any other failure to list them (`EACCES`, `EIO`, a stale handle;
 for the folder's default ACL as well) refuses as `read_only`, since the
 replacement could not be shown to keep them.
 
-## Refusals
+### The order of the checks
 
 `write_precheck` runs the cheap checks in this order, and the first failing
 one decides: not an MP3, AIFF or FLAC by content, or an ID3v2 version
@@ -180,38 +221,3 @@ checked with `access(W_OK)`; nothing is opened for writing); more than one link
 attribute (`extended_attributes`). Otherwise it answers `Yes` with the tag
 kind (no tag counts as `id3v2.4` for MP3 and AIFF). It depends on who runs
 and where, so it is never part of a golden baseline.
-
-Checks made at write time, on the file itself:
-
-| `reason` | Meaning |
-|---|---|
-| `read_only_mode` | the caller's options say read-only (`AccessMode::ReadOnly`); nothing was looked at. Not `read_only`, which is about the file (`access.md`) |
-| `unreadable_tag` | the tag does not parse strictly |
-| `repeated_frame` | a frame that must be single occurs more than once |
-| `expect_mismatch` | an `expect` value no longer holds |
-| `changed_during_write` | the original's size, mtime or inode changed before the rename |
-| `verify_failed` | the candidate failed its audio, tag or read-back comparison |
-| `shadowed` | rekordbox would not read the written value (another tag wins) |
-
-The set of reasons may grow.
-
-## Temp files
-
-A write builds its candidate in a hidden file beside the original, named
-`.rbx-tagwrite-<file name>-<pid>-<nanos>.tmp`. Stale ones (older than an hour)
-are swept at the start of every write run, in every folder the run touches.
-A folder synced by another tool (Resilio, for one) should ignore
-`.rbx-tagwrite-*`: add it to that tool's ignore list on every peer before the
-first real write, or it may sync a candidate before it is renamed.
-
-## Verification
-
-Filled in with the writer: what is compared (audio bytes, every untouched tag
-item, the read-back through upstream's reader), how a failure leaves the
-original alone, and the byte-identity rule for untouched ID3 frames.
-
-## Padding
-
-Filled in with the writer: the existing padding is reused so the audio offset
-does not move when the new tag fits; when it does not, the tag grows, fresh
-padding is added and the report says so (`tag_grew`).

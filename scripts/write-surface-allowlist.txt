@@ -54,6 +54,9 @@ crates/rbx-sdk/src/library/edit/anlz_write.rs | open_options | 1 | [write] each 
 crates/rbx-sdk/src/library/edit/anlz_write.rs | open_flag | 2 | [write] the same builder (write, create_new)
 crates/rbx-sdk/src/library/edit/anlz_write.rs | handle_write | 1 | [write] the analysis file's bytes, then synced
 
+# The key-tag write (docs/tags.md, The key tag), behind the write feature and AccessMode::ReadWrite: the one tag the SDK writes, through upstream's key-tag writer. Its writes happen inside rbl_db: upstream builds a new file beside the audio file the caller names, reads it back and compares it (the audio byte for byte, every other tag item), and renames it over the original with its owner, group and creation date; it never writes in place.
+crates/rbx-sdk/src/tags/write/mod.rs | upstream_key_tag | 2 | [write] upstream's rbl_db::key_tag::swap_key, called by write_key (nothing expected, as upstream's own write_key) and swap_key, each after the read-only check and the key check; it writes only the audio file at the path the caller gives
+
 # The add-track dev tool (tools/rbx-addtrack, never published; docs/library-edits.md, Test copies): the one workspace tool built with write. Its only grant is the add command's, on the working copy the test-copy scripts made, inside their Landlock sandbox; add_track itself refuses anything that is not a plain library copy. Everything else it does reads, but the fixture command (below).
 tools/rbx-addtrack/src/main.rs | db_readwrite | 1 | AccessMode::ReadWrite for its add command, on the test working copy
 

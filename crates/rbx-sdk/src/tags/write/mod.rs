@@ -1,175 +1,316 @@
-//! The write API (feature `write`), parked in this release: a read-only call
-//! is refused, and a call with write access answers that tag writing is not
-//! available. No writer code is here (plan:
-//! `docs/plans/phase-2-tags-library.md`, *S2*). The access rule every entry
-//! point follows is in `docs/access.md`.
+//! Key writes (feature `write`): the musical key into an audio file's tag,
+//! through upstream's key-tag writer (`rbl_db::key_tag`), behind the access
+//! mode. The SDK writes no other tag (`docs/tags.md`).
+//!
+//! Every write is upstream's: this module checks the access mode and the
+//! key, calls `key_tag::swap_key`, and maps what it says. Upstream builds the
+//! new file beside the original, reads it back and compares it (the audio
+//! byte for byte, every other tag item), and only then renames it over the
+//! original, keeping its owner, group and creation date. The access rule
+//! every entry point follows is in `docs/access.md`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use rbl_db::key_tag::{self, KeySwap, KeyTagError};
 
 use crate::access::AccessMode;
 use crate::error::TagError;
 use crate::model::FileFailure;
-use crate::tags::fields::{TagChanges, WriteOptions};
-use crate::tags::model::{RefusalReason, WriteOutcome, WriteRefusal};
+use crate::tags::key::{failure, validate_key, KeyWriteOptions};
+use crate::tags::model::{KeyRefusal, KeyRefusalReason, KeySkipped, KeyWriteOutcome, KeyWritten};
 use crate::version::TAGS_SCHEMA_VERSION;
 
-/// The message every write call answers with.
-const NOT_AVAILABLE: &str = "tag writing is not available in this release";
+/// The refusal message of a read-only call (`docs/access.md`).
+const READ_ONLY_MESSAGE: &str =
+    "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
 
-fn not_available(path: &Path) -> WriteOutcome {
-    WriteOutcome::Failed(FileFailure {
-        schema_version: TAGS_SCHEMA_VERSION,
-        path: path.to_string_lossy().into_owned(),
-        error: TagError::Unsupported(NOT_AVAILABLE.into()).info(),
-    })
-}
-
-fn read_only_refusal(path: &Path) -> WriteOutcome {
-    WriteOutcome::Refused(WriteRefusal {
-        schema_version: TAGS_SCHEMA_VERSION,
-        path: path.to_string_lossy().into_owned(),
-        reason: RefusalReason::ReadOnlyMode,
-        message: "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)".into(),
-        planned: Vec::new(),
-    })
-}
-
-/// Writes tags, once a writer exists. In this release:
+/// Writes `key` into the tag of the audio file at `path`, as rekordbox does
+/// with "Write the value to the ID3 tag" on: `TKEY` in an MP3 (the tag saved
+/// as `ID3v2.4`) or in an AIFF's `ID3 ` chunk, the first `INITIALKEY` in a
+/// FLAC. M4A, WAV and other formats are `unsupported`, and a file this user
+/// cannot write is `read_only`: rekordbox passes both over. An empty `key`
+/// empties the tag's key, as clearing it in rekordbox's information panel
+/// does.
 ///
-/// - with `options.access` read-only (the default) it returns `Refused` with
-///   reason `read_only_mode`, dry run included. This is the first thing it
-///   does: the path and `changes` are not looked at, and nothing is stat-ed,
-///   opened, copied or swept.
-/// - otherwise tag writing is **not available**: it returns `Failed` with
-///   kind `unsupported` and the message "unsupported: tag writing is not
-///   available in this release", touching nothing.
+/// With `options.access` read-only (the default) the answer is `refused`
+/// (`read_only_mode`) before the path or the key is looked at. Then `key`
+/// must pass [`validate_key`], else `failed` with `invalid_options`.
 ///
-/// The signature is kept so a consumer compiles against the release that
-/// adds the writer.
+/// Upstream's `write_key` is `swap_key` with nothing expected; this calls
+/// that, so the outcome also says what the tag held before (`before`).
 #[must_use]
-pub fn write_tags(path: &Path, _changes: &TagChanges, options: &WriteOptions) -> WriteOutcome {
+pub fn write_key(path: &Path, key: &str, options: &KeyWriteOptions) -> KeyWriteOutcome {
     if options.access == AccessMode::ReadOnly {
-        return read_only_refusal(path);
+        return read_only_mode(path);
     }
-    not_available(path)
+    if let Err(e) = validate_key(key) {
+        return invalid(path, &e);
+    }
+    outcome(path, Some(key), key_tag::swap_key(path, None, Some(key)))
 }
 
-/// [`write_tags`] over many files: one outcome per path, in input order
-/// (`Refused` when read-only, `Failed` otherwise), nothing touched.
-pub fn write_tags_files<'a>(
-    paths: &'a [PathBuf],
-    changes: &'a TagChanges,
-    options: &'a WriteOptions,
-) -> impl Iterator<Item = WriteOutcome> + 'a {
-    paths
-        .iter()
-        .map(move |path| write_tags(path, changes, options))
+/// Sets the key in the tag of the audio file at `path` (`key` `Some`), or
+/// takes it out (`None`: the `TKEY` frame, or the first `INITIALKEY`
+/// comment, goes; an `ID3v2` tag left with nothing else goes too). With
+/// `expected` `Some`, the file is written only while its key still reads as
+/// that (`Some(None)`: no key), checked under upstream's write lock;
+/// otherwise the answer is `refused` with `key_changed` and the key found,
+/// and nothing is written. `expected` is compared as it is, so it may be any
+/// text a file holds.
+///
+/// The access mode and the key are checked as in [`write_key`].
+#[must_use]
+pub fn swap_key(
+    path: &Path,
+    expected: Option<Option<&str>>,
+    key: Option<&str>,
+    options: &KeyWriteOptions,
+) -> KeyWriteOutcome {
+    if options.access == AccessMode::ReadOnly {
+        return read_only_mode(path);
+    }
+    if let Some(Err(e)) = key.map(validate_key) {
+        return invalid(path, &e);
+    }
+    outcome(path, key, key_tag::swap_key(path, expected, key))
+}
+
+fn lossy(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn read_only_mode(path: &Path) -> KeyWriteOutcome {
+    refused(
+        path,
+        KeyRefusalReason::ReadOnlyMode,
+        READ_ONLY_MESSAGE,
+        None,
+    )
+}
+
+fn refused(
+    path: &Path,
+    reason: KeyRefusalReason,
+    message: &str,
+    found: Option<String>,
+) -> KeyWriteOutcome {
+    KeyWriteOutcome::Refused(KeyRefusal {
+        schema_version: TAGS_SCHEMA_VERSION,
+        path: lossy(path),
+        reason,
+        message: message.to_string(),
+        found,
+    })
+}
+
+fn invalid(path: &Path, error: &TagError) -> KeyWriteOutcome {
+    KeyWriteOutcome::Failed(FileFailure {
+        schema_version: TAGS_SCHEMA_VERSION,
+        path: lossy(path),
+        error: error.info(),
+    })
+}
+
+fn skipped(path: &Path, message: &str) -> KeySkipped {
+    KeySkipped {
+        schema_version: TAGS_SCHEMA_VERSION,
+        path: lossy(path),
+        message: message.to_string(),
+    }
+}
+
+/// Which refusal an upstream `Tag` error is, by its message. Upstream gives
+/// one error variant for every tag it leaves alone; the messages below are
+/// upstream's (`crates/rbl-db/src/key_tag.rs`; the ones a test file can
+/// produce are pinned against upstream in `tests/key_tag.rs`). Any other is
+/// a tag that could not be read strictly.
+fn refusal_reason(message: &str) -> KeyRefusalReason {
+    if message.starts_with("the file has other hard links") {
+        KeyRefusalReason::HardLinks
+    } else if message.starts_with("the file belongs to another user") {
+        KeyRefusalReason::ForeignOwner
+    } else if message.starts_with("the tag repeats a ") {
+        KeyRefusalReason::RepeatedFrame
+    } else if message.starts_with("the key changed while it was written") {
+        KeyRefusalReason::KeyChanged
+    } else {
+        KeyRefusalReason::UnreadableTag
+    }
+}
+
+/// What upstream's answer means for the caller.
+fn outcome(
+    path: &Path,
+    key: Option<&str>,
+    result: Result<KeySwap, KeyTagError>,
+) -> KeyWriteOutcome {
+    match result {
+        Ok(KeySwap::Written { before }) => KeyWriteOutcome::Written(KeyWritten {
+            schema_version: TAGS_SCHEMA_VERSION,
+            path: lossy(path),
+            key: key.map(str::to_owned),
+            before,
+        }),
+        Ok(KeySwap::Changed { found }) => refused(
+            path,
+            KeyRefusalReason::KeyChanged,
+            "the tag no longer holds the expected key; nothing was written",
+            found,
+        ),
+        Ok(KeySwap::Unsupported) => KeyWriteOutcome::Unsupported(skipped(
+            path,
+            "rekordbox writes a key only into MP3, AIFF and FLAC files; nothing was written",
+        )),
+        Ok(KeySwap::ReadOnly) => KeyWriteOutcome::ReadOnly(skipped(
+            path,
+            "the file is read-only for this user: passed over, as rekordbox passes it over",
+        )),
+        Err(KeyTagError::Tag(message)) => {
+            let reason = refusal_reason(&message);
+            let message = if reason == KeyRefusalReason::UnreadableTag {
+                KeyTagError::Tag(message).to_string()
+            } else {
+                message
+            };
+            refused(path, reason, &message, None)
+        }
+        Err(e) => KeyWriteOutcome::Failed(failure(path, &e)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::ErrorKind;
-    use crate::tags::fields::TagField;
 
-    fn granted() -> WriteOptions {
-        WriteOptions {
+    fn granted() -> KeyWriteOptions {
+        KeyWriteOptions {
             access: AccessMode::ReadWrite,
-            ..WriteOptions::default()
         }
     }
 
-    fn failure(out: WriteOutcome) -> FileFailure {
-        let WriteOutcome::Failed(f) = out else {
-            panic!("expected a failure");
-        };
-        f
-    }
-
     #[test]
-    fn writing_is_not_available_with_or_without_changes() {
-        let empty = failure(write_tags(
-            Path::new("a.mp3"),
-            &TagChanges::new(),
-            &granted(),
-        ));
-        assert_eq!(empty.error.kind, ErrorKind::Unsupported);
-        assert!(empty.error.message.contains("tag writing is not available"));
-        assert_eq!(empty.path, "a.mp3");
-
-        let mut changes = TagChanges::new();
-        changes.set(TagField::Genre, "House").unwrap();
-        let some = failure(write_tags(
-            Path::new("a.mp3"),
-            &changes,
-            &WriteOptions {
-                dry_run: true,
-                ..granted()
-            },
-        ));
-        assert_eq!(some.error.kind, ErrorKind::Unsupported);
-    }
-
-    #[test]
-    fn every_file_fails_in_order_and_none_is_touched() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.mp3");
-        std::fs::write(&a, b"unchanged").unwrap();
-        let mut changes = TagChanges::new();
-        changes.set(TagField::Genre, "House").unwrap();
-        let paths = vec![a.clone(), dir.path().join("missing.mp3")];
-        let options = granted();
-        let out: Vec<_> = write_tags_files(&paths, &changes, &options).collect();
-        assert_eq!(out.len(), 2);
-        for (outcome, path) in out.into_iter().zip(&paths) {
-            let f = failure(outcome);
-            assert_eq!(f.error.kind, ErrorKind::Unsupported);
-            assert_eq!(f.path, path.to_string_lossy());
-        }
-        assert_eq!(std::fs::read(&a).unwrap(), b"unchanged");
-        assert!(!dir.path().join("missing.mp3").exists());
-    }
-
-    #[test]
-    fn read_only_refuses_before_anything_else() {
-        let mut changes = TagChanges::new();
-        changes.set(TagField::Genre, "House").unwrap();
-        for options in [
-            WriteOptions::default(),
-            WriteOptions {
-                dry_run: true,
-                ..WriteOptions::default()
-            },
+    fn read_only_refuses_before_the_key_or_the_path() {
+        for out in [
+            write_key(
+                Path::new("nope/a.mp3"),
+                "not a key",
+                &KeyWriteOptions::default(),
+            ),
+            swap_key(
+                Path::new("nope/a.mp3"),
+                Some(Some("x")),
+                Some("not a key"),
+                &KeyWriteOptions::default(),
+            ),
         ] {
-            let WriteOutcome::Refused(r) = write_tags(Path::new("nope/a.mp3"), &changes, &options)
-            else {
+            let KeyWriteOutcome::Refused(r) = out else {
                 panic!("expected a refusal");
             };
-            assert_eq!(r.reason, RefusalReason::ReadOnlyMode);
+            assert_eq!(r.reason, KeyRefusalReason::ReadOnlyMode);
+            assert_eq!(r.message, READ_ONLY_MESSAGE);
             assert_eq!(r.path, "nope/a.mp3");
-            assert_eq!(
-                r.message,
-                "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)"
-            );
-            assert_eq!(r.planned, vec![]);
+            assert_eq!(r.found, None);
             assert_eq!(r.schema_version, TAGS_SCHEMA_VERSION);
         }
     }
 
     #[test]
-    fn read_only_refuses_every_file_in_order() {
-        let paths = vec![PathBuf::from("b.mp3"), PathBuf::from("a.mp3")];
-        let changes = TagChanges::new();
-        let options = WriteOptions::default();
-        let out: Vec<_> = write_tags_files(&paths, &changes, &options).collect();
-        assert_eq!(out.len(), 2);
-        for (outcome, path) in out.into_iter().zip(&paths) {
-            let WriteOutcome::Refused(r) = outcome else {
-                panic!("expected a refusal");
+    fn a_bad_key_is_a_usage_failure_before_the_path_is_looked_at() {
+        for out in [
+            write_key(Path::new("missing.mp3"), "G#m", &granted()),
+            swap_key(Path::new("missing.mp3"), None, Some("8a"), &granted()),
+        ] {
+            let KeyWriteOutcome::Failed(f) = out else {
+                panic!("expected a failure");
             };
-            assert_eq!(r.reason, RefusalReason::ReadOnlyMode);
-            assert_eq!(r.path, path.to_string_lossy());
+            assert_eq!(f.error.kind, ErrorKind::InvalidOptions);
+            assert_eq!(f.path, "missing.mp3");
         }
-        assert_eq!(write_tags_files(&[], &changes, &options).count(), 0);
+    }
+
+    #[test]
+    fn upstreams_answers_map_to_the_outcomes() {
+        let p = Path::new("a.mp3");
+        let written = outcome(
+            p,
+            Some("8A"),
+            Ok(KeySwap::Written {
+                before: Some("Am".into()),
+            }),
+        );
+        assert_eq!(
+            written,
+            KeyWriteOutcome::Written(KeyWritten {
+                schema_version: TAGS_SCHEMA_VERSION,
+                path: "a.mp3".into(),
+                key: Some("8A".into()),
+                before: Some("Am".into()),
+            })
+        );
+        let KeyWriteOutcome::Refused(r) = outcome(p, None, Ok(KeySwap::Changed { found: None }))
+        else {
+            panic!("expected a refusal");
+        };
+        assert_eq!((r.reason, r.found), (KeyRefusalReason::KeyChanged, None));
+        assert!(matches!(
+            outcome(p, Some("Am"), Ok(KeySwap::Unsupported)),
+            KeyWriteOutcome::Unsupported(_)
+        ));
+        assert!(matches!(
+            outcome(p, Some("Am"), Ok(KeySwap::ReadOnly)),
+            KeyWriteOutcome::ReadOnly(_)
+        ));
+        let KeyWriteOutcome::Failed(f) = outcome(
+            p,
+            Some("Am"),
+            Err(KeyTagError::Verify("the audio changed".into())),
+        ) else {
+            panic!("expected a failure");
+        };
+        assert_eq!(f.error.kind, ErrorKind::Internal);
+        assert!(f.error.message.contains("the audio changed"));
+    }
+
+    /// Upstream's messages for the tags it leaves alone (v1.11.0).
+    #[test]
+    fn upstreams_tag_errors_map_to_reasons() {
+        let cases = [
+            (
+                "the file has other hard links, which a replacement would split off",
+                KeyRefusalReason::HardLinks,
+            ),
+            (
+                "the file belongs to another user, and a replacement would take it from them",
+                KeyRefusalReason::ForeignOwner,
+            ),
+            (
+                "the tag repeats a TKEY frame (2 in the file, 1 told apart), and rewriting it \
+                 would lose the repeat",
+                KeyRefusalReason::RepeatedFrame,
+            ),
+            (
+                "the key changed while it was written",
+                KeyRefusalReason::KeyChanged,
+            ),
+            (
+                "the TIT2 frame could not be read",
+                KeyRefusalReason::UnreadableTag,
+            ),
+            ("FLAC: no fLaC marker", KeyRefusalReason::UnreadableTag),
+        ];
+        for (message, reason) in cases {
+            let out = outcome(
+                Path::new("a.mp3"),
+                Some("Am"),
+                Err(KeyTagError::Tag(message.into())),
+            );
+            let KeyWriteOutcome::Refused(r) = out else {
+                panic!("expected a refusal for {message}");
+            };
+            assert_eq!(r.reason, reason, "{message}");
+            assert!(r.message.contains(message), "{}", r.message);
+            assert_eq!(r.found, None);
+        }
     }
 }

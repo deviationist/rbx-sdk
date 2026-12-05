@@ -1,7 +1,7 @@
 //! A read-only write call raises no inotify event at all on the files and
-//! folder it is given, and neither does the parked writer. Own binary on
-//! purpose (see `library_paths_no_open.rs`): the claim is about everything
-//! the process does while the watch is on. Keep it the only test here.
+//! folder it is given. Own binary on purpose (see
+//! `library_paths_no_open.rs`): the claim is about everything the process
+//! does while the watch is on. Keep it the only test here.
 //!
 //! Linux only (inotify), feature `write`.
 #![cfg(all(feature = "write", target_os = "linux"))]
@@ -12,10 +12,7 @@ use std::mem::MaybeUninit;
 use std::path::PathBuf;
 
 use rbx_sdk::testing::{audio_fixture, Fixture};
-use rbx_sdk::{
-    add_track, write_tags, write_tags_files, AccessMode, AddTrackOptions, TagChanges, TagField,
-    WriteOptions,
-};
+use rbx_sdk::{add_track, swap_key, write_key, AddTrackOptions, KeyWriteOptions};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 fn drain(fd: &rustix::fd::OwnedFd) -> Vec<(ReadFlags, String)> {
@@ -67,24 +64,14 @@ fn write_calls_raise_no_event() {
     }
     drain(&fd);
 
-    let mut changes = TagChanges::new();
-    changes.set(TagField::Genre, "House").unwrap();
-    let read_only = [
-        WriteOptions::default(),
-        WriteOptions {
-            dry_run: true,
-            ..WriteOptions::default()
-        },
-    ];
-    let granted = WriteOptions {
-        access: AccessMode::ReadWrite,
-        ..WriteOptions::default()
-    };
-    for options in read_only.iter().chain([&granted]) {
-        for file in &files {
-            let _ = write_tags(file, &changes, options);
-        }
-        let _ = write_tags_files(&files, &changes, options).count();
+    // Read-only key writes, every shape.
+    let options = KeyWriteOptions::default();
+    for file in &files {
+        let _ = write_key(file, "8A", &options);
+        let _ = write_key(file, "", &options);
+        let _ = write_key(file, "not a key", &options);
+        let _ = swap_key(file, Some(Some("Am")), Some("8A"), &options);
+        let _ = swap_key(file, Some(None), None, &options);
     }
     // A read-only add, pointed at the folder as a library and at each file.
     for options in [

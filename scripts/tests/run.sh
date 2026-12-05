@@ -1636,6 +1636,9 @@ x(OpenMode::from(1))
 Writer::new()
 rbl_db::fixture::build(d, s)
 fixture :: build(d, s)
+rbl_db::key_tag::write_key(p, "8A")
+rbl_db::key_tag::swap_key(p, None, None)
+key_tag :: swap_key(p, None, None)
 include!("w.rs")
 EOF
 
@@ -1662,6 +1665,12 @@ use std::fs::*;
 use std::fs::{self, *};
 use rbl_db::fixture::build as b;
 use rbl_db::fixture::{build, Shape};
+use rbl_db::key_tag::swap_key as s;
+use rbl_db::key_tag::{swap_key, KeySwap};
+use rbl_db::key_tag::{KeySwap, write_key};
+use rbl_db::key_tag::*;
+use rbl_db::key_tag::{self, *};
+use rbl_db::key_tag as k;
 use std::fs::{write, rename};
 use std::fs::copy;
 EOF
@@ -1670,6 +1679,11 @@ EOF
   lib 'use rbl_index::SortColumn as C; use std::fmt::Write as _; pub fn r() { let _ = OpenMode::ReadOnly; let mut v = vec![1]; v.truncate(0); }'
   ws >/dev/null; rc=$?
   eq "$rc" 0 "ReadOnly, harmless aliases and Vec::truncate pass"
+
+  # Upstream's key-tag reader is not a write.
+  lib 'use rbl_db::key_tag::{self, read_key, KeySwap, KeyTagError}; pub fn r(p: &std::path::Path) { let _ = key_tag::read_key(p); let _ = read_key(p); }'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "upstream's read_key and the key-tag types pass"
 
   # The same calls in comments and strings are not calls.
   lib '// std::fs::write("a", b"x");

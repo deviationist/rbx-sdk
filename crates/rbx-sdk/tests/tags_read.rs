@@ -1,5 +1,5 @@
-//! `read_tags`, `read_artwork`, `read_tags_files` and `writable`, through the
-//! public API. Tags are added with `tag_with_lofty` (an independent writer),
+//! `read_tags`, `read_artwork`, `read_tags_files`, `writable` and
+//! `read_key`, through the public API. Tags are added with `tag_with_lofty` (an independent writer),
 //! so a change in upstream's reader shows here. Everything is in temp dirs.
 #![cfg(feature = "rekordbox")]
 #![allow(
@@ -15,8 +15,8 @@ use lofty::file::TaggedFileExt;
 use lofty::picture::{Picture, PictureType};
 use lofty::tag::{Tag, TagExt, TagType};
 use rbx_sdk::tags::{
-    read_artwork, read_tags, read_tags_files, AudioFormat, RefusalReason, TagField, TagFields,
-    TagKind, TagsOutcome, Writable,
+    read_artwork, read_key, read_tags, read_tags_files, AudioFormat, KeyReadOutcome, RefusalReason,
+    TagField, TagFields, TagKind, TagsOutcome, Writable,
 };
 use rbx_sdk::testing::{audio_fixture, tag_with_lofty, tiny_jpeg, tiny_png, Fixture};
 use rbx_sdk::ErrorKind;
@@ -374,6 +374,38 @@ fn a_malformed_id3_frame_reads_with_that_field_empty() {
 }
 
 #[cfg(unix)]
+/// `read_key` (no `write` needed): the key rekordbox writes, where it writes
+/// it, read only; nothing for a format with no key tag.
+#[test]
+fn read_key_reads_the_key_tag_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    for (which, name, _, _) in FORMATS {
+        let path = fixture(dir.path(), which, name);
+        let key = |path: &Path| match read_key(path) {
+            KeyReadOutcome::Read(r) => r.key,
+            KeyReadOutcome::Failed(f) => panic!("{name}: {f:?}"),
+        };
+        assert_eq!(key(&path), None, "{name}: untagged");
+        let tagged = tag_with_lofty(&path, &[(TagField::Key, "Am")], None);
+        let before = snapshot(&path);
+        let found = key(&path);
+        if matches!(which, Fixture::Mp3 | Fixture::Aiff | Fixture::Flac) {
+            tagged.unwrap();
+            assert_eq!(found.as_deref(), Some("Am"), "{name}");
+        } else {
+            // Whatever key lofty could put there, it is not one rekordbox
+            // writes, and upstream's `read_key` does not read it.
+            assert_eq!(found, None, "{name}: no key tag rekordbox writes");
+        }
+        assert_eq!(snapshot(&path), before, "{name}: unchanged");
+    }
+    let missing = dir.path().join("missing.mp3");
+    let KeyReadOutcome::Failed(f) = read_key(&missing) else {
+        panic!("a missing file reads");
+    };
+    assert_eq!(f.error.kind, ErrorKind::NotFound);
+}
+
 #[test]
 fn writable_says_yes_with_the_tag_kind_for_mp3_aiff_and_flac() {
     use rbx_sdk::testing::id3_raw::{mp3_with_tag, Tag as RawTag};

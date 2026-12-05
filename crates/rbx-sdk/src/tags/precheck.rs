@@ -1,6 +1,10 @@
-//! `write_precheck`: every cheap check before a write, in one place.
+//! `write_precheck`: the cheap checks behind `writable` in a tag read.
 //!
-//! The contract is in `docs/plans/phase-2-tags-library.md` (*`write_precheck`*).
+//! It was made for the general tag writer, which is retired (`docs/tags.md`);
+//! it now answers `writable` only and decides no write. Key writes are
+//! upstream's, with their own rules. The contract is in
+//! `docs/plans/phase-2-tags-library.md` (*`write_precheck`*).
+//!
 //! In order, the first failing check decides: not an MP3, AIFF or FLAC by
 //! content, or an `ID3v2` version other than 3 or 4 -> `unsupported_format`
 //! (a file that cannot be opened for reading is `read_only`; one that has
@@ -20,8 +24,6 @@
 //! has none" (`ENOTSUP`, `ENODATA`) refuses as `read_only`: the replacement
 //! could not be shown to keep the attributes, and the frozen reasons have no
 //! better fit.
-//!
-//! Owned by slice S1; S2 calls it.
 
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};

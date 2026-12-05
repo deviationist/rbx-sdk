@@ -16,21 +16,20 @@ Windows x64 (`docs/helper.md`). Since `0.4.3` a release is tagged with
 `make bump-consumers` (`docs/releasing.md`). In `0.4.4` a relative path whose
 first folder name contains a colon (`Artist: Live/x.mp3`) counts as relative.
 Since `0.5.0`, with the `write` feature, `add_track` adds a track and its
-analysis files to a library copy (`docs/library-edits.md`).
+analysis files to a library copy (`docs/library-edits.md`), proved on test
+copies with the dev tool `rbx-addtrack` and the sandboxed scripts in
+`scripts/testcopy/`, with an empty fixture base for local tests
+(`make-fixture-base.sh`).
 Path mapping works both ways: a library path to a local one (`local_path`, with
 a per-track `mapped` flag), a local path back to its library track (lookup by
 local path), and a stat-only path check that reports which library prefixes a
-map covers and which mapped files exist. **Tag writing is not available in this
-release**: `write_tags` and `write_tags_files` exist only with the `write`
-feature, are refused in read-only mode (the default), and otherwise return an
-`unsupported` failure ("tag writing is not available in this release") and
-touch nothing. See `docs/access.md` and `docs/plans/`. Unreleased on `main`:
-the first library edit, `add_track` (feature `write`), which adds a track
-and its analysis to a library copy the caller owns, for the prove-first
-round of `docs/plans/add-track.md` (`docs/library-edits.md`), and the
-tooling that proves it on test copies: the dev tool `rbx-addtrack` and the
-sandboxed scripts in `scripts/testcopy/`, with an empty fixture base for
-local tests (`make-fixture-base.sh`).
+map covers and which mapped files exist. Unreleased on `main`: tag writing
+mirrors upstream, so the SDK writes one tag, the musical key, through
+upstream's key-tag writer, as rekordbox's "Write the value to the ID3 tag"
+does (`write_key`, `swap_key`, feature `write`, refused in read-only mode),
+and reads it (`read_key`); the general tag writer (`write_tags`,
+`write_tags_files`, a stub that answered `unsupported`) is retired
+(`docs/tags.md`, `docs/access.md`).
 
 ## Scope, in order
 
@@ -38,9 +37,11 @@ local tests (`make-fixture-base.sh`).
    a separate step, run on any audio file with one decode per file. No
    library is read or written. (Phrase and vocal detection are stubs
    upstream and wait for it.)
-2. **Tags** (phase 2): read every field and the artwork. Writing, with a
-   verified rewrite (new file built beside the original, audio compared, then
-   renamed), is designed but **not available in 0.5.0**. See `docs/tags.md`.
+2. **Tags** (phase 2): read every field and the artwork. Write one tag, the
+   musical key, as upstream and rekordbox do, through upstream's own writer
+   (feature `write`): a new file built beside the original, read back and
+   compared, then renamed over it. No other field is written. See
+   `docs/tags.md`.
 3. **Library reads** (phase 2): queries against a copy of a `master.db`,
    read-only, with path mapping between library and local paths, lookup by
    local path and the path check. See `docs/library.md`.
@@ -87,8 +88,8 @@ over all targets, on the library, the golden tool and the tag probe with
 `rekordbox`; clippy again with `write`; `scripts/check-write-api.sh` (the write API is absent
 without `write`, and only the add-track dev tool turns it on); `scripts/check-default-tree.sh`;
 `scripts/check-write-surface.py`; `cargo test` on the default build and with
-`rekordbox` (under `RBXPORT_TEST=1`), and the access and edit tests with
-`write`; clippy and the tests of the add-track dev tool (`tools/rbx-addtrack`),
+`rekordbox` (under `RBXPORT_TEST=1`), and the access, key-tag and edit tests
+with `write`; clippy and the tests of the add-track dev tool (`tools/rbx-addtrack`),
 whose end-to-end test runs the test-copy scripts on fixture libraries and needs
 Landlock (`setpriv` from util-linux 2.40 or later); and
 the script tests; and `make public-check`, last) and puts the result in the PR. The
@@ -112,7 +113,8 @@ rename, truncate, remove or change the permissions of a file: `OpenOptions` and
 `rename`, `remove_*`, `set_permissions`, `set_len`, extended-attribute
 writes, rustix and libc write calls, handle writes (`write_all`, `save_to`),
 temp files and `persist`, `ReadWrite` and `Writer`, SQLite writes, upstream's
-fixture builder (`fixture::build`), `include!`, and any `use ... as ...` or
+fixture builder (`fixture::build`) and key-tag writer (`key_tag::write_key`,
+`key_tag::swap_key`), `include!`, and any `use ... as ...` or
 `fs::*` import of such items. Each permitted site is a line in
 `scripts/write-surface-allowlist.txt`: `path | rule | count | reason`. The
 count must match exactly, so a new write site in a listed file fails until
@@ -183,7 +185,9 @@ read a dependency's `.cargo/config.toml`.
   field, and its versioning rule
 - `docs/access.md`: the `write` feature, the access mode and the rule for
   every write entry point
-- `docs/tags.md`: tag reads and writes, the owner and xattr rules, refusals
+- `docs/tags.md`: tag reads; the key tag (where it goes, the keys accepted,
+  how a file is written, the outcomes); why the general writer was retired;
+  the `writable` precheck
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path check
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`):

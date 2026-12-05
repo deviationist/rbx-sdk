@@ -1,4 +1,80 @@
 {
+  "key_read": {
+    "failed": {
+      "error": {
+        "kind": "not_found",
+        "message": "io error: entity not found"
+      },
+      "path": "missing.mp3",
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "read": {
+      "key": "8A",
+      "path": "a.mp3",
+      "schema_version": 1,
+      "status": "read"
+    },
+    "read_no_key": {
+      "key": null,
+      "path": "b.wav",
+      "schema_version": 1,
+      "status": "read"
+    }
+  },
+  "key_write": {
+    "failed": {
+      "error": {
+        "kind": "not_found",
+        "message": "io error: entity not found"
+      },
+      "path": "missing.mp3",
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "read_only": {
+      "message": "the file is read-only for this user: passed over, as rekordbox passes it over",
+      "path": "d.aiff",
+      "schema_version": 1,
+      "status": "read_only"
+    },
+    "refused_key_changed": {
+      "found": "Fm",
+      "message": "the tag no longer holds the expected key; nothing was written",
+      "path": "a.mp3",
+      "reason": "key_changed",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "refused_read_only_mode": {
+      "found": null,
+      "message": "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)",
+      "path": "a.mp3",
+      "reason": "read_only_mode",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "unsupported": {
+      "message": "rekordbox writes a key only into MP3, AIFF and FLAC files; nothing was written",
+      "path": "b.m4a",
+      "schema_version": 1,
+      "status": "unsupported"
+    },
+    "written": {
+      "before": "Am",
+      "key": "8A",
+      "path": "a.mp3",
+      "schema_version": 1,
+      "status": "written"
+    },
+    "written_key_taken_out": {
+      "before": "Dbm",
+      "key": null,
+      "path": "c.flac",
+      "schema_version": 1,
+      "status": "written"
+    }
+  },
   "tags": {
     "read_failed": {
       "error": {
@@ -147,179 +223,6 @@
         "reason": "unsupported_format",
         "status": "no"
       }
-    }
-  },
-  "write": {
-    "dry_run": {
-      "changes": [
-        {
-          "after": "127.5",
-          "before": null,
-          "field": "bpm",
-          "native": "BPM"
-        }
-      ],
-      "format": "flac",
-      "path": "a.mp3",
-      "provenance": {
-        "sdk_version": "0.2.0-alpha.1",
-        "upstream_tag": "v1.11.0"
-      },
-      "read_back": {
-        "album": "Album",
-        "album_artist": "Album Artist",
-        "artist": "Artist",
-        "bpm": 127.5,
-        "bpm_x100": 12750,
-        "comment": "A comment",
-        "composer": "Composer",
-        "disc_number": 2,
-        "genre": "House",
-        "isrc": "USRC17607839",
-        "key": "8A",
-        "label": "Label",
-        "lyricist": "Lyricist",
-        "original_artist": "Original Artist",
-        "release_date": "1999-05-04",
-        "remixer": "Remixer",
-        "subtitle": "Subtitle",
-        "title": "Title",
-        "track_number": 3,
-        "year": 1999
-      },
-      "schema_version": 1,
-      "status": "dry_run",
-      "tag": "vorbis",
-      "tag_grew": true
-    },
-    "failed": {
-      "error": {
-        "kind": "not_found",
-        "message": "io error: entity not found"
-      },
-      "path": "missing.mp3",
-      "schema_version": 1,
-      "status": "failed"
-    },
-    "refused": {
-      "message": "the file belongs to another user",
-      "path": "a.mp3",
-      "planned": [
-        {
-          "after": "b",
-          "before": "a",
-          "field": "title",
-          "native": "TIT2"
-        }
-      ],
-      "reason": "foreign_owner",
-      "schema_version": 1,
-      "status": "refused"
-    },
-    "refused_before_planning": {
-      "message": "WAV tags are read only",
-      "path": "a.wav",
-      "planned": [],
-      "reason": "unsupported_format",
-      "schema_version": 1,
-      "status": "refused"
-    },
-    "refused_read_only_mode": {
-      "message": "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)",
-      "path": "a.mp3",
-      "planned": [],
-      "reason": "read_only_mode",
-      "schema_version": 1,
-      "status": "refused"
-    },
-    "unchanged": {
-      "changes": [],
-      "format": "aiff",
-      "path": "a.mp3",
-      "provenance": {
-        "sdk_version": "0.2.0-alpha.1",
-        "upstream_tag": "v1.11.0"
-      },
-      "read_back": {
-        "album": "Album",
-        "album_artist": "Album Artist",
-        "artist": "Artist",
-        "bpm": 127.5,
-        "bpm_x100": 12750,
-        "comment": "A comment",
-        "composer": "Composer",
-        "disc_number": 2,
-        "genre": "House",
-        "isrc": "USRC17607839",
-        "key": "8A",
-        "label": "Label",
-        "lyricist": "Lyricist",
-        "original_artist": "Original Artist",
-        "release_date": "1999-05-04",
-        "remixer": "Remixer",
-        "subtitle": "Subtitle",
-        "title": "Title",
-        "track_number": 3,
-        "year": 1999
-      },
-      "schema_version": 1,
-      "status": "unchanged",
-      "tag": "id3v2.3",
-      "tag_grew": false
-    },
-    "written": {
-      "changes": [
-        {
-          "after": "House",
-          "before": "Techno",
-          "field": "genre",
-          "native": "TCON"
-        },
-        {
-          "after": "1999",
-          "before": null,
-          "field": "year",
-          "native": "TDRC"
-        },
-        {
-          "after": null,
-          "before": "Old",
-          "field": "label",
-          "native": "TPUB"
-        }
-      ],
-      "format": "mp3",
-      "path": "a.mp3",
-      "provenance": {
-        "sdk_version": "0.2.0-alpha.1",
-        "upstream_tag": "v1.11.0"
-      },
-      "read_back": {
-        "album": "Album",
-        "album_artist": "Album Artist",
-        "artist": "Artist",
-        "bpm": 127.5,
-        "bpm_x100": 12750,
-        "comment": "A comment",
-        "composer": "Composer",
-        "disc_number": 2,
-        "genre": "House",
-        "isrc": "USRC17607839",
-        "key": "8A",
-        "label": "Label",
-        "lyricist": "Lyricist",
-        "original_artist": "Original Artist",
-        "release_date": "1999-05-04",
-        "remixer": "Remixer",
-        "subtitle": "Subtitle",
-        "title": "Title",
-        "track_number": 3,
-        "year": 1999
-      },
-      "schema_version": 1,
-      "status": "written",
-      "tag": "id3v2.4",
-      "tag_grew": false
     }
   }
 }

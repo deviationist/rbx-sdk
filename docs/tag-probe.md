@@ -1,5 +1,11 @@
 # Tag probe
 
+> The general tag writer this probe was made for is retired (`tags.md`,
+> *Why the general writer was retired*): the SDK writes only the key,
+> through upstream's writer, whose rules are upstream's. The probe is kept
+> as it is, and this page describes it as it was built; the decisions below
+> wait on no writer now.
+
 `rbx-tagprobe` measures, on a real music folder, how files fare under a tag
 rewrite, so that the rules tag writing depends on are chosen from numbers
 rather than guesses. It is a dev tool (`tools/rbx-tagprobe`, `publish =
