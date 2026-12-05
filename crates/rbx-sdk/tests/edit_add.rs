@@ -225,9 +225,10 @@ fn the_row_alone_writes_no_analysis() {
             a.files.len(),
             a.bpm,
             a.beats,
-            a.key_note.as_ref()
+            a.key_note.as_ref(),
+            a.analysed_key.as_ref()
         ),
-        (None, 0, None, None, None)
+        (None, 0, None, None, None, None)
     );
     assert_eq!(analysis_files(&lib), Vec::<PathBuf>::new());
     let row = lib.copy().row_snapshot(&a.id).unwrap();

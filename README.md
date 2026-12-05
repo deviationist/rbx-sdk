@@ -26,14 +26,13 @@ the tags JSON is schema version 2 (`docs/tags.md`).
 Path mapping works both ways: a library path to a local one (`local_path`, with
 a per-track `mapped` flag), a local path back to its library track (lookup by
 local path), and a stat-only path check that reports which library prefixes a
-map covers and which mapped files exist. Unreleased on `main`: tag writing
-mirrors upstream, so the SDK writes one tag, the musical key, through
-upstream's key-tag writer, as rekordbox's "Write the value to the ID3 tag"
-does (`write_key`, `swap_key`, feature `write`, refused in read-only mode),
-and reads it (`read_key`); the general tag writer (`write_tags`,
-`write_tags_files`, a stub that answered `unsupported`) is retired, and with
-it a tag read's `writable` answer (tag schema version 2) and the tag probe
-`rbx-tagprobe` (`docs/tags.md`, `docs/access.md`).
+map covers and which mapped files exist. Unreleased on `main`: an add's
+`added` outcome carries `analysed_key`, the analysed key in upstream's own
+names (classic `Dbm` and Camelot `12A`, what upstream writes into the file's
+key tag), beside `key`, the name of the library row the track went to. In
+JSON an optional field, so the edit schema stays version 1; in Rust a new
+field of `Added`, which a struct literal must name, so it comes in `0.7.0`
+(`docs/library-edits.md`, *Keys*).
 
 ## Scope, in order
 

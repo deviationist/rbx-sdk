@@ -1,6 +1,10 @@
 {
   "edit": {
     "added_full": {
+      "analysed_key": {
+        "camelot": "8A",
+        "classic": "Am"
+      },
       "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
       "artwork_path": "/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png",
       "beats": 180,
@@ -55,6 +59,10 @@
       "uuid": "1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d"
     },
     "added_key_note": {
+      "analysed_key": {
+        "camelot": "8A",
+        "classic": "Am"
+      },
       "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
       "artwork_path": "/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png",
       "beats": 180,
@@ -101,6 +109,7 @@
       "uuid": "1a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d"
     },
     "added_row_only": {
+      "analysed_key": null,
       "analysis_path": null,
       "artwork_path": null,
       "beats": null,

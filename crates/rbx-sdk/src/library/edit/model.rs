@@ -110,6 +110,21 @@ pub enum KeyNoteReason {
     NotDetected,
 }
 
+/// The key the analysis found, in both of upstream's names for it: the pair
+/// upstream's app writes into a file's key tag after an analysis, one or the
+/// other by the key display format (`docs/library-edits.md`, *Keys*). Not
+/// the library row's name: that is [`Added::key`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct AnalysedKey {
+    /// Upstream's classic name (`MusicalKey::name`): `Dbm`, `F#`. Written
+    /// under the Classic key display.
+    pub classic: String,
+    /// Upstream's Camelot code (`MusicalKey::camelot`): `12A`. Written under
+    /// the Alphanumeric key display.
+    pub camelot: String,
+}
+
 /// Why the analysed key is not on the track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,8 +184,12 @@ pub struct Added {
     pub files: Vec<WrittenFile>,
     pub bpm: Option<f64>,
     pub bpm_x100: Option<u32>,
-    /// The name of the track's `djmdKey` row, read back.
+    /// The name of the track's `djmdKey` row, read back, in whatever
+    /// notation the row uses.
     pub key: Option<String>,
+    /// The key the analysis found, in upstream's names, whether or not a
+    /// row took it; `None` when it found no key and for the row alone.
+    pub analysed_key: Option<AnalysedKey>,
     pub key_note: Option<KeyNote>,
     pub spelling_note: Option<SpellingNote>,
     /// `djmdContent.Length`, whole seconds, read back.

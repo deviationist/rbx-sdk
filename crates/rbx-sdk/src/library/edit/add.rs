@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 
 use super::anlz_write;
 use super::model::{
-    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions, Added, KeyNote,
-    KeyNoteReason, PairUsed, WrittenFile,
+    AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions, Added, AnalysedKey,
+    KeyNote, KeyNoteReason, PairUsed, WrittenFile,
 };
 use super::names::{self, Key, LibraryKeys};
 use super::read::text_rows;
@@ -499,6 +499,8 @@ struct Analysed {
     length_sec: u32,
     /// The `djmdKey` name `set_analysis` is given, if any.
     key_name: Option<String>,
+    /// The key found, in upstream's names, whether or not a row takes it.
+    found_key: Option<AnalysedKey>,
     /// The table is empty: `ensure_detected_key` makes the row first.
     make_key_row: bool,
     /// Why the analysed key will not be on the track; worded at the end,
@@ -608,6 +610,7 @@ fn analyse(
         pwv6: w.pwv6,
         pwv7: w.pwv7,
     };
+    let found_key = upstream_names(analysis.key.as_ref());
     let (key_name, make_key_row, key_note) = analysed_key(analysis.key, keys)?;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let length_sec = done.duration_secs.round().clamp(0.0, f64::from(u32::MAX)) as u32;
@@ -618,9 +621,23 @@ fn analyse(
         waves,
         length_sec,
         key_name,
+        found_key,
         make_key_row,
         key_note,
     })
+}
+
+/// The key the analysis found, in upstream's own names as the key step
+/// carries them (`MusicalKey::name`, `MusicalKey::camelot`), whatever row
+/// the library has for it; `None` when it found none.
+fn upstream_names(outcome: Option<&StepOutcome<crate::model::KeyResult>>) -> Option<AnalysedKey> {
+    match outcome {
+        Some(StepOutcome::Ok(found)) => Some(AnalysedKey {
+            classic: found.name.clone(),
+            camelot: found.camelot.clone(),
+        }),
+        _ => None,
+    }
 }
 
 /// The analysed key in the library's own terms: the name `set_analysis` is
@@ -1198,6 +1215,7 @@ fn run(
         files,
         bpm: analysed.as_ref().map(|a| a.bpm),
         bpm_x100: analysed.as_ref().map(|a| a.bpm_x100),
+        analysed_key: analysed.as_ref().and_then(|a| a.found_key.clone()),
         key_note: analysed
             .as_ref()
             .and_then(|a| a.key_note.clone())
@@ -1237,6 +1255,35 @@ mod tests {
             f.error.message
         );
         assert!(f.library_changed);
+    }
+
+    /// `analysed_key` passes the key step's names through when it found a
+    /// key, and is `None` when it found none, failed or did not run. (Whole
+    /// adds, against upstream's own names: `tests/edit_names.rs`.)
+    #[test]
+    fn the_analysed_key_is_there_only_when_a_key_was_found() {
+        let found = StepOutcome::Ok(crate::model::KeyResult {
+            name: "Dbm".into(),
+            tonic: 1,
+            mode: Mode::Minor,
+            camelot: "12A".into(),
+        });
+        assert_eq!(
+            upstream_names(Some(&found)),
+            Some(AnalysedKey {
+                classic: "Dbm".into(),
+                camelot: "12A".into(),
+            })
+        );
+        let not_found = StepOutcome::NotFound {
+            reason: "too short or no pitch content".into(),
+        };
+        let failed = StepOutcome::Failed {
+            message: "boom".into(),
+        };
+        assert_eq!(upstream_names(Some(&not_found)), None);
+        assert_eq!(upstream_names(Some(&failed)), None);
+        assert_eq!(upstream_names(None), None);
     }
 
     #[test]
