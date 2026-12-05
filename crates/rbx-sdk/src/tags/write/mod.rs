@@ -2,8 +2,8 @@
 //! through upstream's key-tag writer (`rbl_db::key_tag`), behind the access
 //! mode. The SDK writes no other tag (`docs/tags.md`).
 //!
-//! Every write is upstream's: this module checks the access mode and the
-//! key, calls `key_tag::swap_key`, and maps what it says. Upstream builds the
+//! Every write is upstream's: this module checks the access mode, calls
+//! `key_tag::swap_key` with the key as given, and maps what it says. Upstream builds the
 //! new file beside the original, reads it back and compares it (the audio
 //! byte for byte, every other tag item), and only then renames it over the
 //! original, keeping its owner, group and creation date. The access rule
@@ -16,7 +16,7 @@ use rbl_db::key_tag::{self, KeySwap, KeyTagError};
 use crate::access::AccessMode;
 use crate::error::TagError;
 use crate::model::FileFailure;
-use crate::tags::key::{failure, validate_key, KeyWriteOptions};
+use crate::tags::key::{failure, KeyWriteOptions};
 use crate::tags::model::{KeyRefusal, KeyRefusalReason, KeySkipped, KeyWriteOutcome, KeyWritten};
 use crate::version::TAGS_SCHEMA_VERSION;
 
@@ -28,13 +28,16 @@ const READ_ONLY_MESSAGE: &str =
 /// with "Write the value to the ID3 tag" on: `TKEY` in an MP3 (the tag saved
 /// as `ID3v2.4`) or in an AIFF's `ID3 ` chunk, the first `INITIALKEY` in a
 /// FLAC. M4A, WAV and other formats are `unsupported`, and a file this user
-/// cannot write is `read_only`: rekordbox passes both over. An empty `key`
+/// cannot write is `read_only`: rekordbox passes both over.
+///
+/// `key` is written as given, as upstream writes it: a classic name (`Am`),
+/// a Camelot code (`8A`), or any other spelling (`G#m`). An empty `key`
 /// empties the tag's key, as clearing it in rekordbox's information panel
-/// does.
+/// does. Text the tag cannot hold as given (upstream's read-back of the new
+/// file does not give it back) is `failed` with `invalid_options`.
 ///
 /// With `options.access` read-only (the default) the answer is `refused`
-/// (`read_only_mode`) before the path or the key is looked at. Then `key`
-/// must pass [`validate_key`], else `failed` with `invalid_options`.
+/// (`read_only_mode`) before the path or the key is looked at.
 ///
 /// Upstream's `write_key` is `swap_key` with nothing expected; this calls
 /// that, so the outcome also says what the tag held before (`before`).
@@ -42,9 +45,6 @@ const READ_ONLY_MESSAGE: &str =
 pub fn write_key(path: &Path, key: &str, options: &KeyWriteOptions) -> KeyWriteOutcome {
     if options.access == AccessMode::ReadOnly {
         return read_only_mode(path);
-    }
-    if let Err(e) = validate_key(key) {
-        return invalid(path, &e);
     }
     outcome(path, Some(key), key_tag::swap_key(path, None, Some(key)))
 }
@@ -58,7 +58,7 @@ pub fn write_key(path: &Path, key: &str, options: &KeyWriteOptions) -> KeyWriteO
 /// and nothing is written. `expected` is compared as it is, so it may be any
 /// text a file holds.
 ///
-/// The access mode and the key are checked as in [`write_key`].
+/// The access mode and the key are handled as in [`write_key`].
 #[must_use]
 pub fn swap_key(
     path: &Path,
@@ -68,9 +68,6 @@ pub fn swap_key(
 ) -> KeyWriteOutcome {
     if options.access == AccessMode::ReadOnly {
         return read_only_mode(path);
-    }
-    if let Some(Err(e)) = key.map(validate_key) {
-        return invalid(path, &e);
     }
     outcome(path, key, key_tag::swap_key(path, expected, key))
 }
@@ -103,12 +100,34 @@ fn refused(
     })
 }
 
-fn invalid(path: &Path, error: &TagError) -> KeyWriteOutcome {
+/// A key the tag cannot hold as given: `failed` with `invalid_options`.
+fn invalid_key(path: &Path, error: &KeyTagError) -> KeyWriteOutcome {
+    let error = TagError::InvalidValue {
+        field: "key".into(),
+        message: error.to_string(),
+    };
     KeyWriteOutcome::Failed(FileFailure {
         schema_version: TAGS_SCHEMA_VERSION,
         path: lossy(path),
         error: error.info(),
     })
+}
+
+/// Whether upstream's error says the key itself cannot be stored as given:
+/// the read-back of the new file did not give the key back (a key that is
+/// only a NUL, in an `ID3v2` tag), or the FLAC comment with it is too large
+/// for a metadata block. The SDK checks no key itself; these are upstream's
+/// messages (`crates/rbl-db/src/key_tag.rs`).
+fn key_not_storable(error: &KeyTagError) -> bool {
+    match error {
+        KeyTagError::Verify(m) => {
+            m.starts_with("TKEY reads back as") || m.starts_with("INITIALKEY reads back wrong")
+        }
+        KeyTagError::Tag(m) => {
+            m == "FLAC: comment too large" || m == "FLAC: metadata block too large"
+        }
+        KeyTagError::Io(_) => false,
+    }
 }
 
 fn skipped(path: &Path, message: &str) -> KeySkipped {
@@ -165,6 +184,7 @@ fn outcome(
             path,
             "the file is read-only for this user: passed over, as rekordbox passes it over",
         )),
+        Err(e) if key_not_storable(&e) => invalid_key(path, &e),
         Err(KeyTagError::Tag(message)) => {
             let reason = refusal_reason(&message);
             let message = if reason == KeyRefusalReason::UnreadableTag {
@@ -183,24 +203,14 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
 
-    fn granted() -> KeyWriteOptions {
-        KeyWriteOptions {
-            access: AccessMode::ReadWrite,
-        }
-    }
-
     #[test]
     fn read_only_refuses_before_the_key_or_the_path() {
         for out in [
-            write_key(
-                Path::new("nope/a.mp3"),
-                "not a key",
-                &KeyWriteOptions::default(),
-            ),
+            write_key(Path::new("nope/a.mp3"), "\0", &KeyWriteOptions::default()),
             swap_key(
                 Path::new("nope/a.mp3"),
                 Some(Some("x")),
-                Some("not a key"),
+                Some("G#m"),
                 &KeyWriteOptions::default(),
             ),
         ] {
@@ -215,18 +225,33 @@ mod tests {
         }
     }
 
+    /// Upstream's errors that mean the key cannot be stored as given
+    /// (v1.11.0 messages) are usage failures; every other `Verify` is
+    /// upstream's own failure.
     #[test]
-    fn a_bad_key_is_a_usage_failure_before_the_path_is_looked_at() {
-        for out in [
-            write_key(Path::new("missing.mp3"), "G#m", &granted()),
-            swap_key(Path::new("missing.mp3"), None, Some("8a"), &granted()),
+    fn a_key_the_tag_cannot_hold_is_a_usage_failure() {
+        let p = Path::new("a.mp3");
+        for error in [
+            KeyTagError::Verify("TKEY reads back as Some(\"\")".into()),
+            KeyTagError::Verify("INITIALKEY reads back wrong".into()),
+            KeyTagError::Tag("FLAC: comment too large".into()),
+            KeyTagError::Tag("FLAC: metadata block too large".into()),
         ] {
-            let KeyWriteOutcome::Failed(f) = out else {
-                panic!("expected a failure");
+            let shown = error.to_string();
+            let KeyWriteOutcome::Failed(f) = outcome(p, Some("x"), Err(error)) else {
+                panic!("expected a failure for {shown}");
             };
-            assert_eq!(f.error.kind, ErrorKind::InvalidOptions);
-            assert_eq!(f.path, "missing.mp3");
+            assert_eq!(f.error.kind, ErrorKind::InvalidOptions, "{shown}");
+            assert!(f.error.message.contains(&shown), "{}", f.error.message);
         }
+        let KeyWriteOutcome::Failed(f) = outcome(
+            p,
+            Some("x"),
+            Err(KeyTagError::Verify("another frame changed".into())),
+        ) else {
+            panic!("expected a failure");
+        };
+        assert_eq!(f.error.kind, ErrorKind::Internal);
     }
 
     #[test]

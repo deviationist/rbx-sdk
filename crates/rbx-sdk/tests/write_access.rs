@@ -212,7 +212,7 @@ fn the_refusal_json_matches_the_documented_shape() {
         json,
         serde_json::json!({
             "status": "refused",
-            "schema_version": 1,
+            "schema_version": 2,
             "path": "a.mp3",
             "reason": "read_only_mode",
             "message": MESSAGE,

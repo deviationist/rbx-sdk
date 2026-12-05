@@ -17,8 +17,7 @@ write (the `tags::write` module; `tags.md`, *The key tag*), and `add_track`
 `library-edits.md`). The data types stay where they are: `AccessMode`,
 `KeyWriteOptions`, `KeyWriteOutcome` and its parts, `AddTrackOptions`,
 `AddOutcome` and its parts. They are inert, so a consumer can validate
-arguments (`validate_key` checks a key) and read outcome JSON without turning
-`write` on. `read_key`, and the read-back an add is checked with
+arguments and read outcome JSON without turning `write` on. `read_key`, and the read-back an add is checked with
 (`LibraryCopy::row_snapshot`, `summarize_analysis`), are read-only and need
 no `write`. "No write API" means "nothing callable that writes".
 
@@ -33,7 +32,7 @@ Read-only refuses **every** write call. The answer is `refused` with the
 reason `read_only_mode`, message "read-only mode: the caller did not allow
 writes (AccessMode::ReadOnly)": for `write_key` and `swap_key` with `found`
 `null`, for `add_track` with its own refusal shape (`local_path`, `ids`
-empty). A bad key is not looked at either: read-only answers first.
+empty). The key is not looked at either: read-only answers first.
 
 `read_only_mode` is not `read_only`. `read_only` (a key write's status) is
 about the file: it is not writable for this user, and is passed over as
@@ -75,7 +74,7 @@ check counts the calls.
   per imported item, one `E0425` per full-path call, naming those items) and
   nothing else; with `write` it must compile (the control). The probe names
   `write_key`, `swap_key` and `add_track`: three of each error. It
-  also requires that `rbx-analyze`, `rbx-golden` and `rbx-tagprobe` do not
+  also requires that `rbx-analyze` and `rbx-golden` do not
   turn `write` on, and that the add-track dev tool (`tools/rbx-addtrack`,
   never published; `library-edits.md`, *Test copies*) does: it is the one
   workspace tool built with `write`. Every other tool under `tools/` is

@@ -6,19 +6,19 @@
         "message": "io error: entity not found"
       },
       "path": "missing.mp3",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "failed"
     },
     "read": {
       "key": "8A",
       "path": "a.mp3",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "read"
     },
     "read_no_key": {
       "key": null,
       "path": "b.wav",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "read"
     }
   },
@@ -29,13 +29,13 @@
         "message": "io error: entity not found"
       },
       "path": "missing.mp3",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "failed"
     },
     "read_only": {
       "message": "the file is read-only for this user: passed over, as rekordbox passes it over",
       "path": "d.aiff",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "read_only"
     },
     "refused_key_changed": {
@@ -43,7 +43,7 @@
       "message": "the tag no longer holds the expected key; nothing was written",
       "path": "a.mp3",
       "reason": "key_changed",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "refused"
     },
     "refused_read_only_mode": {
@@ -51,27 +51,27 @@
       "message": "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)",
       "path": "a.mp3",
       "reason": "read_only_mode",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "refused"
     },
     "unsupported": {
       "message": "rekordbox writes a key only into MP3, AIFF and FLAC files; nothing was written",
       "path": "b.m4a",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "unsupported"
     },
     "written": {
       "before": "Am",
       "key": "8A",
       "path": "a.mp3",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "written"
     },
     "written_key_taken_out": {
       "before": "Dbm",
       "key": null,
       "path": "c.flac",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "written"
     }
   },
@@ -82,10 +82,10 @@
         "message": "io error: entity not found"
       },
       "path": "missing.mp3",
-      "schema_version": 1,
+      "schema_version": 2,
       "status": "failed"
     },
-    "read_flac_writable_vorbis": {
+    "read_flac": {
       "artwork": null,
       "audio": {
         "bit_depth": 16,
@@ -123,12 +123,8 @@
         "sdk_version": "0.2.0-alpha.1",
         "upstream_tag": "v1.11.0"
       },
-      "schema_version": 1,
-      "status": "read",
-      "writable": {
-        "status": "yes",
-        "tag": "vorbis"
-      }
+      "schema_version": 2,
+      "status": "read"
     },
     "read_full": {
       "artwork": {
@@ -172,14 +168,10 @@
         "sdk_version": "0.2.0-alpha.1",
         "upstream_tag": "v1.11.0"
       },
-      "schema_version": 1,
-      "status": "read",
-      "writable": {
-        "status": "yes",
-        "tag": "id3v2.4"
-      }
+      "schema_version": 2,
+      "status": "read"
     },
-    "read_minimal_not_writable": {
+    "read_minimal": {
       "artwork": null,
       "audio": {
         "bit_depth": 16,
@@ -217,12 +209,8 @@
         "sdk_version": "0.2.0-alpha.1",
         "upstream_tag": "v1.11.0"
       },
-      "schema_version": 1,
-      "status": "read",
-      "writable": {
-        "reason": "unsupported_format",
-        "status": "no"
-      }
+      "schema_version": 2,
+      "status": "read"
     }
   }
 }

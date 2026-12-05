@@ -18,7 +18,6 @@ rekordbox = [
     "dep:rbl-anlz",
     "dep:lofty",
     "dep:tempfile",
-    "dep:rustix",
     "dep:unicode-normalization",
 ]
 # Exposes the `testing` module (generated audio, fixtures); its tag and
@@ -43,14 +42,15 @@ unicode-normalization = { workspace = true, optional = true }
 lofty = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 
-[target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, optional = true }
-
 [dev-dependencies]
 # Turns on `testing` for the integration tests (tests/*.rs).
 rbx-sdk = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
 lofty.workspace = true
+
+# inotify and the effective user id, for the tests that watch for writes.
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

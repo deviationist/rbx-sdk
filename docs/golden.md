@@ -166,8 +166,7 @@ opens its own private copy and refuses the installed library) and
 `rbx_sdk::PathMap`; the tool has no copy of either. The set holds the library
 info, every track's details, and the playlist and history trees. It leaves out
 the order and search digests and the word picker (those are queries, not
-stored facts), and never compares `write_precheck` / `writable` (it depends on
-who runs the tool and where).
+stored facts).
 
 `baselines/<upstream-tag>/library.json`:
 

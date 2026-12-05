@@ -6,7 +6,7 @@ each with its own schema version and its own fixture:
 | Surface | Version constant | Types | Fixture |
 |---|---|---|---|
 | Analysis (below) | `SCHEMA_VERSION` (1) | `src/model.rs` | `tests/fixtures/schema-v1.json` |
-| Tags (feature `rekordbox`; the key writes need `write`) | `TAGS_SCHEMA_VERSION` (1) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v1.json` |
+| Tags (feature `rekordbox`; the key writes need `write`) | `TAGS_SCHEMA_VERSION` (2) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v2.json` |
 | Library (feature `rekordbox`) | `LIBRARY_SCHEMA_VERSION` (1) | `src/library/model.rs` | `tests/fixtures/schema-library-v1.json` |
 | Edits (feature `rekordbox`; `add_track` needs `write`) | `EDIT_SCHEMA_VERSION` (1) | `src/library/edit/model.rs`, `LibraryPathFor` in `src/path_map.rs` | `tests/fixtures/schema-edit-v1.json` |
 
@@ -157,10 +157,12 @@ Feature `rekordbox`. `schema_version` is `TAGS_SCHEMA_VERSION`. The rules
 behind the fields (where each is read, what the key write does) are in
 `tags.md`.
 
-The general tag writer's outcome (`written`, `unchanged`, `dry_run` with a
-list of changes), which was never produced, is gone with that writer, and so
-are the refusal reasons only it gave (`tags.md`, *Why the general writer was
-retired*). No read field changed, so the version stays 1.
+Version 2 removed `writable` from the read outcome, with the precheck
+behind it: it answered for the retired general tag writer (`tags.md`, *Why
+the general writer was retired*). That writer's outcome (`written`,
+`unchanged`, `dry_run` with a list of changes), never produced, went with it,
+and so did every refusal reason of the tag surface but the key writes'. The
+key read and write outcomes below are new in version 2.
 
 ### Read outcome
 
@@ -169,13 +171,12 @@ One per file; `status` is `read` or `failed` (`failed` is the same
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | integer | `1` |
+| `schema_version` | integer | `2` |
 | `path` | string | as given, lossy UTF-8 |
 | `format` | string | `mp3` `aac` `m4a` `flac` `wav` `aiff` `ogg` `opus`, by content where lofty can tell |
 | `audio` | object | `duration_sec`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `file_size`, `rekordbox_file_type` (integer or `null`: 1 mp3, 4 m4a (aac), 6 alac, 5 flac, 11 wav, 12 aiff) |
 | `fields` | object | below; every key always present, `null` when nothing is there |
 | `artwork` | object or `null` | `{ mime, bytes, fnv1a64 }`: the picture's type, size and a 16-digit FNV-1a 64 fingerprint (change detection only, not security) |
-| `writable` | object | `{ "status": "yes", "tag": "id3v2.3" \| "id3v2.4" \| "vorbis" }` or `{ "status": "no", "reason": "unsupported_format" \| "read_only" \| "hard_links" \| "foreign_owner" \| "extended_attributes" }`: what the `writable` precheck says for this user, here (`tags.md`; it decides no write). It depends on who runs and where, so it is never part of a golden baseline. The set of reasons may grow |
 | `provenance` | object | `sdk_version`, `upstream_tag` |
 
 `fields`: `title` (never empty: upstream falls back to the file name),
@@ -186,13 +187,12 @@ One per file; `status` is `read` or `failed` (`failed` is the same
 the tag: `Am`, `8A`). An empty string and a zero are `null`.
 
 ```json
-{ "status": "read", "schema_version": 1, "path": "a.mp3", "format": "mp3",
+{ "status": "read", "schema_version": 2, "path": "a.mp3", "format": "mp3",
   "audio": { "duration_sec": 61, "bitrate_kbps": 320, "sample_rate": 44100,
              "bit_depth": 16, "file_size": 2457600, "rekordbox_file_type": 1 },
   "fields": { "title": "Title", "artist": "Artist", "year": 1999, "bpm": 127.5,
               "bpm_x100": 12750, "key": "8A", "album": null },
   "artwork": { "mime": "image/png", "bytes": 67, "fnv1a64": "0123456789abcdef" },
-  "writable": { "status": "yes", "tag": "id3v2.4" },
   "provenance": { "sdk_version": "0.2.0", "upstream_tag": "v1.11.0" } }
 ```
 
@@ -205,12 +205,12 @@ the tag: `Am`, `8A`). An empty string and a zero are `null`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | integer | `1` |
+| `schema_version` | integer | `2` |
 | `path` | string | as given, lossy UTF-8 |
 | `key` | string or `null` | `TKEY` (MP3, AIFF) or the first `INITIALKEY` (FLAC), as written; `null` for a file without one and for a format with no key tag. A key emptied with `write_key(path, "")` is `""` |
 
 ```json
-{ "status": "read", "schema_version": 1, "path": "a.mp3", "key": "8A" }
+{ "status": "read", "schema_version": 2, "path": "a.mp3", "key": "8A" }
 ```
 
 `write_key` and `swap_key` (feature `write`), one per call: `status` is
@@ -223,7 +223,7 @@ unchanged in every case but `written`.
 | `unsupported` | `schema_version`, `path`, `message`: a format rekordbox writes no key into (M4A, WAV, anything but MP3, AIFF and FLAC) |
 | `read_only` | `schema_version`, `path`, `message`: the file is not writable for this user; passed over |
 | `refused` | `schema_version`, `path`, `reason`, `message`, `found` (for `key_changed`, the key the tag holds instead of the expected one, `null` for none; `null` for every other reason) |
-| `failed` | `schema_version`, `path`, `error` (`{ kind, message }`): `not_found`, `unreadable`, `invalid_options` (the key is not one `validate_key` accepts), `internal` (the new file did not check out) |
+| `failed` | `schema_version`, `path`, `error` (`{ kind, message }`): `not_found`, `unreadable`, `invalid_options` (the tag cannot hold the key as given: `tags.md`, *The key text*), `internal` (the new file did not check out) |
 
 `reason` is one of `read_only_mode` (the caller's options say read-only;
 nothing was looked at: `access.md`), `unreadable_tag`, `repeated_frame`,
@@ -231,10 +231,10 @@ nothing was looked at: `access.md`), `unreadable_tag`, `repeated_frame`,
 is `#[non_exhaustive]`). What each means: `tags.md`, *Outcomes*.
 
 ```json
-{ "status": "written", "schema_version": 1, "path": "a.mp3", "key": "8A", "before": "Am" }
-{ "status": "refused", "schema_version": 1, "path": "a.mp3", "reason": "key_changed",
+{ "status": "written", "schema_version": 2, "path": "a.mp3", "key": "8A", "before": "Am" }
+{ "status": "refused", "schema_version": 2, "path": "a.mp3", "reason": "key_changed",
   "message": "the tag no longer holds the expected key; nothing was written", "found": "Fm" }
-{ "status": "unsupported", "schema_version": 1, "path": "b.m4a",
+{ "status": "unsupported", "schema_version": 2, "path": "b.m4a",
   "message": "rekordbox writes a key only into MP3, AIFF and FLAC files; nothing was written" }
 ```
 

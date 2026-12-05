@@ -130,11 +130,6 @@ pub enum TagError {
         field: String,
         message: String,
     },
-    #[error("refused ({reason}): {message}")]
-    Refused {
-        reason: crate::tags::RefusalReason,
-        message: String,
-    },
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("internal error: {0}")]
@@ -151,7 +146,6 @@ impl TagError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Unreadable(_) => ErrorKind::Unreadable,
             Self::UnknownField(_) | Self::InvalidValue { .. } => ErrorKind::InvalidOptions,
-            Self::Refused { .. } => ErrorKind::Refused,
             Self::Io(e) => io_kind(e),
             Self::Internal(_) => ErrorKind::Internal,
         };
@@ -273,7 +267,6 @@ mod tests {
     #[cfg(feature = "rekordbox")]
     #[test]
     fn tag_error_info_and_usage() {
-        use crate::tags::RefusalReason;
         let io = |k: std::io::ErrorKind| TagError::Io(k.into());
         let cases: Vec<(TagError, ErrorKind, bool)> = vec![
             (TagError::NotFound("x".into()), ErrorKind::NotFound, false),
@@ -299,14 +292,6 @@ mod tests {
                 },
                 ErrorKind::InvalidOptions,
                 true,
-            ),
-            (
-                TagError::Refused {
-                    reason: RefusalReason::ReadOnly,
-                    message: "m".into(),
-                },
-                ErrorKind::Refused,
-                false,
             ),
             (io(std::io::ErrorKind::NotFound), ErrorKind::NotFound, false),
             (

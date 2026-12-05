@@ -28,8 +28,9 @@ mirrors upstream, so the SDK writes one tag, the musical key, through
 upstream's key-tag writer, as rekordbox's "Write the value to the ID3 tag"
 does (`write_key`, `swap_key`, feature `write`, refused in read-only mode),
 and reads it (`read_key`); the general tag writer (`write_tags`,
-`write_tags_files`, a stub that answered `unsupported`) is retired
-(`docs/tags.md`, `docs/access.md`).
+`write_tags_files`, a stub that answered `unsupported`) is retired, and with
+it a tag read's `writable` answer (tag schema version 2) and the tag probe
+`rbx-tagprobe` (`docs/tags.md`, `docs/access.md`).
 
 ## Scope, in order
 
@@ -84,7 +85,7 @@ make check
 ```
 
 (`cargo fmt --check`; `cargo clippy -D warnings` on the default build and,
-over all targets, on the library, the golden tool and the tag probe with
+over all targets, on the library and the golden tool with
 `rekordbox`; clippy again with `write`; `scripts/check-write-api.sh` (the write API is absent
 without `write`, and only the add-track dev tool turns it on); `scripts/check-default-tree.sh`;
 `scripts/check-write-surface.py`; `cargo test` on the default build and with
@@ -185,9 +186,9 @@ read a dependency's `.cargo/config.toml`.
   field, and its versioning rule
 - `docs/access.md`: the `write` feature, the access mode and the rule for
   every write entry point
-- `docs/tags.md`: tag reads; the key tag (where it goes, the keys accepted,
-  how a file is written, the outcomes); why the general writer was retired;
-  the `writable` precheck
+- `docs/tags.md`: tag reads; the key tag (where it goes, the key text, how a
+  file is written, the outcomes); why the general writer, the `writable`
+  precheck and the tag probe were retired
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path check
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`):
@@ -195,7 +196,6 @@ read a dependency's `.cargo/config.toml`.
   the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
   `scripts/testcopy/` and their sandbox, the empty fixture base) and the
   operator's check on the rekordbox machine
-- `docs/tag-probe.md`: the read-only probe of real files (placeholder)
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows
   x64), the CI job, verifying an artifact)

@@ -42,8 +42,6 @@ pub struct TagsRead {
     pub fields: TagFields,
     /// `None`: no picture.
     pub artwork: Option<ArtworkInfo>,
-    /// The `writable` precheck's answer for this user, here.
-    pub writable: Writable,
     pub provenance: TagProvenance,
 }
 
@@ -109,29 +107,6 @@ pub struct Artwork {
     pub data: Vec<u8>,
 }
 
-/// The `writable` precheck's answer: whether this user, here, could replace
-/// the file under the rules `docs/tags.md` gives (*The `writable`
-/// precheck*). Not what a key write decides: that is upstream's writer, with
-/// its own rules (`write_key`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum Writable {
-    Yes { tag: TagKind },
-    No { reason: RefusalReason },
-}
-
-/// The tag kind the file has, or would get (no tag counts as `id3v2.4` for
-/// MP3 and AIFF).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TagKind {
-    #[serde(rename = "id3v2.3")]
-    Id3v23,
-    #[serde(rename = "id3v2.4")]
-    Id3v24,
-    #[serde(rename = "vorbis")]
-    Vorbis,
-}
-
 /// What produced a result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,39 +123,6 @@ impl TagProvenance {
             sdk_version: crate::SDK_VERSION.to_string(),
             upstream_tag: crate::UPSTREAM_TAG.to_string(),
         }
-    }
-}
-
-/// Why `writable` says no. The set may grow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum RefusalReason {
-    UnsupportedFormat,
-    /// The file, or its folder, is not writable for this user.
-    ReadOnly,
-    HardLinks,
-    ForeignOwner,
-    ExtendedAttributes,
-}
-
-impl RefusalReason {
-    /// The `snake_case` name the JSON uses.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::UnsupportedFormat => "unsupported_format",
-            Self::ReadOnly => "read_only",
-            Self::HardLinks => "hard_links",
-            Self::ForeignOwner => "foreign_owner",
-            Self::ExtendedAttributes => "extended_attributes",
-        }
-    }
-}
-
-impl fmt::Display for RefusalReason {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -309,20 +251,6 @@ pub struct KeyRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn refusal_names_match_the_json() {
-        for reason in [
-            RefusalReason::UnsupportedFormat,
-            RefusalReason::ReadOnly,
-            RefusalReason::HardLinks,
-            RefusalReason::ForeignOwner,
-            RefusalReason::ExtendedAttributes,
-        ] {
-            let json = serde_json::to_value(reason).unwrap();
-            assert_eq!(json.as_str(), Some(reason.as_str()));
-        }
-    }
 
     #[test]
     fn key_refusal_names_match_the_json() {

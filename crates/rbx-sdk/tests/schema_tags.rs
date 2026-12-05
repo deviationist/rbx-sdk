@@ -7,8 +7,7 @@
 
 use rbx_sdk::tags::{
     ArtworkInfo, AudioFormat, KeyRead, KeyReadOutcome, KeyRefusal, KeyRefusalReason, KeySkipped,
-    KeyWriteOutcome, KeyWritten, RefusalReason, TagAudio, TagFields, TagKind, TagProvenance,
-    TagsOutcome, TagsRead, Writable,
+    KeyWriteOutcome, KeyWritten, TagAudio, TagFields, TagProvenance, TagsOutcome, TagsRead,
 };
 use rbx_sdk::{ErrorInfo, ErrorKind, FileFailure, TAGS_SCHEMA_VERSION};
 use serde_json::Value;
@@ -107,14 +106,11 @@ fn tags_outcomes() -> Vec<(&'static str, TagsOutcome)> {
                     bytes: 67,
                     fnv1a64: "0123456789abcdef".into(),
                 }),
-                writable: Writable::Yes {
-                    tag: TagKind::Id3v24,
-                },
                 provenance: provenance(),
             }),
         ),
         (
-            "read_minimal_not_writable",
+            "read_minimal",
             TagsOutcome::Read(TagsRead {
                 schema_version: TAGS_SCHEMA_VERSION,
                 path: "b.m4a".into(),
@@ -122,14 +118,11 @@ fn tags_outcomes() -> Vec<(&'static str, TagsOutcome)> {
                 audio: audio(None),
                 fields: empty_fields("b"),
                 artwork: None,
-                writable: Writable::No {
-                    reason: RefusalReason::UnsupportedFormat,
-                },
                 provenance: provenance(),
             }),
         ),
         (
-            "read_flac_writable_vorbis",
+            "read_flac",
             TagsOutcome::Read(TagsRead {
                 schema_version: TAGS_SCHEMA_VERSION,
                 path: "c.flac".into(),
@@ -137,9 +130,6 @@ fn tags_outcomes() -> Vec<(&'static str, TagsOutcome)> {
                 audio: audio(Some(5)),
                 fields: empty_fields("c"),
                 artwork: None,
-                writable: Writable::Yes {
-                    tag: TagKind::Vorbis,
-                },
                 provenance: provenance(),
             }),
         ),
@@ -263,7 +253,7 @@ fn built() -> Value {
 #[test]
 fn serialises_to_the_fixture_and_round_trips() {
     let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/schema-tags-v1.json")).expect("fixture parses");
+        serde_json::from_str(include_str!("fixtures/schema-tags-v2.json")).expect("fixture parses");
     assert_eq!(built(), fixture);
 }
 
@@ -287,7 +277,7 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         }
     }
     let fixture: Value =
-        serde_json::from_str(include_str!("fixtures/schema-tags-v1.json")).expect("fixture parses");
+        serde_json::from_str(include_str!("fixtures/schema-tags-v2.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
     // 4 read outcomes, 7 key-write outcomes and 3 key-read outcomes, each
@@ -296,12 +286,7 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
 }
 
 #[test]
-fn tag_kinds_and_formats_have_their_json_names() {
-    let kinds: Vec<Value> = [TagKind::Id3v23, TagKind::Id3v24, TagKind::Vorbis]
-        .iter()
-        .map(|k| serde_json::to_value(k).unwrap())
-        .collect();
-    assert_eq!(kinds, ["id3v2.3", "id3v2.4", "vorbis"]);
+fn formats_have_their_json_names() {
     let formats: Vec<Value> = [
         AudioFormat::Mp3,
         AudioFormat::Aac,

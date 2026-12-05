@@ -12,19 +12,16 @@ mod convert;
 mod fields;
 mod key;
 mod model;
-pub(crate) mod precheck;
-#[doc(hidden)]
-pub mod probe;
 mod read;
 #[cfg(feature = "write")]
 mod write;
 
 pub use fields::TagField;
-pub use key::{read_key, validate_key, KeyWriteOptions};
+pub use key::{read_key, KeyWriteOptions};
 pub use model::{
     Artwork, ArtworkInfo, AudioFormat, KeyRead, KeyReadOutcome, KeyRefusal, KeyRefusalReason,
-    KeySkipped, KeyWriteOutcome, KeyWritten, RefusalReason, TagAudio, TagFields, TagKind,
-    TagProvenance, TagsOutcome, TagsRead, Writable,
+    KeySkipped, KeyWriteOutcome, KeyWritten, TagAudio, TagFields, TagProvenance, TagsOutcome,
+    TagsRead,
 };
 pub use read::{read_artwork, read_tags, read_tags_files};
 #[cfg(feature = "write")]

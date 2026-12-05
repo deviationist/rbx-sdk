@@ -12,7 +12,7 @@ use std::path::Path;
 use rbl_db::key_tag::KeyTagError;
 
 use crate::access::AccessMode;
-use crate::error::{ErrorInfo, ErrorKind, TagError};
+use crate::error::{ErrorInfo, ErrorKind};
 use crate::model::FileFailure;
 use crate::tags::model::{KeyRead, KeyReadOutcome};
 use crate::version::TAGS_SCHEMA_VERSION;
@@ -24,48 +24,6 @@ pub struct KeyWriteOptions {
     /// [`AccessMode::ReadWrite`] here **and** the `write` feature. Read-only
     /// refuses before anything is looked at (`docs/access.md`).
     pub access: AccessMode,
-}
-
-/// The classic names a key write accepts: rekordbox's own spelling, which is
-/// also what upstream's analysis names a key (flats, except `F#`; upstream's
-/// `MAJOR_NAMES` and `MINOR_NAMES` in `rbl-analysis`).
-const CLASSIC_NAMES: [&str; 24] = [
-    "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B", "Cm", "Dbm", "Dm", "Ebm",
-    "Em", "Fm", "F#m", "Gm", "Abm", "Am", "Bbm", "Bm",
-];
-
-/// A Camelot code as upstream's analysis writes it: `1A` to `12A`, `1B` to
-/// `12B`, no leading zero, capital letter.
-fn is_camelot(key: &str) -> bool {
-    let Some(number) = key.strip_suffix('A').or_else(|| key.strip_suffix('B')) else {
-        return false;
-    };
-    (1..=12).any(|n: u8| number == n.to_string())
-}
-
-/// Checks a key a key write is to write: a classic name in rekordbox's
-/// spelling (`Am`, `F#`, `Dbm`), a Camelot code (`8A`, `12B`), or the empty
-/// string (it empties the tag's key, as clearing the key in rekordbox's
-/// information panel does). These are the names rekordbox, and upstream's
-/// app, write after an analysis (the `name` and `camelot` of an analysis
-/// `key` result), the names rekordbox itself gives a key. Anything
-/// else (`G#m`, `8a`, `1m`, `Am `) is a usage error (`invalid_options`); a
-/// caller trims its input first.
-///
-/// `write_key` and `swap_key` run this themselves; call it to report a bad
-/// key before any call.
-pub fn validate_key(key: &str) -> Result<(), TagError> {
-    if key.is_empty() || CLASSIC_NAMES.contains(&key) || is_camelot(key) {
-        Ok(())
-    } else {
-        Err(TagError::InvalidValue {
-            field: "key".into(),
-            message: format!(
-                "`{key}` is not a key rekordbox writes: expected a classic name in its spelling \
-                 (Am, F#, Dbm), a Camelot code (1A to 12A, 1B to 12B), or an empty key"
-            ),
-        })
-    }
 }
 
 /// The key the file's tag holds, read by upstream's `read_key`: `TKEY` in an
@@ -116,38 +74,6 @@ pub(crate) fn failure(path: &Path, error: &KeyTagError) -> FileFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_name_an_analysis_writes_is_accepted() {
-        for name in CLASSIC_NAMES {
-            assert!(validate_key(name).is_ok(), "{name}");
-        }
-        // The Camelot code of every key, by upstream's own wheel.
-        for tonic in 0..12 {
-            for minor in [false, true] {
-                let key = rbl_analysis::key::MusicalKey {
-                    name: String::new(),
-                    tonic,
-                    minor,
-                };
-                let code = key.camelot();
-                assert!(validate_key(&code).is_ok(), "{code}");
-            }
-        }
-        assert!(validate_key("").is_ok(), "the empty key clears");
-    }
-
-    #[test]
-    fn other_spellings_are_usage_errors() {
-        for bad in [
-            "G#m", "A#", "Gb", "am", "AM", "8a", "08A", "0A", "13B", "1m", "1d", "Am ", " Am",
-            "A min", "Amin", "8AB", "B ", "x",
-        ] {
-            let e = validate_key(bad).unwrap_err();
-            assert!(e.is_usage(), "{bad}");
-            assert!(matches!(&e, TagError::InvalidValue { field, .. } if field == "key"));
-        }
-    }
 
     #[test]
     fn failures_have_the_shared_kinds() {

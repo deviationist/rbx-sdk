@@ -1,5 +1,5 @@
-//! `read_tags`, `read_artwork`, `read_tags_files`, `writable` and
-//! `read_key`, through the public API. Tags are added with `tag_with_lofty` (an independent writer),
+//! `read_tags`, `read_artwork`, `read_tags_files` and `read_key`, through
+//! the public API. Tags are added with `tag_with_lofty` (an independent writer),
 //! so a change in upstream's reader shows here. Everything is in temp dirs.
 #![cfg(feature = "rekordbox")]
 #![allow(
@@ -15,8 +15,8 @@ use lofty::file::TaggedFileExt;
 use lofty::picture::{Picture, PictureType};
 use lofty::tag::{Tag, TagExt, TagType};
 use rbx_sdk::tags::{
-    read_artwork, read_key, read_tags, read_tags_files, AudioFormat, KeyReadOutcome, RefusalReason,
-    TagField, TagFields, TagKind, TagsOutcome, Writable,
+    read_artwork, read_key, read_tags, read_tags_files, AudioFormat, KeyReadOutcome, TagField,
+    TagFields, TagsOutcome,
 };
 use rbx_sdk::testing::{audio_fixture, tag_with_lofty, tiny_jpeg, tiny_png, Fixture};
 use rbx_sdk::ErrorKind;
@@ -105,21 +105,6 @@ fn snapshot(path: &Path) -> (Vec<u8>, u64, std::time::SystemTime) {
         meta.len(),
         meta.modified().unwrap(),
     )
-}
-
-fn is_root() -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("x");
-        std::fs::write(&p, b"x").unwrap();
-        std::fs::metadata(&p).unwrap().uid() == 0
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
 }
 
 #[test]
@@ -404,117 +389,4 @@ fn read_key_reads_the_key_tag_and_changes_nothing() {
         panic!("a missing file reads");
     };
     assert_eq!(f.error.kind, ErrorKind::NotFound);
-}
-
-#[test]
-fn writable_says_yes_with_the_tag_kind_for_mp3_aiff_and_flac() {
-    use rbx_sdk::testing::id3_raw::{mp3_with_tag, Tag as RawTag};
-    let dir = tempfile::tempdir().unwrap();
-    for (which, name, tag) in [
-        (Fixture::Mp3, "a.mp3", TagKind::Id3v24),
-        (Fixture::Aiff, "a.aiff", TagKind::Id3v24),
-        (Fixture::Flac, "a.flac", TagKind::Vorbis),
-    ] {
-        let path = fixture(dir.path(), which, name);
-        assert_eq!(
-            read_tags(&path).unwrap().writable,
-            Writable::Yes { tag },
-            "{name}"
-        );
-    }
-    let v23 = mp3_with_tag(dir.path(), "v23.mp3", &RawTag::new(3).text("TIT2", "x")).unwrap();
-    assert_eq!(
-        read_tags(&v23).unwrap().writable,
-        Writable::Yes {
-            tag: TagKind::Id3v23
-        }
-    );
-    let v24 = mp3_with_tag(dir.path(), "v24.mp3", &RawTag::new(4).text("TIT2", "x")).unwrap();
-    assert_eq!(
-        read_tags(&v24).unwrap().writable,
-        Writable::Yes {
-            tag: TagKind::Id3v24
-        }
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn writable_refuses_what_the_sdk_does_not_write() {
-    let dir = tempfile::tempdir().unwrap();
-    let no = |reason| Writable::No { reason };
-    for (which, name) in [
-        (Fixture::Wav, "a.wav"),
-        (Fixture::M4aAac, "a.m4a"),
-        (Fixture::M4aAlac, "b.m4a"),
-    ] {
-        let path = fixture(dir.path(), which, name);
-        assert_eq!(
-            read_tags(&path).unwrap().writable,
-            no(RefusalReason::UnsupportedFormat),
-            "{name}"
-        );
-    }
-    // ID3v2.2: a header with the right bytes and a version byte of 2.
-    let mut bytes = b"ID3\x02\x00\x00\x00\x00\x00\x00".to_vec();
-    bytes.extend_from_slice(rbx_sdk::testing::audio_fixture_bytes(Fixture::Mp3));
-    let v22 = dir.path().join("v22.mp3");
-    std::fs::write(&v22, bytes).unwrap();
-    assert_eq!(
-        read_tags(&v22).unwrap().writable,
-        no(RefusalReason::UnsupportedFormat)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn writable_refuses_a_read_only_file() {
-    use std::os::unix::fs::PermissionsExt;
-    if is_root() {
-        eprintln!("skipped: root opens a 0444 file for writing");
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let path = fixture(dir.path(), Fixture::Mp3, "ro.mp3");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-    assert_eq!(
-        read_tags(&path).unwrap().writable,
-        Writable::No {
-            reason: RefusalReason::ReadOnly
-        }
-    );
-    // A read-only folder, too.
-    let sub = dir.path().join("ro-folder");
-    std::fs::create_dir(&sub).unwrap();
-    let inner = fixture(&sub, Fixture::Mp3, "in.mp3");
-    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let writable = read_tags(&inner).unwrap().writable;
-    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(
-        writable,
-        Writable::No {
-            reason: RefusalReason::ReadOnly
-        }
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn writable_refuses_a_hard_link() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = fixture(dir.path(), Fixture::Flac, "a.flac");
-    assert!(matches!(
-        read_tags(&path).unwrap().writable,
-        Writable::Yes { .. }
-    ));
-    std::fs::hard_link(&path, dir.path().join("b.flac")).unwrap();
-    for name in ["a.flac", "b.flac"] {
-        assert_eq!(
-            read_tags(&dir.path().join(name)).unwrap().writable,
-            Writable::No {
-                reason: RefusalReason::HardLinks
-            },
-            "{name}"
-        );
-    }
 }

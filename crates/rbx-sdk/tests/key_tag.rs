@@ -386,22 +386,61 @@ fn a_missing_file_or_a_folder_fails() {
     assert_eq!(f.error.kind, ErrorKind::Unreadable);
 }
 
+/// Upstream writes the key text as given, and so does the SDK: an edited
+/// spelling rekordbox's analysis would not use is written as it is.
 #[test]
-fn a_bad_key_writes_nothing() {
+fn an_edited_spelling_is_written_as_given() {
     let dir = tempfile::tempdir().unwrap();
-    let path = audio_fixture(dir.path(), Fixture::Mp3, "a.mp3").unwrap();
-    let before = snapshot(&path);
-    for out in [
-        write_key(&path, "G#m", &granted()),
-        write_key(&path, "8a", &granted()),
-        swap_key(&path, None, Some(" Am"), &granted()),
-    ] {
-        let KeyWriteOutcome::Failed(f) = out else {
-            panic!("expected a failure, got {out:?}");
-        };
-        assert_eq!(f.error.kind, ErrorKind::InvalidOptions);
+    for (which, name) in WRITABLE {
+        let path = audio_fixture(dir.path(), which, name).unwrap();
+        let mut before = None;
+        for key in ["G#m", "8a", "1m", " Am ", "Ünï"] {
+            assert_eq!(
+                written(write_key(&path, key, &granted())),
+                (Some(key.to_string()), before.clone()),
+                "{name} {key:?}"
+            );
+            assert_eq!(key_of(&path).as_deref(), Some(key), "{name} {key:?}");
+            before = Some(key.to_string());
+        }
+        assert_eq!(read_tags(&path).unwrap().fields.key.as_deref(), Some("Ünï"));
     }
-    assert_eq!(snapshot(&path), before);
+}
+
+/// Text the tag cannot hold as given is upstream's to find (its read-back
+/// of the new file does not give the key back, or the FLAC comment is too
+/// large): `failed` with `invalid_options`, and the file unchanged.
+#[test]
+fn a_key_the_tag_cannot_hold_fails_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let huge = "x".repeat(1 << 24);
+    for (which, name, key) in [
+        (Fixture::Mp3, "a.mp3", "\0"),
+        (Fixture::Aiff, "b.aiff", "\0"),
+        (Fixture::Flac, "c.flac", huge.as_str()),
+    ] {
+        let path = audio_fixture(dir.path(), which, name).unwrap();
+        let before = snapshot(&path);
+        for out in [
+            write_key(&path, key, &granted()),
+            swap_key(&path, Some(None), Some(key), &granted()),
+        ] {
+            let KeyWriteOutcome::Failed(f) = out else {
+                panic!(
+                    "{name}: expected a failure, got a {:?}",
+                    std::mem::discriminant(&out)
+                );
+            };
+            assert_eq!(
+                f.error.kind,
+                ErrorKind::InvalidOptions,
+                "{name}: {}",
+                f.error.message
+            );
+        }
+        assert_eq!(snapshot(&path), before, "{name}: unchanged");
+    }
+    assert_eq!(names(dir.path()).len(), 3, "no temporary file is left");
 }
 
 /// Upstream's `write_key` is `swap_key` with nothing expected, which the
@@ -446,7 +485,7 @@ fn the_written_json_matches_the_documented_shape() {
     assert_eq!(
         serde_json::to_value(&first).unwrap(),
         serde_json::json!({
-            "status": "written", "schema_version": 1, "path": shown,
+            "status": "written", "schema_version": 2, "path": shown,
             "key": "8A", "before": null,
         })
     );
@@ -454,7 +493,7 @@ fn the_written_json_matches_the_documented_shape() {
     assert_eq!(
         serde_json::to_value(&changed).unwrap(),
         serde_json::json!({
-            "status": "refused", "schema_version": 1, "path": shown,
+            "status": "refused", "schema_version": 2, "path": shown,
             "reason": "key_changed",
             "message": "the tag no longer holds the expected key; nothing was written",
             "found": "8A",
@@ -463,7 +502,7 @@ fn the_written_json_matches_the_documented_shape() {
     assert_eq!(
         serde_json::to_value(read_key(&path)).unwrap(),
         serde_json::json!({
-            "status": "read", "schema_version": 1, "path": shown, "key": "8A",
+            "status": "read", "schema_version": 2, "path": shown, "key": "8A",
         })
     );
 }

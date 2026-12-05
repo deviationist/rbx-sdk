@@ -1,6 +1,6 @@
 export GIT_TERMINAL_PROMPT=0
 
-.PHONY: check test test-scripts public-check fmt tag-probe helper \
+.PHONY: check test test-scripts public-check fmt helper \
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
         mirror-sync canary bump release-tag bump-consumers
 
@@ -15,7 +15,7 @@ GOLDEN_REF = cargo run --locked -q -p rbx-golden --features reference
 check:
 	cargo fmt --check
 	cargo clippy --locked -p rbx-sdk --no-default-features -- -D warnings
-	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox,rbx-sdk/test-support -- -D warnings
+	cargo clippy --locked --all-targets -p rbx-sdk -p rbx-golden --features rbx-sdk/rekordbox,rbx-sdk/test-support -- -D warnings
 	cargo clippy --locked --all-targets -p rbx-analyze -- -D warnings
 	cargo clippy --locked --all-targets -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write -- -D warnings
 	cargo clippy --locked --all-targets -p rbx-addtrack -- -D warnings
@@ -23,7 +23,7 @@ check:
 	scripts/check-default-tree.sh
 	scripts/check-write-surface.py
 	cargo test --locked -p rbx-sdk --no-default-features
-	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox
+	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden --features rbx-sdk/rekordbox
 	cargo test --locked -p rbx-analyze
 	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --lib --test write_access --test write_access_no_events --test schema_tags --test key_tag \
 		--test edit_add --test edit_add_no_events --test edit_names --test edit_upstream_pins --test schema_edit
@@ -33,11 +33,7 @@ check:
 
 test:
 	cargo test --locked -p rbx-sdk --no-default-features
-	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden -p rbx-tagprobe --features rbx-sdk/rekordbox
-
-# The read-only tag probe (slice S0): make tag-probe ARGS="<folder> --out <report>"
-tag-probe:
-	cargo run --locked -q -p rbx-tagprobe -- $(ARGS)
+	RBXPORT_TEST=1 cargo test --locked -p rbx-sdk -p rbx-golden --features rbx-sdk/rekordbox
 
 # Build, verify and package the rbx-analyze helper: make helper ARGS="--target <triple> --out <dir>"
 helper:

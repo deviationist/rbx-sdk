@@ -36,12 +36,6 @@ tools/rbx-golden/src/fsutil.rs | create_dir | 1 | golden baselines and reports i
 tools/rbx-golden/src/fsutil.rs | fs_write | 1 | golden baselines and reports in RBX_GOLDEN_DIR
 tools/rbx-golden/src/fsutil.rs | rename | 1 | golden baselines and reports in RBX_GOLDEN_DIR
 
-# The tag probe's --out report: created exclusively (create_new, mode 0600), refused inside the probed folder or through a link; the only file it removes is a stale plain report at that path.
-tools/rbx-tagprobe/src/main.rs | open_options | 2 | the --out report file
-tools/rbx-tagprobe/src/main.rs | open_flag | 2 | the --out report file (write, create_new)
-tools/rbx-tagprobe/src/main.rs | remove | 1 | removes a stale plain report at the --out path
-tools/rbx-tagprobe/src/main.rs | handle_write | 1 | streams the report to that file
-
 # The access mode: the one non-test place that names ReadWrite. Library code compares against ReadOnly and never names it.
 crates/rbx-sdk/src/access.rs | db_readwrite | 1 | AccessMode::ReadWrite, the caller's explicit per-call write permission; the variant itself writes nothing
 

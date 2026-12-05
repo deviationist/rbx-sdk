@@ -76,9 +76,9 @@ pub use path_map::{is_cwd_relative, normalize, LibraryPathFor, MappedPath, PathM
 pub use serde::Serialize;
 #[cfg(feature = "rekordbox")]
 pub use tags::{
-    read_artwork, read_key, read_tags, read_tags_files, validate_key, KeyRead, KeyReadOutcome,
-    KeyRefusal, KeyRefusalReason, KeySkipped, KeyWriteOptions, KeyWriteOutcome, KeyWritten,
-    TagField, TagsOutcome, TagsRead,
+    read_artwork, read_key, read_tags, read_tags_files, KeyRead, KeyReadOutcome, KeyRefusal,
+    KeyRefusalReason, KeySkipped, KeyWriteOptions, KeyWriteOutcome, KeyWritten, TagField,
+    TagsOutcome, TagsRead,
 };
 #[cfg(feature = "write")]
 pub use tags::{swap_key, write_key};
