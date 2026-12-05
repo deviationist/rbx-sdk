@@ -1,40 +1,42 @@
 # Library edits
 
 The SDK's library edits, each on a library copy: **adding a track**
-(`add_track`), with its analysis, and **editing one field of a track**
-(`edit_track`), with the read-only read-back that checks them. The plans
+(`add_track`), with its analysis, **editing one field of a track**
+(`edit_track`) and **removing tracks from the collection**
+(`delete_tracks`), with the read-only read-back that checks them. The plans
 are `docs/plans/add-track.md` and `docs/plans/edit-delete-tracks.md`; the
 JSON shape is `json-shape.md` (*Edits*).
 
 Every edit is proved on test copies only; nothing here installs into a live
 library. Whether rekordbox accepts a track added this way, on another
 machine, at a mapped path, is for the operator's check on the rekordbox
-machine to answer. An edit is not taken to rekordbox: it rests on the write
-being upstream's own, on the refusal of a library in use, and on the copy
-reopening, passing `quick_check` and reading back after every write
-(*Editing a field*).
+machine to answer. An edit or a delete is not taken to rekordbox: it rests
+on the write being upstream's own, on the refusal of a library in use, and
+on the copy reopening, passing `quick_check` and reading back after every
+write (*Editing a field*, *Deleting tracks*).
 
 ## Access
 
-`add_track` and `edit_track` exist only with the cargo feature `write`, and
-their options carry `access` (`AddTrackOptions.access`,
-`EditTrackOptions.access`, default `ReadOnly`). Read-only is refused first,
-before the target, the local path, the track or anything else is looked at:
-`refused`, reason `read_only_mode`, the message of `access.md`. The
-options, outcome and read-back types need `rekordbox` only, as the tag
-write types do.
+`add_track`, `edit_track` and `delete_tracks` exist only with the cargo
+feature `write`, and their options carry `access` (`AddTrackOptions.access`,
+`EditTrackOptions.access`, `DeleteTracksOptions.access`, default
+`ReadOnly`). Read-only is refused first, before the target, the local path,
+the track, the ids or anything else is looked at: `refused`, reason
+`read_only_mode`, the message of `access.md`. The options, outcome and
+read-back types need `rekordbox` only, as the tag write types do.
 
 ## The target
 
-`add_track(master_db, local_path, options)` and
-`edit_track(master_db, id, edit, options)`. `master_db` is a **copy the
+`add_track(master_db, local_path, options)`,
+`edit_track(master_db, id, edit, options)` and
+`delete_tracks(master_db, ids, options)`. `master_db` is a **copy the
 caller owns**, in a folder of its own. For an add, the library's share
 folder is beside it: `<folder of master_db>/share`, which the caller makes.
 The analysis and artwork files go there, at the share-relative paths the
-library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit
-writes no share folder and needs none.
+library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit or
+a delete writes no share folder and needs none.
 
-Refused before anything is written, by the guard both edits share
+Refused before anything is written, by the guard the edits share
 (`library/edit/target.rs`, which only lists, stats and compares paths):
 
 | Reason | When |
@@ -52,7 +54,7 @@ And for an add alone, after the guard:
 Upstream's `Writer` is opened on the copy with automatic backups off (the
 copy is the backup) and `is_real_install: false`; nothing renames over a
 `master.db`. Upstream's location takes `<folder of master_db>/share` as
-its share root for an edit too, which an edit never writes. When the
+its share root for an edit or a delete too, which neither writes. When the
 writer is dropped, no `-wal`, `-shm` or `-journal` may remain.
 
 Besides the target and its share folder, an add writes only **private
@@ -397,6 +399,124 @@ into the file at `local_path`, after the library edit and only for a track
 the edit changed; an emptied key empties the tag's key. No key display
 format applies: a key is written as edited.
 
+## Deleting tracks
+
+`delete_tracks(master_db, ids, options)`: rekordbox's **Remove from
+Collection**, through upstream's own removal (`Writer::delete_tracks`,
+`crates/rbl-db/src/write.rs`), read back. Every live track given goes in one
+transaction: its `djmdContent` row gets `rb_local_deleted = 1`, every live
+playlist entry of it (`djmdSongPlaylist`) is tombstoned the same way, and
+each playlist it was in is numbered 1 to n again in its order (only the
+entries whose number moves are written). Each row written gets a USN of its
+own, and the update counter ends at the last. Upstream's app runs the same
+call from the Collection's Delete key and menu, after asking, and says:
+"This can't be undone. The files stay where they are." **There is no Undo**
+(upstream records none for a removal, and rekordbox has no library Undo):
+the way back is the copy the caller keeps. Asking first is left to the
+consumer.
+
+The checked removal upstream offers its companion apps
+(`delete_tracks_checked`, with the library's id and each track's path) is
+not wrapped; Missing File Manager's one-track removal (`delete_track`)
+writes the same rows one transaction per track, and is not wrapped either.
+
+An id is a track's id as the library reads spell it. One that is not a live
+track is **passed over and reported** in `not_found`, as upstream passes it
+over: no refusal. An id that is not a number in its own decimal spelling
+(`10001`, not `010001`, ` 10001` or `x-1`) goes to `not_found` too, before
+upstream's writer opens the copy: the library reads address a track by its
+id as a number, so such a removal could not be read back (`edit_track`
+refuses the same ids `not_found`). A repeated id is taken once. Upstream is
+given the live tracks only, each once: it takes a USN for every id it is
+given, live or not, so an id it passes over would still move the update
+counter.
+
+Upstream refuses nothing it is given (its only refusals are its update
+counter's, inside its transaction), so no refusal of upstream's is told
+apart: any error from the removal is `failed`, with `library_changed:
+true`.
+
+Refused before anything is written:
+
+| Reason | When |
+|---|---|
+| `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
+| `not_at_rest` | the library is in use (*The target*), checked before upstream's writer opens the copy, so nothing is opened for writing |
+| `target_unsafe` | *The target* |
+
+No ids is `failed`, `invalid_options`, `library_changed: false`, before the
+target is looked at.
+
+The steps, in order. The library does not change before step 7; every
+refusal comes before it. From step 7 on, a failure is `failed` with
+`library_changed: true`: discard the copy.
+
+1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
+2. No ids: `failed`, `invalid_options`, `library_changed: false`. A
+   repeated id is taken once.
+3. The target (*The target*). Then the ids: one that is not a number in its
+   own decimal spelling goes to `not_found`. When none is left, nothing is
+   opened for writing: `deleted` with no tracks.
+4. Upstream's `Writer` on the copy, automatic backups off.
+5. Before, in the writer's own session: for each id, whether it is a live
+   track (`Writer::has_track`); those that are not go to `not_found`. For
+   each live one, its title (upstream's details), stored path (and the
+   library path the library reads resolve it to, upstream's
+   `TrackPaths::resolve`), `AnalysisDataPath` and `ImagePath` as stored,
+   and its live playlist entries; every live entry of each playlist it is
+   in, by number; the live track count (upstream's `live_track_count`).
+6. No live track: `deleted` with no tracks, and nothing is called.
+7. `Writer::delete_tracks(<the live tracks>)`. Any error is `failed`,
+   `library_changed: true`.
+8. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain.
+9. **The library still opens**: the copy is reopened and decrypted through a
+   fresh private copy, and `quick_check` passes. Then the read-back: no
+   removed id is a live track (`LibraryCopy::track` does not find it) and
+   no live playlist entry points at one; each playlist one was in holds its
+   entries before, less the removed tracks', in the same order (entries
+   that shared a number may come in either order), numbered 1 to n; the
+   live track count is the count before less the tracks removed; upstream's
+   `rows` is the tracks plus their entries. A mismatch is `failed`,
+   `internal`, `library_changed: true`.
+10. `deleted`.
+
+Every upstream call is guarded: a panic in one is `failed` (`internal`),
+with `library_changed` as that step knows it. A panic anywhere else is
+caught too, as `failed` with `library_changed: true`. Nothing unwinds out of
+`delete_tracks`.
+
+The outcome (`json-shape.md`, *Delete outcome*) names each track removed:
+its title, stored path, local path (through `DeleteTracksOptions.path_map`,
+as the library reads give it; the map is only for that), the analysis and
+artwork paths the share folder still holds, and the playlists it was
+removed from (`{ id, name, path }`, named as the library reads name them,
+in the order of the playlist tree). A smart playlist that showed the track
+is not among them: it holds no entry, and the track leaves it with the
+collection. `rows` is upstream's count: the tracks and their entries, not
+the renumbered ones.
+
+### What a delete leaves
+
+Upstream's removal changes `djmdContent` and `djmdSongPlaylist` (and the
+update counter) only. It leaves the audio file, the analysis files (`.DAT`,
+`.EXT`, `.2EX`, `.3EX`), the artwork file, and the track's rows in
+`djmdCue`, `djmdSongHistory`, `djmdSongTagList`, `djmdSongMyTag` and
+`djmdSongHotCueBanklist`, live. Upstream does not say whether rekordbox
+tombstones any of those; it offers no choice, so neither does the SDK. The
+SDK removes nothing either: the outcome names the files, so a caller
+knows.
+
+### What a delete may change
+
+| May change | Must not change |
+|---|---|
+| the removed tracks' `djmdContent` rows (`rb_local_deleted`, `rb_local_usn`, `updated_at`); their `djmdSongPlaylist` entries (the same); `TrackNo`, `rb_local_usn` and `updated_at` of the other entries of their playlists whose number moves; `agentRegistry.localUpdateCount` | every other row and table (cues, plays in histories, Tag List, My Tags, ...); the share folder; every audio file |
+
+Besides the target, a delete writes only the library reads' private
+temporary copy (the read-back's), under the system's temp directory, and
+removes it when it is done. Several deletes on one copy follow *Several
+edits on one copy*: a `failed` outcome stops the run.
+
 ## Read-back
 
 Read-only, always through private copies:
@@ -417,15 +537,16 @@ Read-only, always through private copies:
 
 ## Write sites
 
-Every write of the edit surface to the target is in three files built only
+Every write of the edit surface to the target is in four files built only
 with `write`: `library/edit/add.rs` (upstream's `Writer` and the reviewed
 statements above), `library/edit/anlz_write.rs` (the analysis folders and
-files) and `library/edit/track_edit.rs` (upstream's `Writer` and its field
-edit calls; no SQL of its own). The shared target guard
+files), `library/edit/track_edit.rs` (upstream's `Writer` and its field
+edit calls; no SQL of its own) and `library/edit/delete.rs` (upstream's
+`Writer` and its removal; no SQL of its own). The shared target guard
 (`library/edit/target.rs`) is built only with `write` and writes nothing.
 The private temporary copies are the library reads' own (`library/open.rs`,
 allowlisted with them). Each site is a `[write]` entry of
-`scripts/write-surface-allowlist.txt`; the check fails if any of the three
+`scripts/write-surface-allowlist.txt`; the check fails if any of the four
 files could be built without the feature (README, *Merge gate*). Upstream's `durable` helpers are not used for the files, so
 the guard sees each write.
 

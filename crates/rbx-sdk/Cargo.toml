@@ -23,8 +23,9 @@ rekordbox = [
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
 test-support = []
-# The write API (`write_key`, `swap_key`, `add_track`, `edit_track`). Off by default
-# and not implied by `rekordbox`; see `docs/access.md`.
+# The write API (`write_key`, `swap_key`, `add_track`, `edit_track`,
+# `delete_tracks`). Off by default and not implied by `rekordbox`; see
+# `docs/access.md`.
 write = ["rekordbox"]
 
 [dependencies]

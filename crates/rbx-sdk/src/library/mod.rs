@@ -12,9 +12,9 @@
 //! `tracks.rs` and `lookup.rs`, slice PC owns `paths.rs`.
 //!
 //! `edit` holds the library edits, adding a track to a library copy
-//! (`add_track`) and editing one field of a track (`edit_track`), both
-//! feature `write`, and their read-only read-back. The contract is
-//! `docs/library-edits.md`.
+//! (`add_track`), editing one field of a track (`edit_track`) and removing
+//! tracks from the collection (`delete_tracks`), each feature `write`, and
+//! their read-only read-back. The contract is `docs/library-edits.md`.
 
 mod copy;
 mod details;
@@ -29,13 +29,14 @@ mod tracks;
 
 pub use copy::LibraryCopy;
 #[cfg(feature = "write")]
-pub use edit::{add_track, edit_track};
+pub use edit::{add_track, delete_tracks, edit_track};
 pub use edit::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
-    Added, AnalysedKey, AnalysisFileSummary, AnalysisFilesSummary, EditFailure, EditField,
-    EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit, FieldValue,
-    FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, TableDump,
-    WrittenFile,
+    Added, AnalysedKey, AnalysisFileSummary, AnalysisFilesSummary, DeleteFailure, DeleteOutcome,
+    DeleteRefusal, DeleteRefusalReason, DeleteTracksOptions, Deleted, DeletedTrack, EditFailure,
+    EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit,
+    FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
+    TableDump, WrittenFile,
 };
 pub use model::{
     AnalysisState, CueSummary, FileCounts, FileExample, LibraryInfo, LibraryOptions,

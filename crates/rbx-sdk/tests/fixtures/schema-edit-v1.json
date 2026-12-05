@@ -189,6 +189,95 @@
         "PWV5": 13500
       }
     },
+    "delete_failed_after_the_call": {
+      "error": {
+        "kind": "internal",
+        "message": "after the delete 123456789 is still a live track"
+      },
+      "ids": [
+        "123456789"
+      ],
+      "library_changed": true,
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "delete_refusal_reasons": [
+      "read_only_mode",
+      "target_unsafe",
+      "not_at_rest"
+    ],
+    "delete_refused_not_at_rest": {
+      "ids": [
+        "123456789",
+        "987654321"
+      ],
+      "message": "the folder of /copies/a/master.db holds master.db-journal: a library in use, not a copy at rest",
+      "reason": "not_at_rest",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "deleted_mapped": {
+      "not_found": [],
+      "rows": 2,
+      "schema_version": 1,
+      "status": "deleted",
+      "tracks": [
+        {
+          "analysis_path": "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT",
+          "artwork_path": null,
+          "id": "123456789",
+          "local_path": "/local/music/set/click 120.aiff",
+          "mapped": true,
+          "playlists": [
+            {
+              "id": "55",
+              "name": "Warm-up",
+              "path": [
+                "Sets",
+                "Warm-up"
+              ]
+            }
+          ],
+          "stored_path": "/Volumes/Music/set/click 120.aiff",
+          "title": "click 120"
+        }
+      ]
+    },
+    "deleted_unmapped": {
+      "not_found": [
+        "424242"
+      ],
+      "rows": 3,
+      "schema_version": 1,
+      "status": "deleted",
+      "tracks": [
+        {
+          "analysis_path": null,
+          "artwork_path": "/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png",
+          "id": "987654321",
+          "local_path": "/local/music/control.wav",
+          "playlists": [
+            {
+              "id": "55",
+              "name": "Warm-up",
+              "path": [
+                "Sets",
+                "Warm-up"
+              ]
+            },
+            {
+              "id": "57",
+              "name": "Loose",
+              "path": [
+                "Loose"
+              ]
+            }
+          ],
+          "stored_path": "/local/music/control.wav",
+          "title": "control"
+        }
+      ]
+    },
     "edit_failed_after_the_call": {
       "error": {
         "kind": "internal",

@@ -1,13 +1,14 @@
-//! What `add_track` and `edit_track` rely on in upstream, pinned: the
-//! columns `Writer::import_file` writes, the shape of
+//! What `add_track`, `edit_track` and `delete_tracks` rely on in upstream,
+//! pinned: the columns `Writer::import_file` writes, the shape of
 //! `analysis_data_path_for`, the columns `set_analysis` changes, the key row
 //! a tag's import makes, the layout `author_with_rekordbox_waves` gives and
 //! what `share_tree_ppth` names; the column each field edit writes, the
 //! skip of a track that already shows the value, the empty values, the key
-//! lookup and the refusals before any write. A change upstream fails here,
-//! loudly, before it reaches an add or an edit. The nightly canary runs it
-//! with `write` against each candidate. Feature `write`; fixture libraries
-//! in temp folders.
+//! lookup and the refusals before any write; the rows `delete_tracks`
+//! changes, its renumbering, and what it passes over. A change upstream
+//! fails here, loudly, before it reaches an add, an edit or a delete. The
+//! nightly canary runs it with `write` against each candidate. Feature
+//! `write`; fixture libraries in temp folders.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -16,7 +17,9 @@ mod edit_common;
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 
-use edit_common::{click_wav, library, lookup_id, rows_by_id, tables_but, Lib};
+use edit_common::{
+    click_wav, library, lookup_id, rows_a_delete_leaves, rows_by_id, tables_but, Lib,
+};
 use rbl_db::write::{TrackEdit, TrackField};
 use rbx_sdk::testing::id3_raw::{mp3_with_tag, Tag};
 use rbx_sdk::testing::{LibrarySpec, FIXTURE_PASSPHRASE};
@@ -595,4 +598,157 @@ fn the_refusals_come_before_any_write() {
     assert!(!w.has_track("424242").unwrap());
     assert!(!w.has_track(" 10001").unwrap());
     assert!(!w.has_track("").unwrap());
+}
+
+/// `agentRegistry.localUpdateCount`.
+fn counter(lib: &Lib) -> i64 {
+    rows_by_registry(lib)["localUpdateCount"]["int_1"]
+        .as_deref()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn rows_by_registry(lib: &Lib) -> BTreeMap<String, BTreeMap<String, Option<String>>> {
+    let tables = lib.copy().tables().unwrap();
+    let t = tables.iter().find(|t| t.name == "agentRegistry").unwrap();
+    let key = t.columns.iter().position(|c| c == "registry_id").unwrap();
+    t.rows
+        .iter()
+        .map(|r| {
+            (
+                r[key].clone().unwrap(),
+                t.columns.iter().cloned().zip(r.iter().cloned()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// `delete_tracks` (Remove from Collection), what `delete_tracks` in the
+/// SDK wraps: in one call, each track's row gets `rb_local_deleted = 1`
+/// and its bookkeeping, every live playlist entry of it the same, and the
+/// other entries of those playlists whose number moves are numbered 1 to n
+/// in their order (the ones that keep their number are not written). Each
+/// row gets a USN of its own; the counter ends at the last. `rows` counts
+/// the tracks and their entries, not the renumbered ones. Every other row
+/// of every table stays: cues, plays, Tag List and My Tag rows of the
+/// removed tracks included.
+#[test]
+fn delete_tracks_tombstones_these_rows_and_closes_each_playlist_up() {
+    let lib = library(&LibrarySpec::default());
+    rows_a_delete_leaves(&lib, "10000");
+    let start = lib.copy();
+    let skip = ["djmdContent", "djmdSongPlaylist", "agentRegistry"];
+    let others = tables_but(&start, &skip);
+    let content = rows_by_id(&start, "djmdContent");
+    let entries = rows_by_id(&start, "djmdSongPlaylist");
+    let usn_before = counter(&lib);
+
+    let mut w = writer(&lib);
+    let changed = w
+        .delete_tracks(&["10000".to_string(), "10007".to_string()])
+        .unwrap();
+    drop(w);
+    // Two tracks, Warm-up's two entries of 10000, Peak's one of 10007.
+    assert_eq!(changed.rows, 5);
+
+    let copy = lib.copy();
+    assert_eq!(tables_but(&copy, &skip), others);
+    let mut usns = Vec::new();
+    for (id, r) in rows_by_id(&copy, "djmdContent") {
+        if id == "10000" || id == "10007" {
+            assert_eq!(
+                moved(&content[&id], &r),
+                ["rb_local_deleted", "rb_local_usn", "updated_at"],
+                "{id}"
+            );
+            assert_eq!(r["rb_local_deleted"].as_deref(), Some("1"));
+            usns.push(r["rb_local_usn"].clone().unwrap());
+        } else {
+            assert_eq!(r, content[&id], "djmdContent {id}");
+        }
+    }
+    let song = |pid: &str, n: usize| format!("fixture-song-{pid}-{n}");
+    let tombstoned = [song("900002", 0), song("900002", 2), song("900003", 0)];
+    // Warm-up [10000, 10001, 10000] keeps 10001, now 1; Peak [10007, 10010,
+    // 10002, 10005] keeps the last three, now 1 to 3.
+    let renumbered = [
+        (song("900002", 1), "1"),
+        (song("900003", 1), "1"),
+        (song("900003", 2), "2"),
+        (song("900003", 3), "3"),
+    ];
+    for (id, r) in rows_by_id(&copy, "djmdSongPlaylist") {
+        let before = &entries[&id];
+        if tombstoned.contains(&id) {
+            assert_eq!(
+                moved(before, &r),
+                ["rb_local_deleted", "rb_local_usn", "updated_at"],
+                "{id}"
+            );
+            assert_eq!(r["rb_local_deleted"].as_deref(), Some("1"));
+            usns.push(r["rb_local_usn"].clone().unwrap());
+        } else if let Some((_, n)) = renumbered.iter().find(|(e, _)| *e == id) {
+            assert_eq!(
+                moved(before, &r),
+                ["TrackNo", "rb_local_usn", "updated_at"],
+                "{id}"
+            );
+            assert_eq!(r["TrackNo"].as_deref(), Some(*n), "{id}");
+            usns.push(r["rb_local_usn"].clone().unwrap());
+        } else {
+            assert_eq!(&r, before, "djmdSongPlaylist {id}");
+        }
+    }
+    let mut usns: Vec<i64> = usns.iter().map(|u| u.parse().unwrap()).collect();
+    usns.sort_unstable();
+    usns.dedup();
+    assert_eq!(usns.len(), 9, "no two rows share a USN");
+    assert!(usns[0] > usn_before);
+    assert_eq!(counter(&lib), *usns.last().unwrap());
+    assert_eq!(changed.usn, *usns.last().unwrap());
+}
+
+/// An id that is not a live track is passed over: no refusal and no row
+/// written. It still takes a USN, so the counter (and its `updated_at`)
+/// moves; that is why the SDK gives upstream the live tracks only, each
+/// once. No ids at all writes nothing.
+#[test]
+fn delete_tracks_passes_over_what_is_not_a_live_track() {
+    let lib = library(&LibrarySpec::default());
+    let skip = ["agentRegistry"];
+    let before = tables_but(&lib.copy(), &skip);
+    let registry = rows_by_registry(&lib);
+    let usn_before = counter(&lib);
+
+    let mut w = writer(&lib);
+    let changed = w.delete_tracks(&[]).unwrap();
+    drop(w);
+    assert_eq!(changed.rows, 0);
+    assert_eq!(rows_by_registry(&lib), registry, "no ids moves nothing");
+
+    let mut w = writer(&lib);
+    let changed = w
+        .delete_tracks(&["424242".to_string(), " 10001".to_string()])
+        .unwrap();
+    drop(w);
+    assert_eq!(changed.rows, 0);
+    assert_eq!(tables_but(&lib.copy(), &skip), before, "no row written");
+    assert_eq!(counter(&lib), usn_before + 2, "one USN per id given");
+
+    // A repeated id: its row and entry once, a USN taken again.
+    let mut w = writer(&lib);
+    let changed = w
+        .delete_tracks(&["10003".to_string(), "10003".to_string()])
+        .unwrap();
+    drop(w);
+    // 10003 and its one entry in Loose; Loose's other entry renumbered.
+    assert_eq!(changed.rows, 2);
+    let rows = rows_by_id(&lib.copy(), "djmdContent");
+    let row_usn: i64 = rows["10003"]["rb_local_usn"]
+        .as_deref()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(counter(&lib), row_usn + 1);
 }

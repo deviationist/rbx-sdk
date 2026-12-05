@@ -1,5 +1,5 @@
 //! The access mode: a read-only write call (a key write, `add_track`,
-//! `edit_track`) refuses before it looks at anything. Needs the feature `write` (`docs/access.md`). What a granted
+//! `edit_track`, `delete_tracks`) refuses before it looks at anything. Needs the feature `write` (`docs/access.md`). What a granted
 //! key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 
 use rbx_sdk::testing::{audio_fixture, fixture_library, Fixture, LibrarySpec};
 use rbx_sdk::{
-    add_track, edit_track, swap_key, write_key, AccessMode, AddOutcome, AddRefusalReason,
-    AddTrackOptions, EditField, EditOutcome, EditRefusalReason, EditTrackOptions, FieldEdit,
-    KeyRefusalReason, KeyWriteOptions, KeyWriteOutcome, PathMap, EDIT_SCHEMA_VERSION,
-    TAGS_SCHEMA_VERSION,
+    add_track, delete_tracks, edit_track, swap_key, write_key, AccessMode, AddOutcome,
+    AddRefusalReason, AddTrackOptions, DeleteOutcome, DeleteRefusalReason, DeleteTracksOptions,
+    EditField, EditOutcome, EditRefusalReason, EditTrackOptions, FieldEdit, KeyRefusalReason,
+    KeyWriteOptions, KeyWriteOutcome, PathMap, EDIT_SCHEMA_VERSION, TAGS_SCHEMA_VERSION,
 };
 
 const MESSAGE: &str = "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
@@ -82,6 +82,7 @@ fn the_defaults_are_read_only() {
     assert_eq!(KeyWriteOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(AddTrackOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(EditTrackOptions::default().access, AccessMode::ReadOnly);
+    assert_eq!(DeleteTracksOptions::default().access, AccessMode::ReadOnly);
 }
 
 /// `add_track` read-only: refused before the target, the local path or the
@@ -194,6 +195,80 @@ fn a_read_only_edit_refuses_before_looking_at_anything() {
     }
     assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
     assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+/// `delete_tracks` read-only: refused before the target, the ids or the
+/// options are looked at, whatever they are (no ids included); nothing
+/// changes, and the library's folder lists as it did.
+#[test]
+fn a_read_only_delete_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let before = snapshot(&master);
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing();
+    let shapes = [
+        DeleteTracksOptions::default(),
+        DeleteTracksOptions {
+            path_map: Some(PathMap::parse("/Volumes/Music=/x").unwrap()),
+            passphrase: Some("wrong".into()),
+            ..DeleteTracksOptions::default()
+        },
+    ];
+    let targets = [
+        master.clone(),
+        dir.path().join("missing.db"),
+        dir.path().to_path_buf(),
+        PathBuf::new(),
+    ];
+    let id_lists: [&[&str]; 4] = [
+        &["10000"],
+        &["10000", "10001", "10000"],
+        &["424242", ""],
+        &[],
+    ];
+    for options in &shapes {
+        for target in &targets {
+            for list in id_lists {
+                let ids: Vec<String> = list.iter().map(ToString::to_string).collect();
+                let DeleteOutcome::Refused(r) = delete_tracks(target, &ids, options) else {
+                    panic!("not refused: {} {ids:?}", target.display());
+                };
+                assert_eq!(r.reason, DeleteRefusalReason::ReadOnlyMode);
+                assert_eq!(r.message, MESSAGE);
+                assert_eq!(r.ids, ids);
+                assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+            }
+        }
+    }
+    assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
+    assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+#[test]
+fn the_delete_refusal_json_matches_the_documented_shape() {
+    let out = delete_tracks(
+        Path::new("master.db"),
+        &["10000".to_string(), "10001".to_string()],
+        &DeleteTracksOptions::default(),
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "ids": ["10000", "10001"],
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
 }
 
 #[test]

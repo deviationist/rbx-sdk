@@ -3,7 +3,8 @@
 //!
 //! The types exist with the feature `rekordbox` alone, as the tag write types
 //! do: they are inert, so a consumer can build options and read outcome JSON
-//! without the write API. Only `add_track` and `edit_track` need `write`.
+//! without the write API. Only `add_track`, `edit_track` and `delete_tracks`
+//! need `write`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::AccessMode;
 use crate::error::ErrorInfo;
+use crate::library::model::PlaylistRef;
 use crate::options::AnalyzeOptions;
 use crate::path_map::PathMap;
 
@@ -619,6 +621,153 @@ pub struct EditFailure {
     /// True once upstream's call has started: the library copy may have
     /// been changed and should be discarded. Any failure stops a run of
     /// edits on the copy, either way.
+    pub library_changed: bool,
+}
+
+/// How `delete_tracks` runs. Start from [`Default`] and set what differs.
+#[derive(Clone, Default, PartialEq)]
+pub struct DeleteTracksOptions {
+    /// `ReadOnly` (the default) refuses the call before anything is looked
+    /// at (`docs/access.md`).
+    pub access: AccessMode,
+    /// The library-path to local-path map, only to report each track's
+    /// `local_path`: a delete opens no audio file and removes none.
+    pub path_map: Option<PathMap>,
+    /// The database passphrase. `None` is rekordbox's own.
+    pub passphrase: Option<String>,
+}
+
+/// `Debug` never prints the passphrase.
+impl fmt::Debug for DeleteTracksOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeleteTracksOptions")
+            .field("access", &self.access)
+            .field("path_map", &self.path_map)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+/// What one `delete_tracks` call did. The `status` field tells the three
+/// apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DeleteOutcome {
+    /// The tracks found are out of the collection and their playlists, read
+    /// back; the ids that are not live tracks are in `not_found`.
+    Deleted(Deleted),
+    /// Declined before anything was written: the library is unchanged.
+    Refused(DeleteRefusal),
+    /// Something went wrong; `library_changed` says whether the library copy
+    /// may have been changed.
+    Failed(DeleteFailure),
+}
+
+/// Tracks removed from the collection (rekordbox's Remove from Collection),
+/// read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Deleted {
+    pub schema_version: u32,
+    /// The tracks removed, in input order, each once.
+    pub tracks: Vec<DeletedTrack>,
+    /// The ids given that are not live tracks, in input order, each once:
+    /// passed over, as upstream passes them over. An id that is not a
+    /// number in its own decimal spelling is one of them.
+    pub not_found: Vec<String>,
+    /// The rows upstream's removal changed: one per track and one per
+    /// playlist entry it had (the renumbered entries of the same playlists
+    /// are not counted, as upstream does not count them).
+    pub rows: usize,
+}
+
+/// One track removed from the collection. What it leaves (its audio file,
+/// analysis and artwork files, cues, plays in histories, Tag List and My
+/// Tag rows) stays, as upstream leaves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DeletedTrack {
+    pub id: String,
+    /// The track's title.
+    pub title: String,
+    /// `FolderPath` as stored.
+    pub stored_path: String,
+    /// The library path through the path map (unchanged when no pair
+    /// matches), as the library reads give it. The file stays there.
+    pub local_path: String,
+    /// Whether a pair of the map matched. Absent when no map is set and
+    /// for a track with an empty library path, as in the library reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped: Option<bool>,
+    /// `AnalysisDataPath` as stored (share-relative): the `.DAT` the share
+    /// folder still holds, with the `.EXT` and `.2EX` beside it. `None`
+    /// when the track has none.
+    pub analysis_path: Option<String>,
+    /// `ImagePath` as stored (share-relative): the artwork file the share
+    /// folder still holds. `None` when the track has none.
+    pub artwork_path: Option<String>,
+    /// The playlists it was removed from, as the library reads name them,
+    /// in the order of the playlist tree.
+    pub playlists: Vec<PlaylistRef>,
+}
+
+/// Why a delete was declined. Stable: it is in the JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DeleteRefusalReason {
+    /// The caller did not allow writes (`AccessMode::ReadOnly`).
+    ReadOnlyMode,
+    /// The target is not a plain library copy: not there, a symlink, not a
+    /// regular file, more than one hard link, or the installed library.
+    TargetUnsafe,
+    /// The library is in use: its folder holds a `-wal`, `-shm` or
+    /// `-journal`, or rekordbox's other library files.
+    NotAtRest,
+}
+
+impl DeleteRefusalReason {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnlyMode => "read_only_mode",
+            Self::TargetUnsafe => "target_unsafe",
+            Self::NotAtRest => "not_at_rest",
+        }
+    }
+}
+
+impl fmt::Display for DeleteRefusalReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A delete declined before anything was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DeleteRefusal {
+    pub schema_version: u32,
+    /// As given.
+    pub ids: Vec<String>,
+    pub reason: DeleteRefusalReason,
+    pub message: String,
+}
+
+/// A delete that failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DeleteFailure {
+    pub schema_version: u32,
+    /// As given.
+    pub ids: Vec<String>,
+    pub error: ErrorInfo,
+    /// True once upstream's removal has been called: the library copy may
+    /// have been changed and should be discarded.
     pub library_changed: bool,
 }
 
