@@ -11,7 +11,8 @@
 # decrypted), its diff against the snapshot (only what a delete may change)
 # and the read-back of the ids:
 #   1. the in-use case: an empty master.db-journal beside the copy must give
-#      not_at_rest with the SHA-256 unchanged; the script removes the file;
+#      not_at_rest with the SHA-256 unchanged; the script removes the file,
+#      however the run ends;
 #   2. the delete: every id removed, out of its playlists, the other entries
 #      renumbered, nothing else changed; no id reads back as a track; the
 #      share folder unchanged byte for byte;
@@ -68,7 +69,10 @@ JOURNAL=$(tc_exact "$LIB/master.db-journal") || exit
   tc_die 1 "$WORK is marked '$(tc_marker_get "$M" state)': a step did not finish; discard it and make a new working copy"
 [ "$(tc_sha "$DB")" = "$(tc_marker_get "$M" master_sha256)" ] ||
   tc_die 1 "library/master.db changed outside these scripts; discard the working copy"
-if [ "$(tc_marker_get "$M" deletes)" != 0 ] || [ -e "$R/delete-ids.txt" ] || compgen -G "$S/delete-*" >/dev/null; then
+# A working copy made before the marker counted deletes has no deletes=
+# line: 0.
+deletes_done=$(tc_marker_count "$M" deletes) || exit
+if [ "$deletes_done" != 0 ] || [ -e "$R/delete-ids.txt" ] || compgen -G "$S/delete-*" >/dev/null; then
   tc_die 1 "$WORK already ran the delete acceptance; make a new working copy"
 fi
 [ ! -e "$JOURNAL" ] || tc_die 1 "library/master.db-journal exists: the library is in use"
@@ -110,11 +114,16 @@ step() {
   tool readback --db "$DB" "${pass_args[@]}" --json -- "${IDS[@]}" >"$R/delete-$i-before.json" || true
   before=$(tc_marker_get "$M" master_sha256)
   tc_marker_set "$M" state deleting
-  [ "$kind" != in_use ] || : >"$JOURNAL"
+  if [ "$kind" = in_use ]; then
+    # Removed however the run ends, from here until it is removed below.
+    tc_drop_on_exit "$JOURNAL"
+    : >"$JOURNAL"
+  fi
   rc=0
   tool delete --db "$DB" "${map_args[@]}" "${pass_args[@]}" --json -- "${IDS[@]}" >"$R/delete-$i.json" || rc=$?
   if [ "$kind" = in_use ]; then
     rm -f -- "$JOURNAL"
+    tc_keep_on_exit
     [ "$rc" = 1 ] && [ "$(tc_py field "$R/delete-$i.json" outcome.reason)" = not_at_rest ] ||
       tc_die 1 "the in-use case was not refused as not_at_rest (exit $rc); the working copy stays marked 'deleting'"
   fi
@@ -123,7 +132,8 @@ step() {
   IFS=$'\t' read -r status n <"$TMPDIR/status"
   if [ "$status" = deleted ] && [ "$n" -gt 0 ]; then
     tc_marker_set "$M" master_sha256 "$after"
-    tc_marker_set "$M" deletes "$(($(tc_marker_get "$M" deletes) + n))"
+    deletes_done=$(tc_marker_count "$M" deletes) || exit
+    tc_marker_set "$M" deletes "$((deletes_done + n))"
   elif [ "$status" = deleted ] || [ "$status" = refused ]; then
     [ "$after" = "$before" ] || tc_die 1 "a delete that removed nothing changed library/master.db; the working copy stays marked 'deleting'"
   else

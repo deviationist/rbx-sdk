@@ -8,7 +8,8 @@ files named on its command line, which the scripts check are inside the
 test-copy root.
 
 Commands:
-  field <json> <path>                    print one value (dotted path, list indexes as numbers)
+  field <json> <path>                    print one value (dotted path, list indexes as numbers;
+                                         nothing for a path that is not there)
   same-source <before> <after>           source-check snapshots and SHA-256 equal, or exit 1
   base-json ...                          write base.json (see the code)
   fixture-base-json ...                  write a fixture base's base.json (see the code)
@@ -98,7 +99,8 @@ def cmd_field(path, dotted):
     value = load(path)
     for part in dotted.split("."):
         if isinstance(value, list):
-            value = value[int(part)]
+            at = int(part)
+            value = value[at] if -len(value) <= at < len(value) else None
         elif isinstance(value, dict):
             value = value.get(part)
         else:
@@ -888,6 +890,8 @@ def cmd_edit_plan(report_path, keys_path, base_json_path, audio, out):
     dump(out, {
         "library_prefix": report["library_prefix"],
         "audio": audio,
+        # edit.sh reads it back first: it must be no track of this library.
+        "unknown_id": unknown,
         "tracks": {"wav": wav, "aiff": aiff, "row_only": row_only, "base": base_ids[:1]},
         "key_rows": rows,
         "steps": steps,
@@ -1067,6 +1071,19 @@ def check_key_tag(step, reports, i, edited):
     return problems, {"write": write, "read": read}
 
 
+def check_share(reports, prefix):
+    """The share folder's files, by SHA-256, before and after a step: an edit
+    or a delete writes none of them."""
+    before, after = (load_opt(os.path.join(reports, f"{prefix}-share-{n}.json")) for n in ("before", "after"))
+    if not os.path.exists(os.path.join(reports, f"{prefix}-share-before.json")) \
+            or not os.path.exists(os.path.join(reports, f"{prefix}-share-after.json")):
+        return ["no SHA-256 of the share folder before and after the step"]
+    if before != after:
+        changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        return [f"the share folder changed (it must stay byte for byte): {changed}"]
+    return []
+
+
 def cmd_check_edit(plan_path, index, reports, results_path):
     plan = load(plan_path)
     i = int(index)
@@ -1077,6 +1094,7 @@ def cmd_check_edit(plan_path, index, reports, results_path):
     quick = load_opt(os.path.join(reports, f"edit-{i}-quick.json"))
     if not quick.get("ok"):
         problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
+    problems += check_share(reports, f"edit-{i}")
     problems += check_diff(step, edited, load_opt(os.path.join(reports, f"edit-{i}-diff.json")))
     problems += check_readback(step, edited, load_opt(os.path.join(reports, f"edit-{i}-readback.json")))
     tag = None
@@ -1190,12 +1208,29 @@ def check_delete_diff(ids, deleted, diff):
     for c in gone:
         if set(c["columns"]) != TOMBSTONE or not tombstoned(c):
             problems.append(f"djmdSongPlaylist {c['key']}: {sorted(c['columns'])} changed, not tombstoned")
+    def number(c, side):
+        """An entry's TrackNo on one side of the diff, as a number."""
+        moved_no = c["columns"].get("TrackNo")
+        text = moved_no[side] if moved_no else (c.get("row") or {}).get("TrackNo")
+        try:
+            return int(text)
+        except (TypeError, ValueError):
+            return None
+
     for c in moved:
         row = c.get("row") or {}
         if row.get("PlaylistID") not in playlists:
             problems.append(f"djmdSongPlaylist {c['key']}: an entry of playlist {row.get('PlaylistID')}, which held no removed track, changed")
         if set(c["columns"]) != RENUMBER:
             problems.append(f"djmdSongPlaylist {c['key']}: {sorted(c['columns'])} changed, not a renumbering")
+            continue
+        # Numbered 1 to n again in order: one less for each removed entry of
+        # the same playlist before it.
+        old, new = number(c, "against"), number(c, "db")
+        before_it = sum(1 for g in gone if g["row"]["PlaylistID"] == row.get("PlaylistID")
+                        and number(g, "against") is not None and old is not None and number(g, "against") < old)
+        if old is None or new != old - before_it:
+            problems.append(f"djmdSongPlaylist {c['key']}: TrackNo {old} -> {new}, expected {None if old is None else old - before_it}")
     want = {(t["id"], p["id"]) for t in deleted.get("tracks", []) for p in t.get("playlists", [])}
     have = {(c["row"]["ContentID"], c["row"]["PlaylistID"]) for c in gone}
     if want - have:
@@ -1229,12 +1264,10 @@ def cmd_check_delete(reports, index, kind, ids_path):
     quick = load_opt(os.path.join(reports, f"delete-{i}-quick.json"))
     before = readback_by_id(load_opt(os.path.join(reports, f"delete-{i}-before.json")))
     after = readback_by_id(load_opt(os.path.join(reports, f"delete-{i}-readback.json")))
-    share = [load_opt(os.path.join(reports, f"delete-{i}-share-{n}.json")) for n in ("before", "after")]
     problems = []
     if not quick.get("ok"):
         problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
-    if share[0] != share[1]:
-        problems.append("the share folder changed (it must stay byte for byte)")
+    problems += check_share(reports, f"delete-{i}")
     status = outcome.get("status")
     if kind == "in_use":
         if status != "refused" or outcome.get("reason") != "not_at_rest":

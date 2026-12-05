@@ -9,11 +9,12 @@
 # `editing` (`ready` again after it, with the new SHA-256; a refusal must
 # leave the SHA-256 unchanged); then the tool's quick-check (the copy
 # reopened and decrypted), its diff against the snapshot (only what an edit
-# may change) and the read-back of the track. The first step is the in-use
-# case: an empty master.db-journal beside the copy must give not_at_rest and
-# leave the SHA-256 unchanged; the script removes the file. The key steps
-# write the edited key into the track's own file under audio/ with the
-# tool's write-key, as rb does, and read it back. Writes
+# may change; the share folder must stay byte for byte) and the read-back of
+# the track. The first step is the in-use case: an empty master.db-journal
+# beside the copy must give not_at_rest and leave the SHA-256 unchanged; the
+# script removes the file, however the run ends. The key steps write the
+# edited key into the track's own file under audio/ with the tool's
+# write-key, as rb does, and read it back. Writes
 # reports/edit-report.json and reports/edit-report.txt; exit 1 on any
 # mismatch. A working copy of a fixture base needs no --passphrase-file.
 # docs/library-edits.md, *Test copies*.
@@ -60,7 +61,9 @@ JOURNAL=$(tc_exact "$LIB/master.db-journal") || exit
 [ -f "$R/accept-report.json" ] || tc_die 1 "$WORK has no reports/accept-report.json: run add.sh first"
 [ "$(tc_py field "$R/accept-report.json" ok)" = true ] ||
   tc_die 1 "the add acceptance of $WORK did not pass: edit.sh runs after a passing add.sh"
-if [ "$(tc_marker_get "$M" edits)" != 0 ] || [ -e "$R/edit-plan.json" ] || compgen -G "$S/edit-*" >/dev/null; then
+# A working copy made before the marker counted edits has no edits= line: 0.
+edits_done=$(tc_marker_count "$M" edits) || exit
+if [ "$edits_done" != 0 ] || [ -e "$R/edit-plan.json" ] || compgen -G "$S/edit-*" >/dev/null; then
   tc_die 1 "$WORK already ran the edit acceptance; make a new working copy"
 fi
 [ ! -e "$JOURNAL" ] || tc_die 1 "library/master.db-journal exists: the library is in use"
@@ -85,6 +88,11 @@ tool keys --db "$DB" "${pass_args[@]}" --json >"$R/edit-keys.json" || tc_die 1 "
 tc_py edit-plan "$R/accept-report.json" "$R/edit-keys.json" "$base_json" "$A" "$R/edit-plan.json"
 tc_py audio-sums "$A" "$R/edit-audio-before.json"
 map="$(tc_py field "$R/edit-plan.json" library_prefix)=$A"
+# The id the set takes as unknown must not be a track here.
+unknown=$(tc_py field "$R/edit-plan.json" unknown_id)
+tool readback --db "$DB" "${pass_args[@]}" --json -- "$unknown" >"$R/edit-unknown-readback.json" || true
+[ -z "$(tc_py field "$R/edit-unknown-readback.json" tracks.0.details)" ] ||
+  tc_die 1 "the id the edit set takes as unknown ($unknown) is a track in this library"
 
 # snapshot <dir>: library/ as it is now (master.db and share/).
 snapshot() {
@@ -100,16 +108,22 @@ while IFS=$'\t' read -r -u 3 i name kind id; do
   tc_log "step $i: $name (track $id)"
   snap="$S/edit-$(printf %02d "$i")-$name"
   snapshot "$snap"
+  tc_py audio-sums "$LIB/share" "$R/edit-$i-share-before.json"
   mapfile -t edits < <(tc_py edit-args "$R/edit-plan.json" "$i")
   sets=()
   for e in "${edits[@]}"; do sets+=(--set "$e"); done
   before=$(tc_marker_get "$M" master_sha256)
   tc_marker_set "$M" state editing
-  [ "$kind" != in_use ] || : >"$JOURNAL"
+  if [ "$kind" = in_use ]; then
+    # Removed however the run ends, from here until it is removed below.
+    tc_drop_on_exit "$JOURNAL"
+    : >"$JOURNAL"
+  fi
   rc=0
   tool edit --db "$DB" --id "$id" "${sets[@]}" --path-map "$map" "${pass_args[@]}" --json >"$R/edit-$i.json" || rc=$?
   if [ "$kind" = in_use ]; then
     rm -f -- "$JOURNAL"
+    tc_keep_on_exit
     [ "$rc" = 1 ] && [ "$(tc_py field "$R/edit-$i.json" outcomes.0.reason)" = not_at_rest ] ||
       tc_die 1 "the in-use case was not refused as not_at_rest (exit $rc); the working copy stays marked 'editing'"
   fi
@@ -117,7 +131,8 @@ while IFS=$'\t' read -r -u 3 i name kind id; do
   case $rc in
     0)
       tc_marker_set "$M" master_sha256 "$after"
-      tc_marker_set "$M" edits "$(($(tc_marker_get "$M" edits) + ${#edits[@]}))"
+      edits_done=$(tc_marker_count "$M" edits) || exit
+      tc_marker_set "$M" edits "$((edits_done + ${#edits[@]}))"
       tc_marker_set "$M" state ready
       ;;
     1)
@@ -137,7 +152,7 @@ while IFS=$'\t' read -r -u 3 i name kind id; do
       file=$(tc_inside_root "$file") || exit
       case $file in "$A"/*) ;; *) tc_die 1 "the key tag's file $file is not under the working copy's audio/" ;; esac
       tc_py audio-facts "$file" "$R/edit-$i-audio-before.json"
-      tool write-key --file "$file" --key "$key" --json >"$R/edit-$i-write-key.json" || true
+      tool write-key --work "$W" --file "$file" --key "$key" --json >"$R/edit-$i-write-key.json" || true
       tool read-key --file "$file" --json >"$R/edit-$i-read-key.json" || true
       tc_py audio-facts "$file" "$R/edit-$i-audio-after.json"
       [ "$(tc_sha "$DB")" = "$after" ] || tc_die 1 "the key tag write changed library/master.db"
@@ -150,6 +165,7 @@ while IFS=$'\t' read -r -u 3 i name kind id; do
   tool diff --db "$DB" --against "$snap/master.db" "${pass_args[@]}" --json >"$R/edit-$i-diff.json" || drc=$?
   [ "$drc" -le 1 ] || mismatch=1
   tool readback --db "$DB" "${pass_args[@]}" --json -- "$id" >"$R/edit-$i-readback.json" || true
+  tc_py audio-sums "$LIB/share" "$R/edit-$i-share-after.json"
   tc_py check-edit "$R/edit-plan.json" "$i" "$R" "$R/edit-results.jsonl" || mismatch=1
 done 3<"$TMPDIR/steps"
 
