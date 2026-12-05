@@ -37,6 +37,7 @@ if cmd in ("keys", "diff") and on("want_pass"):
         sys.exit(2)
 if cmd == "fixture":
     d = flag("--dir")
+    shape = flag("--shape") or "empty"
     if os.listdir(d):
         print(json.dumps({"error": "not empty"}))
         sys.exit(2)
@@ -45,9 +46,13 @@ if cmd == "fixture":
     os.makedirs(os.path.join(d, "share", "PIONEER", "USBANLZ"))
     with open(os.path.join(d, "fixture.passphrase"), "w") as f:
         f.write("stub-fixture-pass\n")
+    tracks = 40 if shape == "default" else 0
+    if on("fixture_wrong_shape"):
+        shape = "other"
     with open(os.path.join(d, "fixture.json"), "w") as f:
         json.dump({"made_by": "stub", "passphrase": "stub-name", "passphrase_file": "fixture.passphrase",
-                   "counts": {"tracks": 0}}, f)
+                   "shape": {"name": shape}, "counts": {"tracks": tracks},
+                   "track_ids": [str(10000 + i) for i in range(tracks)]}, f)
     if on("fixture_extra"):
         open(os.path.join(d, "master.db-wal"), "w").close()
     print(json.dumps({"ok": True}))
@@ -67,14 +72,56 @@ if cmd == "quick-check":
         os.mkdir(os.path.join(os.path.dirname(db), "unreadable"), 0)
     if on("link_on_quick"):
         os.link(db, os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "a-second-link"))
-    tracks = 0 if os.path.exists(os.path.join(os.path.dirname(db), "fixture.passphrase")) else 3
+    record = os.path.join(os.path.dirname(db), "fixture.json")
+    if os.path.exists(record):
+        tracks = json.load(open(record))["counts"]["tracks"]
+    else:
+        tracks = 0 if os.path.exists(os.path.join(os.path.dirname(db), "fixture.passphrase")) else 3
     print(json.dumps({"ok": not on("quick_fail"), "quick_check": ["ok"], "tracks": tracks}))
     sys.exit(1 if on("quick_fail") else 0)
 if cmd == "keys":
     keys = [{"pitch": p, "minor": m, "rows": 0, "classic": "Am", "camelot": "8A", "name": "Am",
              "holding": None, "analysed": None} for p in range(12) for m in (True, False)]
-    print(json.dumps({"notation": "classic", "rows": [], "keys": keys}))
+    rows = [{"id": "1", "name": "Am", "tracks": 1}, {"id": "2", "name": "Cm", "tracks": 1}] if on("key_rows") else []
+    print(json.dumps({"notation": "classic", "rows": rows, "keys": keys}))
     sys.exit(0)
+# edit and delete: with ctl/write_mode ignore_journal, a library in use is
+# not refused; refuse_and_change refuses and still changes master.db.
+# Otherwise a -journal beside the copy is refused (not_at_rest), and
+# anything else is answered without a write: edited unchanged, or every id
+# not found. With ctl/edit_answers, diff says identical and readback finds
+# every id, as edit.sh and delete.sh read them.
+if cmd == "diff" and on("edit_answers"):
+    print(json.dumps({"identical": True, "tables": [], "analysis": [],
+                      "tables_only_in_db": [], "tables_only_in_against": []}))
+    sys.exit(0)
+if cmd == "readback" and on("edit_answers"):
+    ids = args[args.index("--") + 1:]
+    print(json.dumps({"tracks": [{"id": i, "details": {"title": "stub"}, "row": {}} for i in ids]}))
+    sys.exit(0)
+if cmd in ("edit", "delete"):
+    mode = open(os.path.join(ctl, "write_mode")).read().strip() if on("write_mode") else "honest"
+    in_use = os.path.exists(db + "-journal") and mode != "ignore_journal"
+    if mode == "refuse_and_change":
+        with open(db, "ab") as f:
+            f.write(b"x")
+    ids = [a for a in args[args.index("--") + 1:]] if "--" in args else []
+    if cmd == "edit":
+        sets = [args[i + 1] for i, a in enumerate(args) if a == "--set"]
+        if in_use or mode == "refuse_and_change":
+            out = [{"status": "refused", "id": flag("--id"), "field": s.split("=")[0], "value": s.split("=", 1)[1],
+                    "reason": "not_at_rest", "message": "stub"} for s in sets[:1]]
+            print(json.dumps({"outcomes": out}))
+            sys.exit(1)
+        out = [{"status": "edited", "id": flag("--id"), "field": s.split("=")[0], "value": s.split("=", 1)[1],
+                "changed": False, "local_path": "/nowhere"} for s in sets]
+        print(json.dumps({"outcomes": out}))
+        sys.exit(0)
+    if in_use or mode == "refuse_and_change":
+        print(json.dumps({"outcome": {"status": "refused", "ids": ids, "reason": "not_at_rest", "message": "stub"}}))
+        sys.exit(1)
+    print(json.dumps({"outcome": {"status": "deleted", "tracks": [], "not_found": ids, "rows": 0}}))
+    sys.exit(1)
 if cmd == "add":
     mode = open(os.path.join(ctl, "add_mode")).read().strip() if on("add_mode") else "refuse"
     local = args[-1]
@@ -710,4 +757,163 @@ case_tc_discard_work() {
   eq "$RC" 0 "--older-than runs"
   if [ ! -e "$second" ] && [ -d "$TCR/work/no-marker" ]; then pass; else fail "only the older working copy goes"; fi
   if [ -d "$TCR/bases/b1" ]; then pass; else fail "bases are never discarded"; fi
+}
+
+case_tc_make_fixture_base_shapes() {
+  tc_world
+  tcrun make-fixture-base.sh --name pop --tool "$TC/tool" --shape default
+  eq "$RC" 0 "a fixture base of the default shape ($OUT)"
+  has "$OUT" "shape default, 40 tracks" "it names its shape and track count"
+  has "$(cat "$TCR/bases/pop/base.json")" '"shape": "default"' "base.json names the shape"
+  has "$(cat "$TCR/bases/pop/base.json")" '"tracks": 40' "and the track count"
+  tcrun make-fixture-base.sh --name e --tool "$TC/tool"
+  eq "$RC" 0 "no --shape is the empty shape"
+  has "$(cat "$TCR/bases/e/base.json")" '"shape": "empty"' "named empty"
+  tcrun make-fixture-base.sh --name x --tool "$TC/tool" --shape big
+  eq "$RC" 2 "an unknown shape is a usage error"
+  : >"$TC/ctl/fixture_wrong_shape"
+  tcrun make-fixture-base.sh --name w --tool "$TC/tool" --shape default
+  rm "$TC/ctl/fixture_wrong_shape"
+  eq "$RC" 1 "a record of another shape is refused"
+  has "$OUT" "not 'default'" "it says why"
+  if [ ! -e "$TCR/bases/w" ]; then pass; else fail "no base is made"; fi
+}
+
+# tc_accepted: a working copy of base b1 (W) with a passing add report.
+tc_accepted() {
+  tc_work
+  tc_report
+}
+
+# tc_report: a passing add report in W, as edit.sh reads it, and key rows in
+# the stub's library.
+tc_report() {
+  cat >"$W/reports/accept-report.json" <<JSON
+{"ok": true, "library_prefix": "/Volumes/T", "tracks": [
+ {"label": "clicks/a.wav", "id": "101", "stored_path": "/Volumes/T/clicks/a.wav", "local_path": "$W/audio/clicks/a.wav", "row_only": false, "key": "Am"},
+ {"label": "keys/k.aiff", "id": "102", "stored_path": "/Volumes/T/keys/k.aiff", "local_path": "$W/audio/keys/k.aiff", "row_only": false, "key": "Cm"},
+ {"label": "control/c.wav", "id": "103", "stored_path": "/Volumes/T/control/c.wav", "local_path": "$W/audio/control/c.wav", "row_only": true, "key": null}]}
+JSON
+  : >"$TC/ctl/key_rows"
+  : >"$TC/ctl/edit_answers"
+}
+
+case_tc_new_work_counts_edits_and_deletes() {
+  tc_world
+  tc_work
+  eq "$(marker edits)" 0 "no edits yet"
+  eq "$(marker deletes)" 0 "no deletes yet"
+}
+
+case_tc_edit_runs_its_steps_with_snapshots_and_marks() {
+  tc_world
+  tc_work
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "edit.sh needs add.sh's report"; has "$OUT" "run add.sh first" "it says why"
+  echo '{"ok": false}' >"$W/reports/accept-report.json"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "and a passing one"; has "$OUT" "did not pass" "it says why"
+  tc_report
+  local before
+  before=$(marker master_sha256)
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  # The stub edits nothing and diffs nothing: every step after the in-use
+  # case is a mismatch, and the run goes on to the end.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "in-use (1 of 1): ok" "the in-use case is refused and checked first"
+  has "$OUT" "key-tag-wav" "every step runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker master_sha256)" "$before" "the digest as it was"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'edit-*' | wc -l)" 9 "one snapshot per step (no base track in a copy base)"
+  eq "$(stat -c %a "$W/snapshots" "$W/snapshots/edit-00-in-use")" $'700\n700' "snapshot folders are 0700"
+  eq "$(stat -c %a "$W/snapshots/edit-00-in-use/master.db")" 600 "and their files 0600"
+  if cmp -s "$W/snapshots/edit-00-in-use/master.db" "$W/library/master.db"; then pass; else fail "the snapshot is the library"; fi
+  if [ -f "$W/reports/edit-report.json" ] && [ -f "$W/reports/edit-report.txt" ]; then pass; else fail "the report is written"; fi
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the edit acceptance" "it says why"
+}
+
+case_tc_edit_in_use_not_refused_or_a_refusal_that_writes() {
+  tc_world
+  tc_accepted
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" editing "the working copy stays marked editing"
+  rm "$TC/ctl/write_mode"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a working copy marked editing is refused"; has "$OUT" "marked 'editing'" "it says why"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "a refused edit changed library/master.db" "it says why"
+  eq "$(marker state)" editing "and leaves editing"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  # A journal already beside the copy: refused before anything.
+  tcrun new-work.sh --base b1 --label j
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  : >"$W/library/master.db-journal"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a library already in use is refused"; has "$OUT" "the library is in use" "it says why"
+  eq "$(marker state)" ready "nothing was marked"
+}
+
+case_tc_delete_runs_its_steps_and_marks() {
+  tc_world
+  tc_work
+  : >"$TC/ctl/edit_answers"
+  tcrun delete.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 2 "no ids is a usage error"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001 x-1
+  eq "$RC" 2 "an id that is not a number is a usage error"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001 10001
+  eq "$RC" 2 "an id given twice is a usage error"
+  local before
+  before=$(marker master_sha256)
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001 10002
+  # The stub finds no track: the delete step is a mismatch.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "in_use: ok" "the in-use case is refused and checked first"
+  has "$OUT" "again: ok" "the second delete runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker master_sha256)" "$before" "the digest as it was"
+  eq "$(marker deletes)" 0 "nothing removed"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'delete-*' | wc -l)" 3 "one snapshot per step"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the delete acceptance" "it says why"
+  # In use and not refused.
+  tcrun new-work.sh --base b1 --label u
+  W=$(tail -n1 <<<"$OUT")
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" deleting "the working copy stays marked deleting"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a working copy marked deleting is refused"; has "$OUT" "marked 'deleting'" "it says why"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "and add.sh refuses it too"; has "$OUT" "marked 'deleting'" "named"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "removed nothing changed library/master.db" "it says why"
+  eq "$(marker state)" deleting "and leaves deleting"
 }
