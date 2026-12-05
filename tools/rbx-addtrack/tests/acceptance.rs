@@ -1417,13 +1417,49 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         .collect();
     key_rows.sort();
     assert_eq!(serde_json::json!(key_rows), accept["djmd_key_rows_made"]);
-    // Only the entries of the one playlist the base track was in.
-    for c in tables["djmdSongPlaylist"]["rows_changed"]
+    // Only the entries of the one playlist the base track was in: its own,
+    // tombstoned, and exactly the ones after it, each one number up.
+    let entries = tables["djmdSongPlaylist"]["rows_changed"]
         .as_array()
-        .unwrap()
-    {
-        assert_eq!(c["row"]["PlaylistID"], playlist["id"], "{c:#}");
-    }
+        .unwrap();
+    let number = |c: &Value, side: &str| -> u64 {
+        c["columns"]["TrackNo"][side]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let removed_at: u64 = entries
+        .iter()
+        .find(|c| c["row"]["ContentID"] == gone_base)
+        .map(|c| {
+            assert_eq!(c["columns"]["rb_local_deleted"]["db"], "1", "{c:#}");
+            c["row"]["TrackNo"].as_str().unwrap().parse().unwrap()
+        })
+        .unwrap();
+    let mut moved: Vec<(&str, u64, u64)> = entries
+        .iter()
+        .filter(|c| c["row"]["ContentID"] != gone_base)
+        .map(|c| {
+            assert_eq!(c["row"]["PlaylistID"], playlist["id"], "{c:#}");
+            (
+                c["row"]["ContentID"].as_str().unwrap(),
+                number(c, "against"),
+                number(c, "db"),
+            )
+        })
+        .collect();
+    moved.sort_unstable();
+    // Upstream's default shape: the playlist holds its first five tracks
+    // in order, so the ones after the removed base track are the next three.
+    let after: Vec<(&str, u64, u64)> = (2..5)
+        .map(|i| {
+            let at = u64::try_from(i).unwrap() + 1;
+            (base_ids[i].as_str(), at, at - 1)
+        })
+        .collect();
+    assert_eq!(removed_at, 2, "the removed base track was second");
+    assert_eq!(moved, after, "{entries:#?}");
     eprintln!(
         "{}\n{}",
         fs::read_to_string(work.join("reports/edit-report.txt")).unwrap(),
