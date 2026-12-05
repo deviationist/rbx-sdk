@@ -564,11 +564,12 @@ rekordbox is not run in this cycle. Two automated checks, both of which
 - **`empty`** (as today): no tracks, an empty `djmdKey`.
 - **`populated`** (new): `make-fixture-base.sh --shape default`, through the
   tool's `fixture --shape default`: upstream's fixture builder with its
-  default shape (40 tracks, 3 playlists of 5 tracks, 2 history sessions,
-  cues), real schema, encrypted with upstream's fixture passphrase, no
+  default shape (40 tracks, 3 playlists of 5 tracks, 2 history sessions of
+  5 plays; the default shape makes no cues, and no track sits in two
+  playlists), real schema, encrypted with upstream's fixture passphrase, no
   personal data. The tracks name files that do not exist. `fixture.json`
-  records the shape. It gives a delete what an empty base cannot: tracks in
-  playlists, with cues and plays.
+  records the shape and the track ids. It gives a delete what an empty base
+  cannot: tracks in playlists, with plays.
 
 They prove the calls and the tooling locally.
 
@@ -581,11 +582,12 @@ On a fixture base, all inside the sandbox, no real library anywhere:
 3. `add.sh` (as today): the analysed click tracks (their analysis files and
    the key rows the analysis makes), the AIFF whose `TKEY` names a key the
    base lacks, and the row-only control.
-4. `edit.sh` (new): the edit acceptance set (below) on the added tracks and
-   on fixture tracks, then the key edit with the key tag on the AIFF, and
-   the in-use case (`not_at_rest`).
-5. `delete.sh` (new): an added track and a fixture track that sits in two
-   playlists, then the same ids again (`not_found`), and the in-use case.
+4. `edit.sh` (new): the in-use case (`not_at_rest`), then the edit
+   acceptance set (below) on the added tracks and on a fixture track, then
+   the key edit with the key tag on the AIFF.
+5. `delete.sh` (new): the in-use case, then an added track and a fixture
+   track that sits in a playlist and a history session (the default shape
+   has none in two playlists), then the same ids again (`not_found`).
 6. After each of steps 3 to 5: `rbx-addtrack quick-check` (the copy
    reopened and decrypted, `quick_check`) and `readback` of the tracks the
    step touched.
@@ -617,7 +619,7 @@ probe check and every doc for no gain. New subcommands, same conventions
 | Script | Does |
 |---|---|
 | `make-fixture-base.sh --shape <empty\|default>` | as today; `default` builds the populated base |
-| `edit.sh --work <dir> --tool <path>` | Once per working copy, which must be `ready` with its recorded SHA-256 after `add.sh`. Marks `editing` before each call and `ready` after it, with the new SHA-256; a refusal must leave the SHA-256 unchanged. Snapshots `library/` into `snapshots/<step>/` before each step. The set: every field set on a track and read back; the same value again (`changed: false`, the row's `rb_local_usn` and `updated_at` unchanged); each empty value upstream defines (`""` reference, 0, NULL key, no colour); a new artist name (one `djmdArtist` row more); refusals that change nothing: `year=abc`, `year=10000`, `rating=6`, `color=9`, a key the library lacks, an unknown id; a key edit to another row the library has, then `write-key` of the edited name into the AIFF in `audio/` and `read-key` back; the same on a WAV (`unsupported`); the in-use case: an empty `master.db-journal` the script makes beside the copy gives `not_at_rest` with the SHA-256 unchanged, and the script removes it. After each step, the tool's `quick-check` (reopened and decrypted, `quick_check`) and `diff` against its snapshot, which shows only what *Safety* allows. Writes `reports/edit-report.json` and `.txt`; exit 1 on any mismatch. |
+| `edit.sh --work <dir> --tool <path>` | Once per working copy, which must be `ready` with its recorded SHA-256 after `add.sh`. Marks `editing` before each call and `ready` after it, with the new SHA-256; a refusal must leave the SHA-256 unchanged. Snapshots `library/` into `snapshots/edit-<step>/` before each step. The set, the in-use case first: every field set on a track and read back; the same value again (`changed: false`, the row's `rb_local_usn` and `updated_at` unchanged); each empty value upstream defines (`""` reference, 0, NULL key, no colour); a new artist name (one `djmdArtist` row more); refusals that change nothing: `year=abc`, `year=10000`, `rating=6`, `color=9`, a key the library lacks, an unknown id; a key edit to another row the library has, then `write-key` of the edited name into the AIFF in `audio/` and `read-key` back; the same on a WAV (`unsupported`); the in-use case (first): an empty `master.db-journal` the script makes beside the copy gives `not_at_rest` with the SHA-256 unchanged, and the script removes it. After each step, the tool's `quick-check` (reopened and decrypted, `quick_check`) and `diff` against its snapshot, which shows only what *Safety* allows. Writes `reports/edit-report.json` and `.txt`; exit 1 on any mismatch. |
 | `delete.sh --work <dir> --tool <path> <id>...` | The same marks (`deleting`). The in-use case first, as in `edit.sh`. Deletes the ids given, runs `quick-check`, reads back, diffs against the snapshot (only what *Safety* allows; the analysis files and the audio unchanged byte for byte), then deletes them again and expects `not_found` with the SHA-256 unchanged. Writes `reports/delete-report.json` and `.txt`. |
 
 `.rbx-work` gains the states `editing` and `deleting`, and counts edits and
