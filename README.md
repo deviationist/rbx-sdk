@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.6.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.7.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -26,12 +26,12 @@ the tags JSON is schema version 2 (`docs/tags.md`).
 Path mapping works both ways: a library path to a local one (`local_path`, with
 a per-track `mapped` flag), a local path back to its library track (lookup by
 local path), and a stat-only path check that reports which library prefixes a
-map covers and which mapped files exist. Unreleased on `main`: an add's
+map covers and which mapped files exist. Since `0.7.0` an add's
 `added` outcome carries `analysed_key`, the analysed key in upstream's own
 names (classic `Dbm` and Camelot `12A`, what upstream writes into the file's
 key tag), beside `key`, the name of the library row the track went to. In
 JSON an optional field, so the edit schema stays version 1; in Rust a new
-field of `Added`, which a struct literal must name, so it comes in `0.7.0`
+field of `Added`, which a struct literal must name, hence the minor version
 (`docs/library-edits.md`, *Keys*).
 
 ## Scope, in order

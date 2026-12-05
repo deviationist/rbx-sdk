@@ -6,7 +6,7 @@ default-members = ["crates/rbx-sdk"]
 [workspace.package]
 edition = "2021"
 license = "GPL-2.0-or-later"
-version = "0.6.0"
+version = "0.7.0"
 
 [workspace.dependencies]
 # The upstream pin: the only place it is written in a manifest.
