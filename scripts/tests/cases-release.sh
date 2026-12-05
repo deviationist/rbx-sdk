@@ -32,7 +32,7 @@ case_release_tags_the_merge_commit() {
   eq "$(git -C "$r" tag -l --format='%(contents:subject)' v0.5.0)" "rbx-sdk 0.5.0" "the tag message"
   eq "$(git -C "$r" for-each-ref --format='%(objectname) %(refname)' refs/heads)" "$heads_before" "no branch pushed"
   has "$OUT" "make bump-consumers TAG=v0.5.0" "the next command is printed"
-  has "$OUT" "nightly" "the nightly reminder is printed"
+  hasnt "$OUT" "nightly" "no by-hand nightly reminder (the timer checks a new tag)"
   hasnt "$(cat "$T/ctl/calls.log")" "bump-consumers" "the bump is printed, not run"
   eq "$(git -C "$T/sdk" rev-parse HEAD)" "$co_head" "the operator's checkout keeps its HEAD"
   eq "$(git -C "$T/sdk" status --porcelain)" "" "the operator's checkout is clean"
