@@ -5,7 +5,10 @@
 //! added tracks have files there). Read-only.
 //!
 //! Rows are matched by their `ID` column, or the first column when a table
-//! has none; a table whose key values repeat is compared as a bag of rows.
+//! has none; a table whose key values repeat is compared as a bag of rows. A
+//! changed row is listed with its key, the columns that differ, and the row
+//! as `--db` holds it (`row`), so a check can tell whose row it is (a
+//! playlist entry's track and playlist).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -93,7 +96,11 @@ fn table_diff(a: &TableDump, b: &TableDump) -> Option<Value> {
                         .filter(|(_, (x, y))| x != y)
                         .map(|(c, (x, y))| (c.clone(), json!({ "db": x, "against": y })))
                         .collect();
-                    changed.push(json!({ "key": key, "columns": columns }));
+                    changed.push(json!({
+                        "key": key,
+                        "columns": columns,
+                        "row": row_json(&shared, row),
+                    }));
                 }
                 Some(_) => {}
             }
@@ -289,6 +296,7 @@ mod tests {
         assert_eq!(d["rows_removed"][0]["ID"], "3");
         assert_eq!(d["rows_changed"][0]["key"], "1");
         assert_eq!(d["rows_changed"][0]["columns"]["v"]["db"], "x");
+        assert_eq!(d["rows_changed"][0]["row"], json!({ "ID": "1", "v": "x" }));
         assert!(table_diff(&a, &a).is_none());
     }
 
