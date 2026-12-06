@@ -41,6 +41,8 @@ pub fn edit(args: &Args, db: &Path) -> Result<u8, String> {
         access: AccessMode::ReadWrite,
         path_map: path_map(args)?,
         passphrase: passphrase(args)?,
+        // The dev tool never overrides the write checks.
+        override_write_checks: false,
     };
     let mut outcomes: Vec<Value> = Vec::new();
     let mut code = YES;
@@ -83,6 +85,8 @@ pub fn delete(args: &Args, db: &Path) -> Result<u8, String> {
         access: AccessMode::ReadWrite,
         path_map: path_map(args)?,
         passphrase: passphrase(args)?,
+        // The dev tool never overrides the write checks.
+        override_write_checks: false,
     };
     let outcome = delete_tracks(db, &args.rest, &options);
     let code = match &outcome {
@@ -192,6 +196,7 @@ mod tests {
         for reason in [
             EditRefusalReason::ReadOnlyMode,
             EditRefusalReason::NotAtRest,
+            EditRefusalReason::AppRunning,
             EditRefusalReason::TargetUnsafe,
         ] {
             assert!(!goes_on(reason), "{reason}");

@@ -43,6 +43,11 @@ for `delete_tracks` with its own (`ids` as given). The key, the track, the
 value or the ids are not looked at either: read-only answers first (a
 delete with no ids is refused too, not `invalid_options`).
 
+The edits' `override_write_checks` is not access: it lifts only the write
+checks (`not_at_rest`, `app_running`; `library-edits.md`, *The target and
+the write checks*), and read-only mode refuses first, before the option is
+read, so `ReadOnly` with the override is still `read_only_mode`.
+
 `read_only_mode` is not `read_only`. `read_only` (a key write's status) is
 about the file: it is not writable for this user, and is passed over as
 rekordbox passes it over. `read_only_mode` is about the caller's options:
@@ -103,13 +108,14 @@ check counts the calls.
   bytes and stat as they were, and raises no inotify event at all, for the
   key writes, `add_track`, `edit_track` and `delete_tracks`;
   `tests/key_tag.rs`: what a granted key write does;
-  `tests/edit_add_no_events.rs`: a granted add writes nothing outside the
-  target's folder (but its private temp copies) and never the local audio
-  file; `tests/edit_track_no_events.rs` and
-  `tests/edit_delete_no_events.rs`: a library in use is refused with
-  `master.db` never opened, and a granted edit or delete writes nothing
-  outside the target's folder and never opens an audio file or the share
-  folder.
+  `tests/edit_add_no_events.rs`: a library in use or a program running is
+  refused with `master.db` and the audio never opened, and a granted add
+  writes nothing outside the target's folder (but its private temp copies)
+  and never the local audio file; `tests/edit_track_no_events.rs` and
+  `tests/edit_delete_no_events.rs`: a library in use or a program running
+  is refused with `master.db` never opened, and a granted edit or delete
+  writes nothing outside the target's folder and never opens an audio file
+  or the share folder.
 - `scripts/check-write-surface.py`: see `README.md`.
 
 ## Opting in

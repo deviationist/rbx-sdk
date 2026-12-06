@@ -56,11 +56,15 @@ consumers' tests (`testing::fixture_sql`).
 3. **Library reads** (phase 2): queries against a copy of a `master.db`,
    read-only, with path mapping between library and local paths, lookup by
    local path and the path check. And the library check: whether a library
-   is in use (`library_in_use`, one listing of its folder, the same code as
-   the edits' `not_at_rest` refusal), whether its file is intact
+   is in use (`library_in_use`, one listing of its folder for the
+   database's own SQLite sidecar files, the same code as the edits'
+   `not_at_rest` refusal), whether its file is intact
    (`LibraryCopy::quick_check`, SQLite's `quick_check` on the private
    copy), and both in one outcome with one verdict (`check_library`,
-   `at_rest_and_intact`). And the lists an edit form and a file picker
+   `at_rest_and_intact`), with the programs running beside it. And the
+   write checks, what an edit would find before it writes (`write_checks`:
+   the database's sidecar files, and rekordbox, its agent or rbxport
+   running, `apps_running`). And the lists an edit form and a file picker
    offer, each the edits' own rule: the library's key names
    (`LibraryCopy::key_names`) and colours (`LibraryCopy::colors`), and
    whether `add_track` imports a file's format (`is_importable`). See
@@ -77,8 +81,14 @@ consumers' tests (`testing::fixture_sql`).
    `write`). The third removes tracks from the collection, rekordbox's
    Remove from Collection, through upstream's own removal (`delete_tracks`,
    feature `write`): out of every playlist, the files left where they are,
-   no Undo. All three refuse a library in use, and after every write the
-   copy is reopened, passes `quick_check` and reads back. The edit and the
+   no Undo. All three run the write checks first: they refuse while the
+   database's own SQLite sidecar files are beside the copy (`not_at_rest`)
+   or rekordbox, its agent or rbxport runs on the machine (`app_running`),
+   unless the caller overrides them (`override_write_checks`, recorded in
+   the outcome's `overridden_checks`); the override lifts nothing else, and
+   the SDK never asks. Nothing else in the folder refuses a write, so pass
+   a copy, never a live library folder. After every write the copy is
+   reopened, passes `quick_check` and reads back. The edit and the
    removal are proved on test copies too: the dev tool's `edit` and
    `delete`, `edit.sh` and `delete.sh`, and an end-to-end flow on a
    populated fixture base (add, analyse, edit, delete). See
@@ -93,7 +103,7 @@ a git dependency pinned to a tag.
 | Feature | Builds | For |
 |---|---|---|
 | `default` | analysis only: no SQLCipher, no library crates | a consumer that only analyses audio |
-| `rekordbox` | tags and library reads: `rbl-db` (SQLCipher with vendored OpenSSL, slow on a first build), `rbl-index`, `lofty` | a consumer that reads tags or reads a library |
+| `rekordbox` | tags and library reads: `rbl-db` (SQLCipher with vendored OpenSSL, slow on a first build), `rbl-index`, `lofty`, and `sysinfo` for the write checks' process list (the version and features `rbl-db` itself uses, so no second copy) | a consumer that reads tags or reads a library |
 | `write` | the write API (implies `rekordbox`) | off by default; nothing writes without it, and with it every call still needs `AccessMode::ReadWrite` (`docs/access.md`) |
 | `test-support` | the `testing` module (generated and committed audio, fixtures); its tag and library helpers also need `rekordbox` | tests, here and in a crate that depends on this one |
 
@@ -223,11 +233,13 @@ read a dependency's `.cargo/config.toml`.
   precheck and the tag probe were retired
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path
-  check, the library check (in use, intact), the lists for an edit form
-  (key names, colours, importable files)
+  check, the library check (in use, intact, programs running), the write
+  checks, the lists for an edit form (key names, colours, importable files)
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`),
   editing one field of a track (`edit_track`) and removing tracks from the
-  collection (`delete_tracks`): the target, the stored path, the steps,
+  collection (`delete_tracks`): the target and the write checks (the
+  override, its risks, what the checks cannot see), the stored path, the
+  steps,
   keys, duplicates and spelling, the field edits, the removal and what it
   leaves, the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
   `scripts/testcopy/` and their sandbox, the fixture bases, the edit and

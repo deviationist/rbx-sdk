@@ -4,7 +4,9 @@
 //! The steps are `docs/library-edits.md` (*Adding a track*), numbered as
 //! there. The library does not change before step 8, and every refusal is
 //! made before it; from step 8 on a failure is `failed` with
-//! `library_changed: true`.
+//! `library_changed: true`. The write checks run twice: with the target
+//! guard at step 2, and again just before upstream's writer opens the copy
+//! at step 7, since the analysis between can take seconds.
 //!
 //! The SQL writes here are the reviewed ones of *The stored path* and
 //! *Keys from tags*: one `UPDATE` of `FolderPath`, the key fix by id, and
@@ -24,12 +26,13 @@ use super::model::{
 use super::names::{self, Key, LibraryKeys};
 use super::read::text_rows;
 use super::summary;
-use super::target::{self, folder_of, in_use_names, READ_ONLY_MESSAGE};
+use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::analyze::analyze_for_files;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError, TagError};
+use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
-use crate::library::model::LibraryOptions;
+use crate::library::model::{LibraryOptions, RunningApp, WriteChecks};
 use crate::library::open::{self, guard};
 use crate::model::{Mode, StepOutcome};
 use crate::path_map::{LibraryPathFor, PathMap};
@@ -37,6 +40,7 @@ use crate::sha256::sha256_hex;
 use crate::version::EDIT_SCHEMA_VERSION;
 
 /// Why the add stopped.
+#[derive(Debug)]
 enum Stop {
     Refused {
         reason: AddRefusalReason,
@@ -107,11 +111,19 @@ fn broken(message: impl Into<String>) -> Stop {
 /// analysis columns. Read back through a fresh private copy before it
 /// answers.
 ///
-/// The target is a copy the caller owns, never the installed library or a
-/// library in use; the caller makes its `share` folder. With
-/// `options.access` read-only (the default) the answer is `refused`
-/// (`read_only_mode`) before anything is looked at. Every other refusal is
-/// made before anything is written. See `docs/library-edits.md`.
+/// The target is a copy the caller owns, never the installed library; the
+/// caller makes its `share` folder. With `options.access` read-only (the
+/// default) the answer is `refused` (`read_only_mode`) before anything is
+/// looked at. The write checks refuse a library whose folder holds the
+/// database's sidecar files (`not_at_rest`) and any write while rekordbox,
+/// its agent or rbxport runs on this machine (`app_running`), unless
+/// `options.override_write_checks` is set; they run at step 2 and again
+/// just before upstream's writer opens the copy. Every refusal is made
+/// before the library's content changes. With the override, opening the
+/// writer can fold an orphaned `-wal` into `master.db` or roll back a hot
+/// `-journal` before a later refusal (`already_in_library` at step 7): the
+/// file's bytes, not its content (`docs/library-edits.md`, *What a write
+/// with the override risks*). See `docs/library-edits.md`.
 #[must_use]
 pub fn add_track(master_db: &Path, local_path: &Path, options: &AddTrackOptions) -> AddOutcome {
     if options.access == AccessMode::ReadOnly {
@@ -124,11 +136,12 @@ pub fn add_track(master_db: &Path, local_path: &Path, options: &AddTrackOptions)
         Ok(found) => found,
         Err(e) => return outcome(local_path, Err(fail_library(&e, false))),
     };
-    add_with(master_db, local_path, options, &installed)
+    add_with(master_db, local_path, options, &installed, &apps_running)
 }
 
 /// [`add_track`] past the access check, with the installed library's paths
-/// given (a test names one without touching the environment).
+/// and the process check given (a test names them without touching the
+/// environment or the machine's processes).
 ///
 /// Every upstream call is guarded at its step, so a panic there is `failed`
 /// with what the step knows of the library. A panic anywhere else is caught
@@ -139,10 +152,16 @@ pub(crate) fn add_with(
     local_path: &Path,
     options: &AddTrackOptions,
     installed: &[PathBuf],
+    apps: &dyn Fn() -> Vec<RunningApp>,
 ) -> AddOutcome {
+    let checks = Checks {
+        installed,
+        apps,
+        overriding: options.override_write_checks,
+    };
     outcome(
         local_path,
-        caught(|| run(master_db, local_path, options, installed)),
+        caught(|| run(master_db, local_path, options, &checks)),
     )
 }
 
@@ -179,16 +198,28 @@ fn outcome(local_path: &Path, result: Result<Added, Stop>) -> AddOutcome {
     }
 }
 
-/// Step 2: the target is a plain copy at rest (the shared guard), and its
-/// share folder is there. Gives the share folder.
-fn check_target(master_db: &Path, installed: &[PathBuf]) -> Result<PathBuf, Stop> {
-    target::check(master_db, installed).map_err(|r| {
+/// The shared target guard and the write checks (steps 2 and 7), as an
+/// add's refusal. Gives what the checks found.
+fn guard_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, Stop> {
+    target::check(master_db, checks).map_err(|r| {
         let reason = match r.problem {
             target::Problem::NotAtRest => AddRefusalReason::NotAtRest,
             target::Problem::Unsafe => AddRefusalReason::TargetUnsafe,
+            target::Problem::AppRunning => AddRefusalReason::AppRunning,
+            // The process check panicked: fail closed, nothing written.
+            target::Problem::CheckFailed => {
+                return fail(ErrorKind::Internal, r.message, false);
+            }
         };
         refuse(reason, r.message)
-    })?;
+    })
+}
+
+/// Step 2: the target is a plain copy (the shared guard and the write
+/// checks), and its share folder is there. Gives the share folder and what
+/// the checks found.
+fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<(PathBuf, WriteChecks), Stop> {
+    let found = guard_target(master_db, checks)?;
     let share = folder_of(master_db).join("share");
     match fs::symlink_metadata(&share) {
         Ok(meta) if meta.file_type().is_dir() => {}
@@ -203,7 +234,7 @@ fn check_target(master_db: &Path, installed: &[PathBuf]) -> Result<PathBuf, Stop
         }
     }
     plain_share_folders(&share)?;
-    Ok(share)
+    Ok((share, found))
 }
 
 /// The share's folders an add writes under (`PIONEER`, `PIONEER/Artwork`,
@@ -868,8 +899,16 @@ fn no_computed_mapping(mapping: Option<rbl_db::DriveMapping>) -> Result<(), Stop
     }
 }
 
-/// Steps 7 to 10: everything that writes. Gives the new id, whether
-/// `FolderPath` was rewritten, and the authored files.
+/// What steps 7 to 10 give: the new id, whether `FolderPath` was
+/// rewritten, the authored files, and what the second write check found.
+struct Wrote {
+    id: String,
+    rewritten: bool,
+    authored: Option<Authored>,
+    found: WriteChecks,
+}
+
+/// Steps 7 to 10: everything that writes, after the write checks run again.
 #[allow(clippy::too_many_arguments)]
 fn write(
     master_db: &Path,
@@ -880,7 +919,8 @@ fn write(
     tag_key: Option<(Key, String)>,
     keys: &LibraryKeys,
     analysed: Option<&Analysed>,
-) -> Result<(String, bool, Option<Authored>), Stop> {
+    checks: &Checks<'_>,
+) -> Result<Wrote, Stop> {
     // Step 7.
     let passphrase = match passphrase {
         Some(p) => p.clone(),
@@ -900,6 +940,11 @@ fn write(
     // Never made: automatic backups are off before the first write (the
     // working copy is the backup).
     let backups = folder_of(master_db).join("rbx-sdk-backups-off");
+    // The write checks again, by the same rules, just before the writer
+    // opens: the analysis since step 2 can take seconds, and a program can
+    // open the library or start in that time (as upstream checks before
+    // every transaction).
+    let found = guard_target(master_db, checks)?;
     let mut writer = guard("opening the library copy for writing", || {
         rbl_db::write::Writer::open(location, backups)
     })
@@ -957,7 +1002,12 @@ fn write(
                 None => None,
             };
             drop(writer);
-            Ok((id, rewritten, authored))
+            Ok(Wrote {
+                id,
+                rewritten,
+                authored,
+                found,
+            })
         }
         Err(stop) => {
             let _ = writer.library().connection().execute_batch("ROLLBACK");
@@ -966,8 +1016,21 @@ fn write(
     }
 }
 
-/// Step 11: the read-back, through a fresh private copy.
-#[allow(clippy::too_many_lines)]
+/// What step 11 read back: the row, its length, the files, and the
+/// database's sidecar files the listing found (only ever with the
+/// override).
+struct ReadBack {
+    row: super::model::RowSnapshot,
+    length_sec: u32,
+    files: Vec<WrittenFile>,
+    left: Vec<String>,
+}
+
+/// Step 11: the read-back, through a fresh private copy. Its listing first:
+/// without the override, a sidecar file of the database is a failure (the
+/// writer must leave none); with it, the sidecar files are recorded, since
+/// a program that holds the file keeps its own after the writer closes.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn read_back(
     master_db: &Path,
     share: &Path,
@@ -976,13 +1039,14 @@ fn read_back(
     stored: &str,
     authored: Option<&Authored>,
     analysed: Option<&Analysed>,
-) -> Result<(super::model::RowSnapshot, u32, Vec<WrittenFile>), Stop> {
-    let busy = in_use_names(&folder_of(master_db))
-        .map_err(|e| fail_io("listing the library's folder", &e, true))?;
-    if !busy.is_empty() {
+    override_checks: bool,
+) -> Result<ReadBack, Stop> {
+    let left =
+        sidecar_names(master_db).map_err(|e| fail_io("listing the library's folder", &e, true))?;
+    if !left.is_empty() && !override_checks {
         return Err(broken(format!(
             "after the add the library's folder holds {}",
-            busy.join(", ")
+            left.join(", ")
         )));
     }
     let options = LibraryOptions {
@@ -1051,7 +1115,12 @@ fn read_back(
             }
         }
     }
-    Ok((row, details.summary.duration_sec, written))
+    Ok(ReadBack {
+        row,
+        length_sec: details.summary.duration_sec,
+        files: written,
+        left,
+    })
 }
 
 /// The whole add, steps 2 to 12.
@@ -1059,9 +1128,9 @@ fn run(
     master_db: &Path,
     local_path: &Path,
     options: &AddTrackOptions,
-    installed: &[PathBuf],
+    checks: &Checks<'_>,
 ) -> Result<Added, Stop> {
-    let share = check_target(master_db, installed)?;
+    let (share, mut found) = check_target(master_db, checks)?;
     let stored = stored_path(local_path, options.path_map.as_ref())?;
     let tag_key = check_local(local_path)?;
     let library = read_library(master_db, options.passphrase.as_ref(), &stored.path)?;
@@ -1071,7 +1140,12 @@ fn run(
         None
     };
     let tag_key = tag_key.map(|key| (key, library.keys.name_for(key)));
-    let (id, path_rewritten, authored) = write(
+    let Wrote {
+        id,
+        rewritten: path_rewritten,
+        authored,
+        found: again,
+    } = write(
         master_db,
         &share,
         local_path,
@@ -1080,8 +1154,15 @@ fn run(
         tag_key,
         &library.keys,
         analysed.as_ref(),
+        checks,
     )?;
-    let (row, length_sec, files) = read_back(
+    found.merge(again);
+    let ReadBack {
+        row,
+        length_sec,
+        files,
+        left,
+    } = read_back(
         master_db,
         &share,
         options.passphrase.as_ref(),
@@ -1089,7 +1170,12 @@ fn run(
         &stored.path,
         authored.as_ref(),
         analysed.as_ref(),
+        checks.overriding,
     )?;
+    found.merge(WriteChecks {
+        sidecars: left,
+        ..WriteChecks::default()
+    });
     let pair = stored.pair_index.and_then(|index| {
         let map = options.path_map.as_ref()?;
         let (from, to) = map.pairs().nth(index)?;
@@ -1128,15 +1214,22 @@ fn run(
             .and_then(|a| a.beats.first())
             .map(|b| b.time_ms),
         artwork_path: row.image_path.filter(|p| !p.is_empty()),
+        overridden_checks: target::overridden(found, checks.overriding),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
     use crate::testing::{
         click_track, fixture_library, write_wav_16, LibrarySpec, FIXTURE_PASSPHRASE,
     };
+
+    fn none() -> Vec<RunningApp> {
+        Vec::new()
+    }
 
     /// A panic that escapes a step is an outcome, never an unwind.
     #[test]
@@ -1217,7 +1310,13 @@ mod tests {
         };
         let before = fs::read(&master).unwrap();
         for given in [master.clone(), live.join(".").join("master.db")] {
-            match add_with(&given, &audio, &options, std::slice::from_ref(&master)) {
+            match add_with(
+                &given,
+                &audio,
+                &options,
+                std::slice::from_ref(&master),
+                &none,
+            ) {
                 AddOutcome::Refused(r) => {
                     assert_eq!(r.reason, AddRefusalReason::TargetUnsafe, "{}", r.message);
                     assert!(r.message.contains("installed library"), "{}", r.message);
@@ -1231,10 +1330,204 @@ mod tests {
         fs::create_dir_all(copy_dir.join("share")).unwrap();
         let copy = copy_dir.join("master.db");
         fs::write(&copy, &before).unwrap();
-        match add_with(&copy, &audio, &options, std::slice::from_ref(&master)) {
+        match add_with(
+            &copy,
+            &audio,
+            &options,
+            std::slice::from_ref(&master),
+            &none,
+        ) {
             AddOutcome::Added(a) => assert!(a.row_only),
             other => panic!("{other:?}"),
         }
         assert_eq!(fs::read(&master).unwrap(), before);
+    }
+
+    /// A fixture library in a folder of its own with its share folder, and
+    /// a short WAV beside it.
+    fn add_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("library");
+        fs::create_dir_all(folder.join("share")).unwrap();
+        let master = fixture_library(&folder, &LibrarySpec::default()).unwrap();
+        let audio = dir.path().join("a.wav");
+        write_wav_16(&audio, 44_100, 1, &click_track(120.0, 8.0, 44_100)).unwrap();
+        (dir, master, audio)
+    }
+
+    /// The write checks run again just before upstream's writer opens the
+    /// copy: a sidecar file, or a program, that comes after the first check
+    /// (here, during it: the process check is asked after the listing) is
+    /// refused at the second, with nothing written. The process check runs
+    /// once per check.
+    #[test]
+    fn the_second_check_catches_what_came_after_the_first() {
+        let (_dir, master, audio) = add_fixture();
+        let wal = master.with_file_name("master.db-wal");
+        let options = AddTrackOptions {
+            access: AccessMode::ReadWrite,
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            analysis_files: false,
+            ..AddTrackOptions::default()
+        };
+        let bytes = fs::read(&master).unwrap();
+        let modified = fs::metadata(&master).unwrap().modified().unwrap();
+
+        // A sidecar file that appears after the first listing.
+        let asked = Cell::new(0);
+        let makes_a_sidecar = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 {
+                fs::write(&wal, b"").unwrap();
+            }
+            Vec::new()
+        };
+        match add_with(&master, &audio, &options, &[], &makes_a_sidecar) {
+            AddOutcome::Refused(r) => {
+                assert_eq!(r.reason, AddRefusalReason::NotAtRest, "{}", r.message);
+                assert!(r.message.contains("master.db-wal"), "{}", r.message);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(asked.get(), 1, "the second check refused at its listing");
+        fs::remove_file(&wal).unwrap();
+
+        // A program that starts after the first check.
+        let asked = Cell::new(0);
+        let starts_later = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 {
+                Vec::new()
+            } else {
+                vec![RunningApp::Rbxport]
+            }
+        };
+        match add_with(&master, &audio, &options, &[], &starts_later) {
+            AddOutcome::Refused(r) => {
+                assert_eq!(r.reason, AddRefusalReason::AppRunning, "{}", r.message);
+                assert!(r.message.starts_with("rbxport is running"), "{}", r.message);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(asked.get(), 2);
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
+        assert_eq!(fs::metadata(&master).unwrap().modified().unwrap(), modified);
+        let names: Vec<_> = fs::read_dir(master.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "master.db and share only: {names:?}");
+
+        // With the override, the second check's finding is recorded.
+        asked.set(0);
+        let overridden = AddTrackOptions {
+            override_write_checks: true,
+            ..options
+        };
+        let added = match add_with(&master, &audio, &overridden, &[], &starts_later) {
+            AddOutcome::Added(a) => a,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            added.overridden_checks,
+            Some(WriteChecks {
+                apps_running: vec![RunningApp::Rbxport],
+                ..WriteChecks::default()
+            })
+        );
+        assert_eq!(asked.get(), 2);
+    }
+
+    /// A process check that panics fails the add closed, at either check,
+    /// with or without the override: `failed`, `internal`,
+    /// `library_changed: false`, nothing written.
+    #[test]
+    fn a_panicking_process_check_fails_closed() {
+        let (_dir, master, audio) = add_fixture();
+        let bytes = fs::read(&master).unwrap();
+        for overriding in [false, true] {
+            for panics_at in [1, 2] {
+                let asked = Cell::new(0);
+                let panics = || -> Vec<RunningApp> {
+                    asked.set(asked.get() + 1);
+                    if asked.get() == panics_at {
+                        std::panic::panic_any("boom in the process list");
+                    }
+                    Vec::new()
+                };
+                let options = AddTrackOptions {
+                    access: AccessMode::ReadWrite,
+                    passphrase: Some(FIXTURE_PASSPHRASE.into()),
+                    analysis_files: false,
+                    override_write_checks: overriding,
+                    ..AddTrackOptions::default()
+                };
+                match add_with(&master, &audio, &options, &[], &panics) {
+                    AddOutcome::Failed(f) => {
+                        assert_eq!(f.error.kind, ErrorKind::Internal);
+                        assert!(f.error.message.contains("boom"), "{}", f.error.message);
+                        assert!(!f.library_changed);
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(asked.get(), panics_at);
+            }
+        }
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
+    }
+
+    /// The read-back's listing (step 11): a sidecar file of the database
+    /// after the add fails it without the override (`failed`, `internal`,
+    /// `library_changed: true`), and is recorded with it.
+    #[test]
+    fn the_read_back_lists_the_sidecar_files_left() {
+        let (_dir, master, audio) = add_fixture();
+        let options = AddTrackOptions {
+            access: AccessMode::ReadWrite,
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            analysis_files: false,
+            ..AddTrackOptions::default()
+        };
+        let added = match add_with(&master, &audio, &options, &[], &none) {
+            AddOutcome::Added(a) => a,
+            other => panic!("{other:?}"),
+        };
+        let share = master.with_file_name("share");
+        let passphrase = options.passphrase.as_ref();
+        let read = |overriding| {
+            read_back(
+                &master,
+                &share,
+                passphrase,
+                &added.id,
+                &added.stored_path,
+                None,
+                None,
+                overriding,
+            )
+        };
+        assert_eq!(read(false).unwrap().left, Vec::<String>::new());
+        let journal = master.with_file_name("master.db-journal");
+        fs::write(&journal, b"").unwrap();
+        let Err(Stop::Failed {
+            error,
+            library_changed,
+        }) = read(false)
+        else {
+            panic!("not a failure");
+        };
+        assert!(library_changed);
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error
+                .message
+                .contains("after the add the library's folder holds master.db-journal"),
+            "{}",
+            error.message
+        );
+        let Ok(back) = read(true) else {
+            panic!("the override's read-back failed");
+        };
+        assert_eq!(back.left, ["master.db-journal"]);
     }
 }

@@ -18,12 +18,11 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use edit_common::{
-    edit_granted, edit_refused, edited, library, lookup_id, rows_by_id, set, tables_but, Lib,
+    edit_granted, edit_refused, edit_track, edited, library, lookup_id, rows_by_id, set,
+    tables_but, Lib,
 };
 use rbx_sdk::testing::{fixture_sql, LibrarySpec};
-use rbx_sdk::{
-    edit_track, EditField, EditRefusalReason, FieldValue, LibraryCopy, EDIT_SCHEMA_VERSION,
-};
+use rbx_sdk::{EditField, EditRefusalReason, FieldValue, LibraryCopy, EDIT_SCHEMA_VERSION};
 
 /// "Deep Current": Alpha, Dawn, House, Lab One, 8A, one star, Pink, track 2,
 /// disc 1, 2002, played once, no comment.
@@ -594,9 +593,9 @@ fn refusals_change_nothing() {
     still_opens(&lib);
 }
 
-/// The target guards, as for an add: a library in use (each companion, any
-/// size, and each of rekordbox's working files), two hard links, a link,
-/// a folder, nothing there. Each refused before anything is written.
+/// The target guards, as for an add: a library in use (each sidecar file of
+/// the database, any size), two hard links, a link, a folder, nothing
+/// there. Each refused before anything is written.
 #[test]
 fn the_target_guards_and_a_library_in_use() {
     let lib = library(&LibrarySpec::default());
@@ -608,13 +607,7 @@ fn the_target_guards_and_a_library_in_use() {
         "master.db-wal",
         "master.db-shm",
         "master.db-journal",
-        "other.db-WAL",
-        "masterPlaylists6.xml",
-        "automixPlaylist6.xml",
-        "networkAnalyze6.db",
-        "networkRecommend.db",
-        "master.backup.db",
-        "master.backup2.db",
+        "Master.DB-Shm",
     ] {
         for bytes in [&b""[..], b"not empty"] {
             fs::write(folder.join(name), bytes).unwrap();
@@ -1011,4 +1004,46 @@ fn rows_by_id_any(
             )
         })
         .collect()
+}
+
+/// Only the database's own sidecar files count: rekordbox's other library
+/// files and another database's sidecar files beside the copy refuse
+/// nothing. The edit goes ahead, reads back (its listing narrowed the same
+/// way) and leaves them as they were.
+#[test]
+fn rekordbox_files_and_other_sidecar_files_do_not_refuse() {
+    let lib = library(&LibrarySpec::default());
+    let folder = lib.folder();
+    let others = [
+        "other.db-WAL",
+        "networkAnalyze6.db-journal",
+        "masterPlaylists6.xml",
+        "automixPlaylist6.xml",
+        "networkAnalyze6.db",
+        "networkRecommend.db",
+        "master.backup.db",
+        "master.backup2.db",
+    ];
+    for name in others {
+        fs::write(folder.join(name), name.as_bytes()).unwrap();
+    }
+    let e = edited(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Genre, "Techno"),
+        &edit_granted(None),
+    ));
+    assert!(e.changed);
+    assert_eq!(e.overridden_checks, None);
+    assert_eq!(
+        lib.copy().track(TRACK).unwrap().summary.genre.as_deref(),
+        Some("Techno")
+    );
+    for name in others {
+        assert_eq!(
+            fs::read(folder.join(name)).unwrap(),
+            name.as_bytes(),
+            "{name}"
+        );
+    }
 }

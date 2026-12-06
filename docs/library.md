@@ -4,7 +4,8 @@ Reading a `master.db`: list, search and sort tracks, list playlists, folders
 and histories with their tracks, and give one track's details; with a path
 map, also find a track from a local file and check which paths the map
 covers; check a library: whether it is in use and whether its file is
-intact (*Library check*); and give the lists an edit form and a file picker
+intact (*Library check*), and what an edit would find before it writes
+(*Write checks*); and give the lists an edit form and a file picker
 offer, which are what the edits accept: the key names, the colours, and
 whether a file's format is one an add imports (*Lists for an edit form*).
 Read only.
@@ -23,6 +24,10 @@ and `tests/library_lookup.rs`; the path check's in `tests/library_paths.rs`,
 check's are in `tests/library_check.rs`, `tests/library_check_no_open.rs`,
 `tests/library_installed.rs` and `src/library/in_use.rs`, and the shared
 listing's agreement with the edits' refusal in `src/library/edit/target.rs`.
+The write checks' are in `src/library/in_use.rs`, `src/library/apps.rs`
+and `src/library/check.rs`, with the real process check in
+`tests/write_checks_apps.rs` and the edits under them in
+`tests/write_checks.rs` (feature `write`).
 The lists' are in `tests/library_lists.rs` and `src/library/importable.rs`,
 and their agreement with the edits in `tests/edit_track.rs` and
 `tests/edit_add.rs` (feature `write`).
@@ -511,7 +516,8 @@ from it.
 Is a library intact, and is it in use? Each half is a read of its own, and
 `check_library` runs both, with the open between two listings, into one
 outcome with one verdict (`at_rest_and_intact`) a head can print or
-serialise. All of it is read only:
+serialise, and reports beside it the programs running that a write would
+be refused for (`apps_running`, *Write checks*). All of it is read only:
 no `write` feature and no `AccessMode` is involved, and nothing is written
 but the private copy's temp folder (*The copy rule*).
 
@@ -563,24 +569,32 @@ still works (doc-hidden and deprecated).
 ### In use: `library_in_use`
 
 `library_in_use(master_db)` lists the folder `master_db` is in (`.` for a
-bare name) and gives `InUse { in_use, files }`: the names in it that mean a
-library in use, sorted, and whether there are any. The names (compared
-ignoring case):
+bare name) and gives `InUse { in_use, files }`: the database's own SQLite
+sidecar files in it, sorted, and whether there are any. They are the file
+name given plus `-wal`, `-shm` or `-journal`, of any size, compared in
+Unicode NFC and ignoring case (so a name a file system gives in NFD
+matches). Something has the database open, or a program stopped
+without closing it and left them, orphaned: rekordbox's database is in WAL
+mode, and so is a copy of it, so while any connection has it open (rekordbox,
+rbxport, an SQL client, a script) its `-wal` and `-shm` are beside it. A
+database in a rollback-journal mode shows a `-journal` only while a write is
+under way.
 
-- a `-wal`, `-shm` or `-journal` of any database, of any size: SQLite's
-  companions, there while a writer has a database open (or left a hot
-  journal);
-- rekordbox's own working files: `masterPlaylists6.xml`,
-  `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, and
-  its rotating backups `master.backup*.db`. Beside a `master.db` they mean
-  rekordbox's own library folder (or a copy of all of it), which counts as
-  a library in use, not a copy at rest, whether or not rekordbox is running
-  now.
+**Nothing else in the folder counts**: not rekordbox's other library files
+(`masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`,
+`networkRecommend.db`, `master.backup*.db`), not another database's sidecar
+files. So a rekordbox library folder holding no sidecar file reads at rest,
+rekordbox's own included. What protects such a library is read-only mode
+and writing only to copies (`library-edits.md`, *A library synced from the
+machine rekordbox runs on*); the installed library of the machine that
+writes is refused as a target all the same.
 
 **One implementation.** This is the listing behind the edits' `not_at_rest`
-refusal (`library-edits.md`, *The target*), the same code
+refusal (`library-edits.md`, *The target and the write checks*), and the
+`sidecars` of `write_checks` (*Write checks*), the same code
 (`src/library/in_use.rs`, built with `rekordbox`): an edit refuses exactly
-the folders this read calls in use, with the same names in the same order.
+the folders this read calls in use, with the same names in the same order,
+unless its caller overrides the write checks.
 
 **A listing only.** The folder is opened for reading and listed once;
 nothing in it is opened, read or stat'ed, `master_db` included, and nothing
@@ -624,7 +638,12 @@ opens the copy; the path map plays no part. It runs in this order:
    sorted, once each. This narrows the window to the copy itself: a writer
    at work before the copy or after it is seen; only one that comes and
    goes within the copy is not.
-5. **Intact**: `quick_check` on that copy, when it opened.
+5. **Programs running**: `apps_running()` (*Write checks*): rekordbox, its
+   agent or rbxport running on this machine. Reported only: the verdict
+   does not look at it, but a write is refused while it is not empty,
+   unless the caller overrides the write checks. A panic in it is caught
+   (`apps_running_error`), and the check goes on.
+6. **Intact**: `quick_check` on that copy, when it opened.
 
 The open goes ahead for a library in use. Reading one is safe (the source
 is only ever read as bytes), but a copy taken while something writes may be
@@ -647,18 +666,82 @@ The outcome, field by field (the JSON types are in `json-shape.md`,
 | `at_rest_and_intact` | **the field a head decides on**: true only when both listings ran and found nothing (`in_use.in_use` false, no `in_use_error`) and `quick_check` said `ok` (`intact` true); false for anything else |
 | `in_use` | the two listings together (steps 1 and 4); `null` when the answer is not known: a listing failed and the other found nothing, or `master_db` is a link |
 | `in_use_error` | the first listing that failed (`not_found`, `unreadable`), or `refused` for a link; else `null` |
+| `apps_running` | step 5: the programs running, sorted (`rekordbox`, `rekordbox_agent`, `rbxport`); `[]` for none. Not part of the verdict |
+| `apps_running_error` | why step 5 could not run (`internal`: the process check panicked); `apps_running` is then `[]`. `null` when it ran |
+| `holders` | the programs of this user on this machine that hold the database or a sidecar file, as in `write_checks`; always `null` in this version |
 | `opened` | step 3 made, decrypted and loaded the copy |
 | `error` | `opened` false: why the copy did not open (`not_found`; `unreadable` for a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails; `refused` for the installed library; `internal` for a failure inside the SDK or upstream). `opened` true: why `quick_check` could not run. `null` when both ran |
 | `tracks`, `unaddressable_tracks` | from the open; `null` when it did not open |
-| `quick_check` | step 5's lines; `null` when it did not run or an error stopped it |
+| `quick_check` | step 6's lines; `null` when it did not run or an error stopped it |
 | `intact` | `true`: `quick_check` said `ok`. `false`: it found problems, or any SQLite error on the opened copy stopped it (a page that no longer decrypts is the usual cause). `null`: it did not run (the copy did not open), or it failed inside the SDK (`internal`) |
 
 A head decides on `at_rest_and_intact` and reports the rest: which files
-showed the library in use, why a listing failed, why the copy did not open,
-SQLite's lines. No exit code follows from the outcome in the SDK.
+showed the library in use, the programs running, why a listing failed, why
+the copy did not open, SQLite's lines. No exit code follows from the
+outcome in the SDK.
 `tests/library_check.rs` proves the verdict false for a library in use, a
 link, a folder that can be passed through but not listed (mode 0311), a copy
-that did not open and a copy with problems.
+that did not open and a copy with problems; and true for a folder with
+rekordbox's other library files and no sidecar file, with programs running
+or not.
+
+## Write checks
+
+What `add_track`, `edit_track` and `delete_tracks` look at before they
+write (`library-edits.md`, *The target and the write checks*), as reads a
+caller can make first, to show its user what was found before it asks
+whether to write anyway. Feature `rekordbox`; read only.
+
+`write_checks(master_db)` gives `WriteChecks { sidecars, apps_running,
+holders }`: one listing of the folder and the process check, as a write call
+would find them now.
+
+| Field | What it says |
+|---|---|
+| `sidecars` | **Tier 1**: the database's own `-wal`, `-shm` and `-journal` in its folder, sorted: the in-use read's `files` (*Library check*, *In use*) |
+| `apps_running` | **Tier 2**: rekordbox, its agent or rbxport running on this machine, sorted: `apps_running()` |
+| `holders` | the programs of this user on this machine that have the database or one of its sidecar files open (`pid`, `name`), sorted by pid; `[]` when none was found, `null` when they were not looked for or the look failed. **Always `null` in this version**: the SDK does not yet look |
+
+`WriteChecks::is_clear()` is true when neither tier found anything; holders
+refuse nothing by themselves. A folder that cannot be listed is `not_found`
+when it is not there, else `unreadable`, as for `library_in_use`; a process
+check that panics is `internal`. In a write call such a panic fails it
+closed (`failed`, `internal`, `library_changed: false`), with or without
+the override. The answer
+is the moment of the call: a write checks again (an add twice), and its
+outcome's `overridden_checks` says what it found.
+
+`apps_running()` gives the programs running on this machine, the second
+tier on its own, and every OS runs the same code:
+
+- **rekordbox and its agent** are upstream's own rule, called as it is:
+  `rbl_db::is_rekordbox_running` (a process named `rekordbox` or
+  `rekordboxAgent`, or their `.exe` names, compared lowercased: the rule
+  upstream applies before it writes the installed library) and, only when
+  that is true, `rbl_db::is_rekordbox_app_running` (the app alone). The app
+  running is `rekordbox`, also when the agent runs beside it; the rule true
+  while the app is not is `rekordbox_agent`.
+- **rbxport** is the SDK's own check, since upstream has none: the same
+  `sysinfo` process list, and a process named exactly `rbxport` or
+  `rbxport.exe`, compared lowercased (`rbxport-helper` is not rbxport).
+- It sees this machine's processes only, and says nothing of which library
+  a program has open. On Linux the process list (upstream's `sysinfo`
+  call) also has each thread under its own name, so a thread named
+  `rbxport` or `rekordbox` counts as that program: the safe direction.
+- `apps_running()` itself does not catch a panic in the process list;
+  `write_checks`, `check_library` and the write calls do. Neither rekordbox program runs on Linux, so there it
+  finds nothing unless a process has one of those names
+  (`tests/write_checks_apps.rs` starts one under each name).
+- One call reads the process list twice on Linux (upstream's rule, then
+  rbxport's) and up to three times where rekordbox runs. Its cost grows with
+  the number of processes on the machine, and every write call pays it (an
+  add twice), so a run of many edits pays it per call.
+
+The `testing` module (feature `test-support`) has
+`testing::with_apps_running(apps, f)`: within `f`, on that thread only, the
+process check answers `apps` instead of reading the process list, so a
+consumer's tests name the programs they want and pass on a machine where
+rekordbox runs. Nothing else changes.
 
 ## Queries
 

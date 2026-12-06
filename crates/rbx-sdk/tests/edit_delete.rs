@@ -20,14 +20,12 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use edit_common::{
-    delete_failed, delete_granted, delete_refused, deleted, ids, library, raw_sql,
+    delete_failed, delete_granted, delete_refused, delete_tracks, deleted, ids, library, raw_sql,
     rows_a_delete_leaves, rows_by_id, tables_but, Lib, ARTWORK,
 };
 use rbx_sdk::library::PlaylistRef;
 use rbx_sdk::testing::{ids as playlist, LibrarySpec};
-use rbx_sdk::{
-    delete_tracks, DeleteRefusalReason, ErrorKind, LibraryCopy, LibraryError, EDIT_SCHEMA_VERSION,
-};
+use rbx_sdk::{DeleteRefusalReason, ErrorKind, LibraryCopy, LibraryError, EDIT_SCHEMA_VERSION};
 
 type Row = BTreeMap<String, Option<String>>;
 
@@ -510,9 +508,8 @@ fn an_error_from_upstreams_removal_says_the_library_may_have_changed() {
 }
 
 /// The target guards, as for an add and an edit: a library in use (each
-/// companion, any size, and each of rekordbox's working files), two hard
-/// links, a link, a folder, nothing there. Each refused before anything is
-/// written.
+/// sidecar file of the database, any size), two hard links, a link, a
+/// folder, nothing there. Each refused before anything is written.
 #[test]
 fn the_target_guards_and_a_library_in_use() {
     let lib = library(&LibrarySpec::default());
@@ -527,13 +524,7 @@ fn the_target_guards_and_a_library_in_use() {
         "master.db-wal",
         "master.db-shm",
         "master.db-journal",
-        "other.db-WAL",
-        "masterPlaylists6.xml",
-        "automixPlaylist6.xml",
-        "networkAnalyze6.db",
-        "networkRecommend.db",
-        "master.backup.db",
-        "master.backup2.db",
+        "MASTER.db-journal",
     ] {
         for bytes in [&b""[..], b"not empty"] {
             fs::write(folder.join(name), bytes).unwrap();
@@ -650,6 +641,7 @@ fn a_map_reports_the_local_path_and_the_json() {
             }],
             "not_found": ["424242"],
             "rows": 1,
+            "overridden_checks": null,
         })
     );
     still_opens(&lib);
@@ -677,4 +669,45 @@ fn every_track_can_go() {
     assert!(rows_by_id(&copy, "djmdSongPlaylist")
         .values()
         .all(|r| r["rb_local_deleted"].as_deref() == Some("1")));
+}
+
+/// Only the database's own sidecar files count: rekordbox's other library
+/// files and another database's sidecar files beside the copy refuse
+/// nothing. The delete goes ahead, reads back (its listing narrowed the
+/// same way) and leaves them as they were.
+#[test]
+fn rekordbox_files_and_other_sidecar_files_do_not_refuse() {
+    let lib = library(&LibrarySpec::default());
+    let folder = lib.folder();
+    let others = [
+        "other.db-WAL",
+        "networkAnalyze6.db-journal",
+        "masterPlaylists6.xml",
+        "automixPlaylist6.xml",
+        "networkAnalyze6.db",
+        "networkRecommend.db",
+        "master.backup.db",
+        "master.backup2.db",
+    ];
+    for name in others {
+        fs::write(folder.join(name), name.as_bytes()).unwrap();
+    }
+    let d = deleted(delete_tracks(
+        &lib.master,
+        &ids(&["10000"]),
+        &delete_granted(None),
+    ));
+    assert_eq!(d.tracks.len(), 1);
+    assert_eq!(d.overridden_checks, None);
+    assert!(matches!(
+        lib.copy().track("10000"),
+        Err(LibraryError::UnknownTrack(_))
+    ));
+    for name in others {
+        assert_eq!(
+            fs::read(folder.join(name)).unwrap(),
+            name.as_bytes(),
+            "{name}"
+        );
+    }
 }

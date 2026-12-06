@@ -19,6 +19,7 @@ rekordbox = [
     "dep:lofty",
     "dep:tempfile",
     "dep:unicode-normalization",
+    "dep:sysinfo",
 ]
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
@@ -42,6 +43,11 @@ rbl-anlz = { workspace = true, optional = true }
 unicode-normalization = { workspace = true, optional = true }
 lofty = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
+# The write checks' process list: the rbxport check is the SDK's own, on the
+# call upstream's `is_rekordbox_running` makes. Upstream's own line in
+# `rbl-db`'s manifest, so the tree gains no package; the version follows
+# `rbl-db`'s (a bump that moves upstream's shows two in `cargo tree -d`).
+sysinfo = { version = "0.32", default-features = false, features = ["system"], optional = true }
 
 [dev-dependencies]
 # Turns on `testing` for the integration tests (tests/*.rs).

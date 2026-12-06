@@ -17,12 +17,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use edit_common::{
-    added, analysis_files, click_wav, failed, granted, library, refused, row_only, rows_by_id, Lib,
+    add_track, added, analysis_files, click_wav, failed, granted, library, refused, row_only,
+    rows_by_id, Lib,
 };
 use rbx_sdk::testing::{LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::{
-    add_track, is_importable, summarize_analysis, AddOutcome, AddRefusalReason, ErrorKind,
-    EDIT_SCHEMA_VERSION,
+    is_importable, summarize_analysis, AddOutcome, AddRefusalReason, ErrorKind, EDIT_SCHEMA_VERSION,
 };
 
 /// `<from>=<the fixture's audio folder>`.
@@ -307,9 +307,9 @@ fn every_other_column_equals_a_plain_import() {
     );
 }
 
-/// A sidecar of each kind, two hard links, rekordbox's other files, a
-/// missing or linked share folder, a linked target: refused before
-/// anything is written.
+/// A sidecar file of the database of each kind, two hard links, a missing
+/// or linked share folder, a linked target: refused before anything is
+/// written.
 #[test]
 fn the_target_guards() {
     let lib = library(&LibrarySpec::default());
@@ -328,17 +328,17 @@ fn the_target_guards() {
         "master.db-wal",
         "master.db-shm",
         "master.db-journal",
-        "other.db-WAL",
-        "masterPlaylists6.xml",
-        "automixPlaylist6.xml",
-        "master.backup.db",
-        "master.backup2.db",
-        "networkAnalyze6.db",
+        "MASTER.DB-WAL",
     ] {
-        // Empty, as a sync tool or rekordbox leaves them: any size counts.
-        fs::write(folder.join(name), b"").unwrap();
-        check(AddRefusalReason::NotAtRest, name);
-        fs::remove_file(folder.join(name)).unwrap();
+        // Any size counts, empty (as a program that stopped leaves them) or
+        // not.
+        for bytes in [&b""[..], b"in use"] {
+            fs::write(folder.join(name), bytes).unwrap();
+            check(AddRefusalReason::NotAtRest, name);
+            let r = refused(add_track(&lib.master, &local, &options));
+            assert!(r.message.contains(name), "{}", r.message);
+            fs::remove_file(folder.join(name)).unwrap();
+        }
     }
 
     let link = lib.root.path().join("hard.db");
@@ -371,6 +371,40 @@ fn the_target_guards() {
     assert_eq!(r.reason, AddRefusalReason::TargetUnsafe, "{}", r.message);
 
     assert_eq!(lib.state(), before, "the library is untouched");
+}
+
+/// Only the database's own sidecar files count: rekordbox's other library
+/// files and another database's sidecar files beside the copy refuse
+/// nothing. The add goes ahead, reads back (its listing narrowed the same
+/// way) and leaves them as they were.
+#[test]
+fn rekordbox_files_and_other_sidecar_files_do_not_refuse() {
+    let lib = library(&LibrarySpec::default());
+    let local = click_wav(&lib.audio.join("o.wav"), 120.0, 8.0);
+    let folder = lib.folder();
+    let others = [
+        "other.db-WAL",
+        "networkAnalyze6.db-journal",
+        "masterPlaylists6.xml",
+        "automixPlaylist6.xml",
+        "networkAnalyze6.db",
+        "networkRecommend.db",
+        "master.backup.db",
+        "master.backup2.db",
+    ];
+    for name in others {
+        fs::write(folder.join(name), name.as_bytes()).unwrap();
+    }
+    let a = added(add_track(&lib.master, &local, &row_only(None)));
+    assert_eq!(a.overridden_checks, None);
+    assert_eq!(lib.copy().track(&a.id).unwrap().summary.title, "o");
+    for name in others {
+        assert_eq!(
+            fs::read(folder.join(name)).unwrap(),
+            name.as_bytes(),
+            "{name}"
+        );
+    }
 }
 
 #[test]

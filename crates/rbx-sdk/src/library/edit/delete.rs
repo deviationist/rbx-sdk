@@ -24,11 +24,12 @@ use super::model::{
     DeletedTrack,
 };
 use super::read::{self, PlaylistEntry};
-use super::target::{self, folder_of, in_use_names, READ_ONLY_MESSAGE};
+use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
+use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
-use crate::library::model::{LibraryOptions, PlaylistNode, PlaylistRef};
+use crate::library::model::{LibraryOptions, PlaylistNode, PlaylistRef, RunningApp, WriteChecks};
 use crate::library::open::{self, guard};
 use crate::library::tracks::local_path_of;
 use crate::version::EDIT_SCHEMA_VERSION;
@@ -110,10 +111,13 @@ fn no_ids() -> Stop {
 /// stay, as upstream leaves them. There is no Undo: the way back is the
 /// copy the caller keeps.
 ///
-/// The target is a copy the caller owns, never the installed library or a
-/// library in use. With `options.access` read-only (the default) the
-/// answer is `refused` (`read_only_mode`) before anything is looked at.
-/// See `docs/library-edits.md`, *Deleting tracks*.
+/// The target is a copy the caller owns, never the installed library. With
+/// `options.access` read-only (the default) the answer is `refused`
+/// (`read_only_mode`) before anything is looked at. The write checks refuse
+/// a library whose folder holds the database's sidecar files
+/// (`not_at_rest`) and any write while rekordbox, its agent or rbxport runs
+/// on this machine (`app_running`), unless `options.override_write_checks`
+/// is set. See `docs/library-edits.md`, *Deleting tracks*.
 #[must_use]
 pub fn delete_tracks(
     master_db: &Path,
@@ -133,11 +137,12 @@ pub fn delete_tracks(
         Ok(found) => found,
         Err(e) => return outcome(ids, Err(fail_library(&e, false))),
     };
-    delete_with(master_db, ids, options, &installed)
+    delete_with(master_db, ids, options, &installed, &apps_running)
 }
 
 /// [`delete_tracks`] past the access check, with the installed library's
-/// paths given (a test names one without touching the environment).
+/// paths and the process check given (a test names them without touching
+/// the environment or the machine's processes).
 ///
 /// Every upstream call is guarded at its step, so a panic there is `failed`
 /// with what the step knows of the library. A panic anywhere else is caught
@@ -148,8 +153,14 @@ pub(crate) fn delete_with(
     ids: &[String],
     options: &DeleteTracksOptions,
     installed: &[PathBuf],
+    apps: &dyn Fn() -> Vec<RunningApp>,
 ) -> DeleteOutcome {
-    outcome(ids, caught(|| run(master_db, ids, options, installed)))
+    let checks = Checks {
+        installed,
+        apps,
+        overriding: options.override_write_checks,
+    };
+    outcome(ids, caught(|| run(master_db, ids, options, &checks)))
 }
 
 /// Runs a delete; a panic that escaped every step's own guard is `failed`
@@ -188,12 +199,18 @@ fn unique(ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Step 3, the shared target guard.
-fn check_target(master_db: &Path, installed: &[PathBuf]) -> Result<(), Stop> {
-    target::check(master_db, installed).map_err(|r| {
+/// Step 3, the shared target guard and the write checks. Gives what the
+/// checks found.
+fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, Stop> {
+    target::check(master_db, checks).map_err(|r| {
         let reason = match r.problem {
             target::Problem::NotAtRest => DeleteRefusalReason::NotAtRest,
             target::Problem::Unsafe => DeleteRefusalReason::TargetUnsafe,
+            target::Problem::AppRunning => DeleteRefusalReason::AppRunning,
+            // The process check panicked: fail closed, nothing written.
+            target::Problem::CheckFailed => {
+                return fail(ErrorKind::Internal, r.message, false);
+            }
         };
         refuse(reason, r.message)
     })
@@ -440,29 +457,31 @@ fn playlists_of(outline: &[PlaylistNode], entries: &[PlaylistEntry]) -> Vec<Play
         .collect()
 }
 
-/// Step 9: no companion file remains, and the library still opens: a fresh
+/// Step 9: no sidecar file of the database remains (with the override,
+/// those left are recorded instead: a program that holds the file keeps its
+/// own after the writer closes), and the library still opens: a fresh
 /// private copy, `quick_check`, then the read-back: no removed id is a live
 /// track and no live playlist entry points at one; each playlist one was in
 /// holds its entries before, less the removed tracks', in the same order,
 /// numbered 1 to n; the live track count is the count before less the
 /// tracks removed; upstream's rows are the tracks and their entries. Gives
-/// the outcome's tracks.
+/// the outcome's tracks and the sidecar files left.
 fn read_back(
     master_db: &Path,
     options: &DeleteTracksOptions,
     written: &Written,
-) -> Result<Vec<DeletedTrack>, Stop> {
-    let busy = in_use_names(&folder_of(master_db)).map_err(|e| {
+) -> Result<(Vec<DeletedTrack>, Vec<String>), Stop> {
+    let left = sidecar_names(master_db).map_err(|e| {
         fail(
             ErrorKind::Unreadable,
             format!("listing the library's folder: {e}"),
             true,
         )
     })?;
-    if !busy.is_empty() {
+    if !left.is_empty() && !options.override_write_checks {
         return Err(broken(format!(
             "after the delete the library's folder holds {}",
-            busy.join(", ")
+            left.join(", ")
         )));
     }
     let library_options = LibraryOptions {
@@ -530,7 +549,7 @@ fn read_back(
     }
 
     let outline = copy.playlist_outline();
-    Ok(written
+    let tracks = written
         .tracks
         .iter()
         .map(|t| {
@@ -546,7 +565,8 @@ fn read_back(
                 playlists: playlists_of(outline, &t.entries),
             }
         })
-        .collect())
+        .collect();
+    Ok((tracks, left))
 }
 
 /// The whole delete, steps 2 to 10.
@@ -554,13 +574,13 @@ fn run(
     master_db: &Path,
     ids: &[String],
     options: &DeleteTracksOptions,
-    installed: &[PathBuf],
+    checks: &Checks<'_>,
 ) -> Result<Deleted, Stop> {
     let ids = unique(ids);
     if ids.is_empty() {
         return Err(no_ids());
     }
-    check_target(master_db, installed)?;
+    let mut found = check_target(master_db, checks)?;
     let wanted: Vec<String> = ids.iter().filter(|id| addressable(id)).cloned().collect();
     let written = if wanted.is_empty() {
         Written::default()
@@ -576,13 +596,19 @@ fn run(
     let tracks = if written.tracks.is_empty() {
         Vec::new()
     } else {
-        read_back(master_db, options, &written)?
+        let (tracks, left) = read_back(master_db, options, &written)?;
+        found.merge(WriteChecks {
+            sidecars: left,
+            ..WriteChecks::default()
+        });
+        tracks
     };
     Ok(Deleted {
         schema_version: EDIT_SCHEMA_VERSION,
         tracks,
         not_found,
         rows: written.rows,
+        overridden_checks: target::overridden(found, checks.overriding),
     })
 }
 
@@ -597,6 +623,19 @@ mod tests {
             access: AccessMode::ReadWrite,
             passphrase: Some(FIXTURE_PASSPHRASE.into()),
             ..DeleteTracksOptions::default()
+        }
+    }
+
+    fn none() -> Vec<RunningApp> {
+        Vec::new()
+    }
+
+    /// No installed library, nothing running, no override.
+    fn plain() -> Checks<'static> {
+        Checks {
+            installed: &[],
+            apps: &none,
+            overriding: false,
         }
     }
 
@@ -750,6 +789,7 @@ mod tests {
                 &ids(&["10000"]),
                 &granted(),
                 std::slice::from_ref(&master),
+                &none,
             ) {
                 DeleteOutcome::Refused(r) => {
                     assert_eq!(r.reason, DeleteRefusalReason::TargetUnsafe, "{}", r.message);
@@ -770,7 +810,7 @@ mod tests {
     fn a_failure_after_the_call_says_the_library_changed() {
         let (_dir, master) = library();
         let options = granted();
-        check_target(&master, &[]).unwrap();
+        check_target(&master, &plain()).unwrap();
         // "Sunrise Groove" is in Warm-up twice, "Fast Lane" first in Peak.
         let written = write(
             &master,
@@ -783,6 +823,13 @@ mod tests {
 
         let journal = master.with_file_name("master.db-journal");
         fs::write(&journal, b"").unwrap();
+        // With the override, the sidecar file left is recorded instead.
+        let overridden = DeleteTracksOptions {
+            override_write_checks: true,
+            ..granted()
+        };
+        let (_, left) = read_back(&master, &overridden, &written).unwrap();
+        assert_eq!(left, ["master.db-journal"]);
         let result = read_back(&master, &options, &written).map(|_| ());
         let Err(Stop::Failed {
             error,
@@ -850,7 +897,8 @@ mod tests {
             copy.track("10000"),
             Err(LibraryError::UnknownTrack(_))
         ));
-        let tracks = read_back(&master, &options, &written).unwrap();
+        let (tracks, left) = read_back(&master, &options, &written).unwrap();
+        assert_eq!(left, Vec::<String>::new());
         let titles: Vec<&str> = tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Sunrise Groove", "Fast Lane"]);
     }
@@ -862,7 +910,7 @@ mod tests {
     fn an_entry_left_pointing_at_a_removed_track_fails_the_read_back() {
         let (_dir, master) = library();
         let options = granted();
-        check_target(&master, &[]).unwrap();
+        check_target(&master, &plain()).unwrap();
         let written = write(&master, &ids(&["10000"]), options.passphrase.as_ref()).unwrap();
         assert!(read_back(&master, &options, &written).is_ok());
         let location = rbl_db::LibraryLocation {
@@ -897,5 +945,30 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// A process check that panics fails the delete closed, with or
+    /// without the override: `failed`, `internal`, `library_changed:
+    /// false`, nothing written.
+    #[test]
+    fn a_panicking_process_check_fails_closed() {
+        let (_dir, master) = library();
+        let bytes = fs::read(&master).unwrap();
+        let panics = || -> Vec<RunningApp> { std::panic::panic_any("boom in the process list") };
+        for overriding in [false, true] {
+            let options = DeleteTracksOptions {
+                override_write_checks: overriding,
+                ..granted()
+            };
+            match delete_with(&master, &ids(&["10000"]), &options, &[], &panics) {
+                DeleteOutcome::Failed(f) => {
+                    assert_eq!(f.error.kind, ErrorKind::Internal);
+                    assert!(f.error.message.contains("boom"), "{}", f.error.message);
+                    assert!(!f.library_changed);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
     }
 }

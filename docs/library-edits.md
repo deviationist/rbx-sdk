@@ -11,9 +11,9 @@ Every edit is proved on test copies only; nothing here installs into a live
 library. Whether rekordbox accepts a track added this way, on another
 machine, at a mapped path, is for the operator's check on the rekordbox
 machine to answer. An edit or a delete is not taken to rekordbox: it rests
-on the write being upstream's own, on the refusal of a library in use, and
-on the copy reopening, passing `quick_check` and reading back after every
-write (*Editing a field*, *Deleting tracks*).
+on the write being upstream's own, on the write checks (*The target and
+the write checks*), and on the copy reopening, passing `quick_check` and
+reading back after every write (*Editing a field*, *Deleting tracks*).
 
 ## Access
 
@@ -25,7 +25,7 @@ the track, the ids or anything else is looked at: `refused`, reason
 `read_only_mode`, the message of `access.md`. The options, outcome and
 read-back types need `rekordbox` only, as the tag write types do.
 
-## The target
+## The target and the write checks
 
 `add_track(master_db, local_path, options)`,
 `edit_track(master_db, id, edit, options)` and
@@ -37,16 +37,42 @@ library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit or
 a delete writes no share folder and needs none.
 
 Refused before anything is written, by the guard the edits share
-(`library/edit/target.rs`, which only lists, stats and compares paths). Its
-listing for `not_at_rest` is `library/in_use.rs`, built with `rekordbox`,
-the same code as the public in-use read `library_in_use` (`library.md`,
-*Library check*): an edit refuses exactly the folders that read calls in
-use, naming the same files in the same order.
+(`library/edit/target.rs`, which only lists, stats, compares paths and
+reads the process list), in this order, after read-only mode (*Access*):
+
+1. **Tier 1 of the write checks, the database's sidecar files**
+   (`not_at_rest`). A listing of the folder, taken before any stat (a
+   network file system can answer a stat from a stale cache), that holds
+   the file name given plus `-wal`, `-shm` or `-journal`, of any size, the
+   names compared in Unicode NFC and ignoring case. rekordbox's database is in WAL mode, and so
+   is a copy of it, so while any connection has it open its `-wal` and
+   `-shm` are beside it: rekordbox, rbxport, an SQL client, a script. A
+   program that stopped without closing the file can leave them behind,
+   orphaned: the same refusal, the same way past (the override).
+   **Nothing else in the folder counts**: rekordbox's other library files
+   (`masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`,
+   `networkRecommend.db`, `master.backup*.db`) and another database's
+   sidecar files refuse nothing. The listing is `library/in_use.rs`, built
+   with `rekordbox`, the same code as the public reads `library_in_use` and
+   `write_checks` (`library.md`, *Library check* and *Write checks*): an
+   edit refuses exactly the folders those reads call in use, naming the
+   same files in the same order.
+2. **The target itself** (`target_unsafe`): `master_db` is not there, is a
+   symlink, is not a regular file, has more than one hard link (a write
+   would change the file under its other names), or is the installed
+   library (by path, symlink or hard link, as the library reads refuse it).
+3. **Tier 2 of the write checks, a program running** (`app_running`):
+   rekordbox, its agent or rbxport running on this machine (`library.md`,
+   *Write checks*). A running program does not say which library it has
+   open, so while one runs every write is refused, whatever copy it is
+   for. On a Mac with rekordbox installed its agent runs nearly all the
+   time, so writes there need the override.
 
 | Reason | When |
 |---|---|
-| `not_at_rest` | **the library is in use**: a listing of the folder (taken before any stat: a network file system can answer a stat from a stale cache) holds any `-wal`, `-shm` or `-journal`, of any size and of any database, or rekordbox's own library files: `masterPlaylists6.xml`, `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, `master.backup*.db` (names compared ignoring case). Those mean a library in use, not a copy. Checked before upstream's writer opens the copy, so nothing is opened for writing |
-| `target_unsafe` | `master_db` is not there, is a symlink, is not a regular file, has more than one hard link (a write would change the file under its other names), or is the installed library (by path, symlink or hard link, as the library reads refuse it) |
+| `not_at_rest` | tier 1: the folder holds the database's own sidecar files. The message names them: "`<master_db>` looks in use: its folder holds master.db-shm, master.db-wal, the database's SQLite sidecar files (something has it open, or stopped without closing it): close the program that has it open, or override the write checks" |
+| `target_unsafe` | the target is not a plain copy the caller owns (step 2) |
+| `app_running` | tier 2: a program running. The message names each one found: "rekordbox is running on this machine and may have this library open: quit it, or override the write checks" (`rekordbox's agent`, `rbxport` likewise; "rekordbox and rbxport are running ... quit them, ...") |
 
 And for an add alone, after the guard:
 
@@ -55,11 +81,19 @@ And for an add alone, after the guard:
 | `share_missing` | `<folder of master_db>/share` is not a folder (a symlink is not taken) |
 | `target_unsafe` | `share/PIONEER`, `share/PIONEER/Artwork` or `share/PIONEER/USBANLZ` exists and is not a plain folder (a link, which the import's artwork would be written through, or a file). One that does not exist is made later, under the share |
 
+**The add checks again** (steps 1 to 3, the same rules) just before
+upstream's writer opens the copy (its step 7): its analysis (step 6) can
+take seconds after the first check, and a program can open the library or
+start in that time. This follows upstream, which checks before every
+transaction. An edit and a delete open the writer right after the guard
+and check once.
+
 Upstream's `Writer` is opened on the copy with automatic backups off (the
 copy is the backup) and `is_real_install: false`; nothing renames over a
 `master.db`. Upstream's location takes `<folder of master_db>/share` as
 its share root for an edit or a delete too, which neither writes. When the
-writer is dropped, no `-wal`, `-shm` or `-journal` may remain.
+writer is dropped, no sidecar file of the database may remain, unless the
+caller overrode the write checks (*Read-back*).
 
 Besides the target and its share folder, an add writes only **private
 temporary copies** of the library: the library reads open a copy of
@@ -67,6 +101,109 @@ temporary copies** of the library: the library reads open a copy of
 temp directory, at step 5 and again for the read-back at step 11, and
 remove it when they are done (`library.md`, *The copy rule*). Nothing else
 is written; the local audio file is only read.
+
+### The override: `override_write_checks`
+
+`AddTrackOptions`, `EditTrackOptions` and `DeleteTracksOptions` carry
+`override_write_checks`, `false` by default and shown by their `Debug`.
+With it, what the two tiers find does not refuse: the write goes on, and
+the outcome's `overridden_checks` (`added`, `edited`, `deleted`) records
+what was found, `{ sidecars, apps_running, holders }`, the findings of
+the first check, the add's second and the read-back's listing merged,
+sorted, each once. It is `null` without the override, and when nothing
+was found. A refusal carries no such field: the reason and the message
+say what refused it, and a caller that wants the lists calls
+`write_checks` (`library.md`, *Write checks*).
+
+**It lifts the two write checks and nothing else.** Read-only mode
+refuses first, before the option is read (the option is not access:
+`access.md`); `target_unsafe`, `share_missing` and every other refusal
+stay as they are, and so does a failure. There is no standing override:
+no environment variable or setting turns it on, so each call decides.
+**The SDK never prompts or prints**: the caller decides, or asks its user
+first (`write_checks` gives what to show).
+
+### What a write with the override risks
+
+- A program that has the library open may hold its own state and write
+  over the change later, or fail on it.
+- SQLite's locks still hold. A program in the middle of a write makes
+  upstream's write fail with SQLite's "database is locked" (upstream sets
+  no busy timeout). The outcome is `failed`; the SDK cannot tell whether
+  upstream's transaction began, so it says `library_changed: true`, as it
+  does for any unexpected error from upstream's call.
+- Orphaned sidecar files are SQLite's own state, and the write opens the
+  file as any program would: SQLite applies the changes a `-wal` holds and
+  rolls back the transaction a hot `-journal` holds, then the write goes
+  on. A program that closes the file last removes the `-wal` and `-shm`.
+- **That happens when the writer opens, before the call's own later
+  refusals.** With the override, opening upstream's writer can fold an
+  orphaned `-wal` into `master.db` (when it closes as the last connection)
+  or roll back a hot `-journal`, and the call may then still refuse
+  (`already_in_library` at an add's step 7, `not_found` at an edit's step
+  4). So "every refusal is made before anything is written" holds for the
+  database's content, as SQLite reads it, not for the bytes of
+  `master.db`. Without the override the sidecar files refuse the call
+  before the writer opens, and nothing is opened for writing.
+- The read-back's private copy includes the `-wal` (`library.md`, *The
+  copy rule*), so it sees the committed change. A copy taken while the
+  other program writes may be torn, which fails the read-back (`failed`,
+  `library_changed: true`): discard the copy.
+
+### What the checks cannot see
+
+- An open on another machine, unless its sidecar files show here.
+- An idle connection to a database in a rollback-journal mode: it leaves
+  no sidecar file, so no refusal. (A copy of rekordbox's database is in WAL
+  mode.)
+- A program of another user, one the OS hides (on Linux, `/proc` mounted
+  with `hidepid`), or one renamed.
+- A program that starts after the last check: the SDK checks before it
+  writes, and lists the folder again after.
+- Which program has the file open: `holders` is always `null` in this
+  version.
+- A database renamed while another program has it open: that program's
+  sidecar files keep the old name, and the checks count only the sidecar
+  files of the name given. Do not rename a library file while it is open.
+- A thread counts as a program: on Linux the process list also has each
+  thread under its own name, so a thread named `rbxport` or `rekordbox`
+  refuses a write (the safe direction).
+
+### A library synced from the machine rekordbox runs on
+
+When rekordbox runs on another machine and the library reaches this one
+through a sync:
+
+- Tier 2 finds nothing here: it sees this machine's processes only.
+- Tier 1 sees the other machine's sidecar files only if the sync carries
+  them, and only as of the last sync. A sync that leaves them out, or a
+  moment when rekordbox is closed there, shows the library at rest.
+- **A synced library folder holding no sidecar file is not refused by
+  these checks**: a write goes into it, and the sync carries the change to
+  the machine where rekordbox may open it. rekordbox's library files
+  beside it used to refuse that; they no longer do.
+- What protects such a library is read-only mode (`access.md`, on the
+  machine that should only read) and **writing only to copies**: copy
+  `master.db` into a folder of its own, edit the copy, and install it by
+  hand on the machine rekordbox runs on, with rekordbox closed. The SDK
+  refuses the installed library of the machine that writes, which is not
+  that one.
+- The checks are a net for programs on the machine that writes. They do
+  not replace the copy rule: pass a copy, never a live library folder.
+
+### Which parts are upstream's
+
+The write checks are SDK safety policy, not a mirrored feature
+(`plans/write-checks.md`). Where upstream has the check, the SDK calls it:
+rekordbox and its agent are `rbl_db::is_rekordbox_running` (the rule
+upstream applies before it writes the installed library) and
+`rbl_db::is_rekordbox_app_running` (the app alone, which tells the two
+apart), through upstream's own `sysinfo`. The SDK's own, because upstream
+has none: the sidecar-file listing, the rbxport check (the same `sysinfo`
+call, the names `rbxport` and `rbxport.exe` exactly, compared lowercased),
+the option and the outcome field. Upstream's own override
+(`RBX_DISABLE_READ_ONLY` with `enable_unsafe_writes`) is process-wide and
+lifts nothing for a copy: the SDK neither reads nor sets it.
 
 ## The stored path
 
@@ -109,7 +246,8 @@ refusal is made before it. From step 8 on, a failure is `failed` with
 `library_changed: true`: discard the copy.
 
 1. `access` is read-only: refused (`read_only_mode`). Nothing is looked at.
-2. The target (*The target*).
+2. The target and the write checks (*The target and the write checks*):
+   `not_at_rest`, `target_unsafe`, `app_running`, then the share folder.
 3. The stored path. The local path must be absolute (`not_absolute`; a head
    joins its working directory first), UTF-8, and, off Windows, free of `\`
    (the library and the path map read it as a folder separator, so the
@@ -130,10 +268,13 @@ refusal is made before it. From step 8 on, a failure is `failed` with
    payload, with every step and `include_beats` forced on; the preset and
    tempo range are the caller's (`AddTrackOptions.analyze`). No grid, a
    failed step, or a decode failure is `failed` with nothing written.
-7. Upstream's `Writer` on the copy. Upstream's drive substitution, as it
-   computes it from where the copy sits on this machine, must be none
-   (`drive_substitution`); the stored path and the local path must not be in
-   the library by upstream's own lookup (`already_in_library`). The
+7. The write checks again, by the same rules (`not_at_rest`,
+   `target_unsafe`, `app_running`): the analysis since step 2 can take
+   seconds. Then upstream's `Writer` on the copy. Upstream's drive
+   substitution, as it computes it from where the copy sits on this
+   machine, must be none (`drive_substitution`); the stored path and the
+   local path must not be in the library by upstream's own lookup
+   (`already_in_library`). The
    `djmdKey` ids are noted.
 8. The import (`Writer::import_file` of the local path): the row, its
    artist, album, genre, label and key rows, the embedded artwork into the
@@ -151,9 +292,11 @@ refusal is made before it. From step 8 on, a failure is `failed` with
     `ContentLink`, `AnalysisUpdated`). The files come before the columns, as
     upstream's own app saves an analysis: a row never names files that are
     not there.
-11. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain. The
-    read-back, through a fresh private copy: `quick_check`, the track's
-    details, its row (`row_snapshot`: stored path, file name, `Analysed`,
+11. The writer is dropped. No sidecar file of the database (`-wal`,
+    `-shm`, `-journal`) may remain; with the override, those left are
+    recorded in `overridden_checks` instead (*Read-back*). The read-back,
+    through a fresh private copy: `quick_check`, the track's details, its
+    row (`row_snapshot`: stored path, file name, `Analysed`,
     analysis path, key) and the files (`summarize_analysis`: sections as
     authored, `PPTH`, beat count, each file's bytes as written).
 12. `added`, with what was read back.
@@ -322,8 +465,9 @@ Refused before anything is written:
 | Reason | When |
 |---|---|
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
-| `not_at_rest` | the library is in use (*The target*) |
-| `target_unsafe` | *The target* |
+| `not_at_rest` | tier 1 of the write checks: the database's own sidecar files beside it (*The target and the write checks*); not with the override |
+| `target_unsafe` | *The target and the write checks* |
+| `app_running` | tier 2 of the write checks: rekordbox, its agent or rbxport running on this machine; not with the override |
 | `not_found` | the id is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy: the library reads address a track by its id as a number, so such an edit could not be read back); or no live track has the id (looked up as given, after the writer opens the copy and before any write) |
 | `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8` |
 
@@ -332,9 +476,10 @@ refusal comes before it. From step 6 on, a failure is `failed` with
 `library_changed: true`: discard the copy.
 
 1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
-2. The target (*The target*). Then the id: one that is not a number in its
-   own decimal spelling (`10001`, not `010001`, ` 10001` or `x-1`) is
-   `refused`, `not_found`, before anything is opened for writing.
+2. The target and the write checks (*The target and the write checks*).
+   Then the id: one that is not a number in its own decimal spelling
+   (`10001`, not `010001`, ` 10001` or `x-1`) is `refused`, `not_found`,
+   before anything is opened for writing.
 3. Upstream's `Writer` on the copy, automatic backups off.
 4. The id is not a live track (`Writer::has_track`, the id as given):
    `refused`, `not_found`. This is after the writer opens the copy and
@@ -350,7 +495,9 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    `failed`; both with `library_changed: true`.
 7. After, in the same session: `changed` (the edit upstream returned is not
    empty), the field as shown, the column as stored.
-8. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain.
+8. The writer is dropped. No sidecar file of the database may remain; with
+   the override, those left are recorded in `overridden_checks` instead
+   (*Read-back*).
 9. **The library still opens**: the copy is reopened and decrypted through a
    fresh private copy (`library.md`, *The copy rule*), and `quick_check`
    passes. Then the read-back: the track's details (`LibraryCopy::track`)
@@ -372,8 +519,8 @@ field by field and track by track). Between them:
 
 - a `refused` outcome left the copy as it was. One about a track or a value
   (`not_found`, `invalid_value`) lets the next edit be tried; one about the
-  copy (`not_at_rest`, `target_unsafe`, or a reason added later) stops the
-  run;
+  copy (`not_at_rest`, `target_unsafe`, `app_running`, or a reason added
+  later) stops the run;
 - **any `failed` outcome stops the run**: what failed is not known to be a
   track's or a value's alone. With `library_changed: true` the copy may hold
   a partial edit and is to be discarded too; with `false` it is as it was.
@@ -449,8 +596,9 @@ Refused before anything is written:
 | Reason | When |
 |---|---|
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
-| `not_at_rest` | the library is in use (*The target*), checked before upstream's writer opens the copy, so nothing is opened for writing |
-| `target_unsafe` | *The target* |
+| `not_at_rest` | tier 1 of the write checks: the database's own sidecar files beside it (*The target and the write checks*), checked before upstream's writer opens the copy, so nothing is opened for writing; not with the override |
+| `target_unsafe` | *The target and the write checks* |
+| `app_running` | tier 2 of the write checks: rekordbox, its agent or rbxport running on this machine, checked before upstream's writer opens the copy; not with the override |
 
 No ids is `failed`, `invalid_options`, `library_changed: false`, before the
 target is looked at.
@@ -462,9 +610,10 @@ refusal comes before it. From step 7 on, a failure is `failed` with
 1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
 2. No ids: `failed`, `invalid_options`, `library_changed: false`. A
    repeated id is taken once.
-3. The target (*The target*). Then the ids: one that is not a number in its
-   own decimal spelling goes to `not_found`. When none is left, nothing is
-   opened for writing: `deleted` with no tracks.
+3. The target and the write checks (*The target and the write checks*).
+   Then the ids: one that is not a number in its own decimal spelling goes
+   to `not_found`. When none is left, nothing is opened for writing:
+   `deleted` with no tracks.
 4. Upstream's `Writer` on the copy, automatic backups off.
 5. Before, in the writer's own session: for each id, whether it is a live
    track (`Writer::has_track`); those that are not go to `not_found`. For
@@ -476,7 +625,9 @@ refusal comes before it. From step 7 on, a failure is `failed` with
 6. No live track: `deleted` with no tracks, and nothing is called.
 7. `Writer::delete_tracks(<the live tracks>)`. Any error is `failed`,
    `library_changed: true`.
-8. The writer is dropped. No `-wal`, `-shm` or `-journal` may remain.
+8. The writer is dropped. No sidecar file of the database may remain; with
+   the override, those left are recorded in `overridden_checks` instead
+   (*Read-back*).
 9. **The library still opens**: the copy is reopened and decrypted through a
    fresh private copy, and `quick_check` passes. Then the read-back: no
    removed id is a live track (`LibraryCopy::track` does not find it) and
@@ -529,6 +680,16 @@ edits on one copy*: a `failed` outcome stops the run.
 
 ## Read-back
 
+Each write's read-back first lists the library's folder through the same
+narrowed listing as the write checks (*The target and the write checks*):
+it asks whether this database's writer closed cleanly, so only the
+database's own sidecar files count. Without the override a sidecar file
+there is a failure (`failed`, `library_changed: true`). With it the files
+are recorded in `overridden_checks`, not a failure: a program that holds
+the file keeps its `-wal` and `-shm` after the SDK's writer closes.
+`quick_check` and the read-back of the rows run as they do without it, on
+a private copy that includes the `-wal`.
+
 Read-only, always through private copies:
 
 - `LibraryCopy::row_snapshot(id)`: the raw columns the details do not show
@@ -557,7 +718,8 @@ edit calls; no SQL of its own) and `library/edit/delete.rs` (upstream's
 `Writer` and its removal; no SQL of its own). The shared target guard
 (`library/edit/target.rs`) is built only with `write` and writes nothing;
 the folder listing it shares with the in-use read (`library/in_use.rs`) is
-built with `rekordbox` and only lists.
+built with `rekordbox` and only lists, and the process check
+(`library/apps.rs`, `rekordbox`) only reads the process list.
 The private temporary copies are the library reads' own (`library/open.rs`,
 allowlisted with them). Each site is a `[write]` entry of
 `scripts/write-surface-allowlist.txt`; the check fails if any of the four

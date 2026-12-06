@@ -1,6 +1,7 @@
 //! Shared by the edit tests (`edit_*.rs`): a fixture library laid out as an
-//! add expects it, generated audio, and the checks every test makes. Only
-//! temp folders are touched.
+//! add expects it, generated audio, the write calls with the process check
+//! stood in for, and the checks every test makes. Only temp folders are
+//! touched.
 #![allow(
     dead_code,
     clippy::unwrap_used,
@@ -15,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rbx_sdk::testing::{
-    click_track, fixture_library, write_wav_16, LibrarySpec, FIXTURE_PASSPHRASE,
+    click_track, fixture_library, with_apps_running, write_wav_16, LibrarySpec, FIXTURE_PASSPHRASE,
 };
 use rbx_sdk::{
     AccessMode, AddFailure, AddOutcome, AddRefusal, AddTrackOptions, Added, DeleteFailure,
@@ -91,6 +92,33 @@ pub fn files_under(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     out
+}
+
+/// `rbx_sdk::add_track` with the SDK's process check (the write checks'
+/// second tier) answering "nothing running", so a machine where rekordbox,
+/// its agent or rbxport runs gives the same answers. The write checks' own
+/// tests (`write_checks.rs`, `write_checks_apps.rs`) name the programs.
+pub fn add_track(master: &Path, local: &Path, options: &AddTrackOptions) -> AddOutcome {
+    with_apps_running(&[], || rbx_sdk::add_track(master, local, options))
+}
+
+/// `rbx_sdk::edit_track`, nothing running (as [`add_track`]).
+pub fn edit_track(
+    master: &Path,
+    id: &str,
+    edit: &FieldEdit,
+    options: &EditTrackOptions,
+) -> EditOutcome {
+    with_apps_running(&[], || rbx_sdk::edit_track(master, id, edit, options))
+}
+
+/// `rbx_sdk::delete_tracks`, nothing running (as [`add_track`]).
+pub fn delete_tracks(
+    master: &Path,
+    ids: &[String],
+    options: &DeleteTracksOptions,
+) -> DeleteOutcome {
+    with_apps_running(&[], || rbx_sdk::delete_tracks(master, ids, options))
 }
 
 /// Granted options with the fixture passphrase and an optional map.
@@ -208,6 +236,7 @@ pub fn edit_granted(map: Option<&str>) -> EditTrackOptions {
         access: AccessMode::ReadWrite,
         path_map: map.map(|spec| PathMap::parse(spec).unwrap()),
         passphrase: Some(FIXTURE_PASSPHRASE.into()),
+        ..EditTrackOptions::default()
     }
 }
 
@@ -246,6 +275,7 @@ pub fn delete_granted(map: Option<&str>) -> DeleteTracksOptions {
         access: AccessMode::ReadWrite,
         path_map: map.map(|spec| PathMap::parse(spec).unwrap()),
         passphrase: Some(FIXTURE_PASSPHRASE.into()),
+        ..DeleteTracksOptions::default()
     }
 }
 

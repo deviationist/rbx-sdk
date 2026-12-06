@@ -426,12 +426,116 @@ pub struct LocalLookupFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct InUse {
-    /// `files` is not empty: the library is in use, not a copy at rest.
+    /// `files` is not empty: the library looks in use, not a copy at rest.
     pub in_use: bool,
-    /// The names in the folder that say so, sorted: SQLite companions
-    /// (`-wal`, `-shm`, `-journal`) of any database, and rekordbox's own
-    /// working files. Empty at rest.
+    /// The database's own SQLite sidecar files in its folder, sorted: the
+    /// file name given plus `-wal`, `-shm` or `-journal` (compared ignoring
+    /// case). Something has the database open, or stopped without closing
+    /// it. Nothing else in the folder counts. Empty at rest. The same names
+    /// as [`WriteChecks::sidecars`].
     pub files: Vec<String>,
+}
+
+/// A program the write checks look for on this machine (their second
+/// tier). The `snake_case` name is the JSON's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RunningApp {
+    /// The rekordbox app (upstream's `is_rekordbox_app_running`).
+    Rekordbox,
+    /// rekordbox's agent: upstream's `is_rekordbox_running` while the app
+    /// is not. When both run, only [`RunningApp::Rekordbox`] is named.
+    RekordboxAgent,
+    /// rbxport's app (the SDK's own check: upstream has none).
+    Rbxport,
+}
+
+impl RunningApp {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rekordbox => "rekordbox",
+            Self::RekordboxAgent => "rekordbox_agent",
+            Self::Rbxport => "rbxport",
+        }
+    }
+
+    /// The program in words, as the refusal messages name it.
+    #[cfg(any(test, feature = "write"))]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Rekordbox => "rekordbox",
+            Self::RekordboxAgent => "rekordbox's agent",
+            Self::Rbxport => "rbxport",
+        }
+    }
+}
+
+impl fmt::Display for RunningApp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A program of this user on this machine that has a library's database,
+/// or one of its sidecar files, open.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Holder {
+    pub pid: u32,
+    /// The process's name, as the system gives it.
+    pub name: String,
+}
+
+/// What the write checks found for a library
+/// ([`write_checks`](super::write_checks)): the database's own sidecar
+/// files (tier 1) and the programs running (tier 2). Either one refuses a
+/// write unless the caller overrides the write checks
+/// (`docs/library-edits.md`, *The target and the write checks*).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct WriteChecks {
+    /// Tier 1: the database's own `-wal`, `-shm` and `-journal` in its
+    /// folder, sorted (the in-use read's `files`). Something has it open,
+    /// or stopped without closing it.
+    pub sidecars: Vec<String>,
+    /// Tier 2: rekordbox, its agent or rbxport running on this machine,
+    /// sorted. A running program does not say which library it has open.
+    pub apps_running: Vec<RunningApp>,
+    /// The programs of this user on this machine that have the database or
+    /// one of its sidecar files open, sorted by pid; `[]` when none was
+    /// found, `None` when they were not looked for or the look failed.
+    /// This version never looks: always `None`.
+    pub holders: Option<Vec<Holder>>,
+}
+
+impl WriteChecks {
+    /// Neither tier found anything: no sidecar file, no program running.
+    /// Holders refuse nothing by themselves.
+    #[must_use]
+    pub fn is_clear(&self) -> bool {
+        self.sidecars.is_empty() && self.apps_running.is_empty()
+    }
+
+    /// `other` added: each list merged, sorted, each name, program and
+    /// holder once. Holders stay `None` only when neither has looked.
+    #[cfg(any(test, feature = "write"))]
+    pub(crate) fn merge(&mut self, other: WriteChecks) {
+        self.sidecars.extend(other.sidecars);
+        self.sidecars.sort();
+        self.sidecars.dedup();
+        self.apps_running.extend(other.apps_running);
+        self.apps_running.sort();
+        self.apps_running.dedup();
+        if let Some(found) = other.holders {
+            let holders = self.holders.get_or_insert_with(Vec::new);
+            holders.extend(found);
+            holders.sort();
+            holders.dedup();
+        }
+    }
 }
 
 /// What [`check_library`](super::check_library) found: whether the library
@@ -460,6 +564,24 @@ pub struct LibraryCheck {
     /// than one hard link: the listing would be of the link's folder, not
     /// the file's. The check goes on either way.
     pub in_use_error: Option<ErrorInfo>,
+    /// The write checks' second tier: rekordbox, its agent or rbxport
+    /// running on this machine, sorted; empty for none
+    /// ([`apps_running`](super::apps_running)). Reported only: it does not
+    /// change `at_rest_and_intact`, but a write is refused while it is not
+    /// empty, unless the caller overrides the write checks. Missing from a
+    /// check written before it: read as empty.
+    #[serde(default)]
+    pub apps_running: Vec<RunningApp>,
+    /// Why the programs running are not known: the process check failed
+    /// (`internal`), and `apps_running` is then empty. `None` when it ran.
+    /// Missing from a check written before it: read as `None`.
+    #[serde(default)]
+    pub apps_running_error: Option<ErrorInfo>,
+    /// The programs of this user on this machine that hold the database or
+    /// one of its sidecar files, as in [`WriteChecks::holders`]. This
+    /// version never looks: always `None`.
+    #[serde(default)]
+    pub holders: Option<Vec<Holder>>,
     /// The private copy was made, decrypted and loaded.
     pub opened: bool,
     /// Why the check stopped: when `opened` is false, why the copy did not

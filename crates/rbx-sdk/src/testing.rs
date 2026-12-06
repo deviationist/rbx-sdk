@@ -30,6 +30,29 @@ pub use library::{
 #[cfg(feature = "rekordbox")]
 pub use tagged::{tag_with_lofty, tiny_jpeg, tiny_png};
 
+/// Runs `f` with the SDK's process check (the write checks' second tier)
+/// answering `apps` on this thread, instead of reading the process list:
+/// [`apps_running`](crate::apps_running), `write_checks`, `check_library`
+/// and the write calls all see `apps` (`&[]`: nothing running). So a test
+/// names the programs it wants, and a machine where rekordbox, its agent or
+/// rbxport really runs gives the same answers. The thread's own check comes
+/// back when `f` returns or panics. Nothing else changes: the listing of
+/// the database's sidecar files, read-only mode and the override are as
+/// they are. For tests only.
+#[cfg(feature = "rekordbox")]
+pub fn with_apps_running<T>(apps: &[crate::RunningApp], f: impl FnOnce() -> T) -> T {
+    use crate::library::apps_stand_in as stand_in;
+    /// Puts back the stand-in that was there, on return or unwind.
+    struct Restore(Option<Vec<crate::RunningApp>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            stand_in::replace(self.0.take());
+        }
+    }
+    let _restore = Restore(stand_in::replace(Some(apps.to_vec())));
+    f()
+}
+
 /// The committed audio fixtures: one second of a 440 Hz sine, mono, 44.1 kHz,
 /// **no tags** (`tests/fixtures/audio/README.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

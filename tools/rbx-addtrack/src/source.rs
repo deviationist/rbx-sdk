@@ -15,7 +15,10 @@ use serde_json::{json, Value};
 use crate::{sha256, Args, NO, YES};
 
 /// rekordbox's own files beside a library in use (names compared ignoring
-/// case), as `add_track` refuses them; `master.backup*.db` is matched apart.
+/// case); `master.backup*.db` is matched apart. A base's source is held to
+/// more than a write's target: `add_track` no longer refuses these (its
+/// write checks look at the database's own sidecar files only), but a
+/// source beside them is refused here.
 const REKORDBOX_FILES: [&str; 4] = [
     "masterplaylists6.xml",
     "automixplaylist6.xml",

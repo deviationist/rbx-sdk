@@ -3,9 +3,15 @@
 //! details.
 //!
 //! The library check says whether a library is in use (`in_use`: one
-//! listing of its folder, the same code as the edits' `not_at_rest`
-//! refusal) and whether its file is intact (`LibraryCopy::quick_check`),
-//! and `check` does both, with the open, in one outcome.
+//! listing of its folder for the database's own SQLite sidecar files, the
+//! same code as the edits' `not_at_rest` refusal) and whether its file is
+//! intact (`LibraryCopy::quick_check`), and `check` does both, with the
+//! open, in one outcome, and reports the programs running (`apps`).
+//!
+//! The write checks (`write_checks`) are what a write call finds before it
+//! writes: the database's sidecar files (`in_use`) and rekordbox, its agent
+//! or rbxport running on this machine (`apps`, `apps_running`). Either one
+//! refuses a write unless its options override the write checks.
 //!
 //! With a path map it also says whether each track's path was mapped, finds
 //! a track from its local path, and checks which library prefixes the map
@@ -26,6 +32,9 @@
 //! tracks from the collection (`delete_tracks`), each feature `write`, and
 //! their read-only read-back. The contract is `docs/library-edits.md`.
 
+mod apps;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use apps::stand_in as apps_stand_in;
 mod check;
 mod copy;
 mod details;
@@ -42,6 +51,7 @@ mod playlists;
 mod query;
 mod tracks;
 
+pub use apps::apps_running;
 pub use check::check_library;
 pub use copy::LibraryCopy;
 #[cfg(feature = "write")]
@@ -55,12 +65,12 @@ pub use edit::{
     TableDump, WrittenFile,
 };
 pub use importable::is_importable;
-pub use in_use::library_in_use;
+pub use in_use::{library_in_use, write_checks};
 pub use model::{
-    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, InUse, LibraryCheck,
+    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck,
     LibraryInfo, LibraryOptions, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome,
     LookupFailure, PairReport, PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode,
-    PlaylistRef, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
-    UnmappedPrefix,
+    PlaylistRef, RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath,
+    TrackSummary, UnmappedPrefix, WriteChecks,
 };
 pub use query::{SearchField, SortKey, TrackQuery, TrackSource};
