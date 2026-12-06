@@ -321,18 +321,20 @@ impl LibraryCopy {
     /// ***` heading line). SQLite stops after 100 problems.
     ///
     /// **What it checks**: the file's pages and b-trees. Every table and
-    /// index tree is well formed and in key order, every page is used once
-    /// (a page no tree reaches is `Page N: never used`), the free list is
-    /// sound, every record is well formed, and no row breaks a `NOT NULL`
-    /// constraint or holds a value its column's type rules out.
+    /// index b-tree is well formed, the rows of each rowid table are in key
+    /// order, every page is used once (a page no tree reaches is
+    /// `Page N: never used`), the free list is sound, every record is well
+    /// formed, and no row breaks a `NOT NULL` constraint or holds a value
+    /// its column's type rules out.
     ///
-    /// **What it does not check**: that each index's entries match its
-    /// table's rows and `UNIQUE` constraints (SQLite's slower
-    /// `integrity_check` checks those); `CHECK` constraints (SQLite does not
-    /// load them on a read-only open, which the copy is); and **nothing of
-    /// rekordbox's own rules**. A library whose rows rekordbox would not
-    /// accept (a playlist entry for a track that is gone, a track id that is
-    /// not a number: [`Self::unaddressable_tracks`]) still says `["ok"]`.
+    /// **What it does not check**: the order of an index's entries, that
+    /// each index's entries match its table's rows, and `UNIQUE`
+    /// constraints (SQLite's slower `integrity_check` checks those);
+    /// `CHECK` constraints (SQLite does not load them on a read-only open,
+    /// which the copy is); and **nothing of rekordbox's own rules**. A
+    /// library whose rows rekordbox would not accept (a playlist entry for a
+    /// track that is gone, a track id that is not a number:
+    /// [`Self::unaddressable_tracks`]) still says `["ok"]`.
     ///
     /// It runs on this private copy, decrypted, so it speaks of the file as
     /// it was copied: a library that was in use while it was copied may

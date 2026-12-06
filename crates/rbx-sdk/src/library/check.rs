@@ -25,15 +25,16 @@ use crate::version::LIBRARY_SCHEMA_VERSION;
 ///    here, as every read refuses it, and the check stops (`opened`
 ///    false, `error`).
 /// 3. **Intact**: [`LibraryCopy::quick_check`] on that copy. `intact` is
-///    whether it said `ok`; an SQLite error that stops the check itself (a
-///    page that no longer decrypts) is `intact: false` with the `error`.
+///    whether it said `ok`; any SQLite error on the copy that stops the
+///    check itself is `intact: false` with the `error` (a page that no
+///    longer decrypts is the usual cause).
 ///
 /// The open goes ahead for a library in use: reading one is safe (the
 /// source is only ever read as bytes, `docs/library.md`, *The copy rule*),
 /// but a copy taken while something writes may be torn. So a library in
 /// use is reported beside the integrity result, never instead of it: a
-/// head should read `quick_check` problems on a library in use as
-/// possibly the copy's, not the library's, and check again at rest.
+/// failed open, or `quick_check` problems, on a library in use may be the
+/// copy's, not the library's; a head says so and checks again at rest.
 ///
 /// Never fails as a call: every failure is in the outcome. Nothing is
 /// written but the private copy's temp folder, removed before it returns.
@@ -72,9 +73,10 @@ pub fn check_library(master_db: &Path, options: &LibraryOptions) -> LibraryCheck
             check.quick_check = Some(lines);
         }
         Err(e) => {
-            // The copy opened with this passphrase, so an SQLite error on
-            // its pages now is damage (a page that no longer decrypts). A
-            // panic caught in the call says nothing about the file.
+            // Any SQLite error on the copy (`Unreadable`) is `intact: false`:
+            // it opened with this passphrase, so the usual cause is a page
+            // that no longer decrypts. A panic caught in the call
+            // (`Internal`) says nothing about the file.
             check.intact = matches!(e, LibraryError::Unreadable(_)).then_some(false);
             check.error = Some(e.info());
         }

@@ -394,11 +394,11 @@ nothing to say is `null`. The rules behind each field are in `library.md`
 | `in_use` | object or `null` | `{ in_use, files }`: `in_use` (bool) is whether `files` (array of strings, sorted) is not empty, the names in the folder that mean a library in use; `null` when the folder could not be listed |
 | `in_use_error` | object or `null` | `{ kind, message }`: why the folder could not be listed (`not_found`, `unreadable`) |
 | `opened` | bool | the private copy was made, decrypted and loaded |
-| `error` | object or `null` | `{ kind, message }`. With `opened` false, why the copy did not open: `not_found`, `unreadable` (a wrong passphrase, or a file too damaged to decrypt or load), `refused` (the installed library), `internal`. With `opened` true, why `quick_check` could not run |
+| `error` | object or `null` | `{ kind, message }`. With `opened` false, why the copy did not open: `not_found`, `unreadable` (a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails), `refused` (the installed library), `internal` (a failure inside the SDK or upstream). With `opened` true, why `quick_check` could not run |
 | `tracks` | integer or `null` | the live tracks; `null` when the copy did not open |
 | `unaddressable_tracks` | integer or `null` | live tracks whose id is not a number; `null` when the copy did not open |
 | `quick_check` | array of strings or `null` | SQLite's `quick_check`, one line per entry: `["ok"]` when it finds nothing wrong; `null` when it did not run or an error stopped it |
-| `intact` | bool or `null` | `true` when `quick_check` said `ok`; `false` when it found problems or an SQLite error on the opened copy stopped it; `null` when it did not run, or failed inside the SDK |
+| `intact` | bool or `null` | `true` when `quick_check` said `ok`; `false` when it found problems or any SQLite error on the opened copy stopped it; `null` when it did not run, or failed inside the SDK |
 | `provenance` | object | `sdk_version`, `upstream_tag` |
 
 ```json

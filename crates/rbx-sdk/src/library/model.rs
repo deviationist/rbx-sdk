@@ -436,10 +436,11 @@ pub struct LibraryCheck {
     /// The private copy was made, decrypted and loaded.
     pub opened: bool,
     /// Why the check stopped: when `opened` is false, why the copy did not
-    /// open (`not_found`, `unreadable` for a wrong passphrase or a file too
-    /// damaged to decrypt or load, `refused` for the installed library);
-    /// when it is true, why `quick_check` could not run. `None` when both
-    /// ran.
+    /// open (`not_found`; `unreadable` for a wrong passphrase, a file too
+    /// damaged to decrypt or load, a source that cannot be read or is not a
+    /// file, or a temp copy that fails; `refused` for the installed library;
+    /// `internal` for a failure inside the SDK or upstream); when it is
+    /// true, why `quick_check` could not run. `None` when both ran.
     pub error: Option<ErrorInfo>,
     /// The live tracks. `None` when the copy did not open.
     pub tracks: Option<usize>,
@@ -452,11 +453,11 @@ pub struct LibraryCheck {
     /// not run, or an error stopped it.
     pub quick_check: Option<Vec<String>>,
     /// `quick_check` ran and said `ok`. `false` when it found problems, or
-    /// when an SQLite error on the opened copy stopped it (a damaged page;
-    /// `error` says so). `None` when it did not run: the copy did not open
-    /// (`error` says why; a wrong passphrase and a file too damaged to
-    /// decrypt both read `unreadable`), or the check failed inside the SDK
-    /// (`internal`).
+    /// when any SQLite error on the opened copy stopped it (`error` says
+    /// which; a page that no longer decrypts is the usual cause). `None`
+    /// when it did not run: the copy did not open (`error` says why; a
+    /// wrong passphrase and a file too damaged to decrypt both read
+    /// `unreadable`), or the check failed inside the SDK (`internal`).
     pub intact: Option<bool>,
     pub provenance: LibraryProvenance,
 }

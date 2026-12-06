@@ -520,7 +520,7 @@ is a line of its own. SQLite stops after 100 problems.
 
 | Checks | Does not check |
 |---|---|
-| Every table and index b-tree is well formed and in key order | That each index's entries match its table's rows, and `UNIQUE` constraints (SQLite's slower `integrity_check` checks those) |
+| Every table and index b-tree is well formed; the rows of each rowid table are in key order | The order of an index's entries; that each index's entries match its table's rows; `UNIQUE` constraints (SQLite's slower `integrity_check` checks those) |
 | Every page is used once: a page no tree reaches is `Page N: never used` | `CHECK` constraints: SQLite does not load them on a read-only open, which the copy is |
 | The free list is sound; every record is well formed | Anything of rekordbox's own rules: a playlist entry for a track that is gone, a track id that is not a number (below) |
 | No row breaks a `NOT NULL` constraint (`NULL value in <table>.<column>`), or holds a value its column's type rules out | |
@@ -605,8 +605,9 @@ opens the copy; the path map plays no part. It runs in this order:
 The open goes ahead for a library in use. Reading one is safe (the source
 is only ever read as bytes), but a copy taken while something writes may be
 torn. So a library in use is reported **beside** the integrity result, never
-instead of it: a head reads `quick_check` problems on a library in use as
-possibly the copy's, not the library's, and checks again at rest.
+instead of it: a failed open, or `quick_check` problems, on a library in use
+may be the copy's, not the library's; a head says so and checks again at
+rest.
 `tests/library_check_no_open.rs` also proves the order: the folder's open
 for the listing comes before `master.db`'s, and `master.db` is opened for
 reading only.
@@ -620,10 +621,10 @@ The outcome, field by field (the JSON types are in `json-shape.md`,
 | `in_use` | step 1's `InUse`; `null` when the folder could not be listed |
 | `in_use_error` | why it could not be listed, else `null` |
 | `opened` | step 2 made, decrypted and loaded the copy |
-| `error` | `opened` false: why the copy did not open (`not_found`; `unreadable` for a wrong passphrase or a file too damaged to decrypt or load; `refused` for the installed library). `opened` true: why `quick_check` could not run. `null` when both ran |
+| `error` | `opened` false: why the copy did not open (`not_found`; `unreadable` for a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails; `refused` for the installed library; `internal` for a failure inside the SDK or upstream). `opened` true: why `quick_check` could not run. `null` when both ran |
 | `tracks`, `unaddressable_tracks` | from the open; `null` when it did not open |
 | `quick_check` | step 3's lines; `null` when it did not run or an error stopped it |
-| `intact` | `true`: `quick_check` said `ok`. `false`: it found problems, or an SQLite error on the opened copy stopped it (a page that no longer decrypts). `null`: it did not run (the copy did not open), or it failed inside the SDK (`internal`) |
+| `intact` | `true`: `quick_check` said `ok`. `false`: it found problems, or any SQLite error on the opened copy stopped it (a page that no longer decrypts is the usual cause). `null`: it did not run (the copy did not open), or it failed inside the SDK (`internal`) |
 
 A library at rest and intact reads `in_use.in_use: false` and
 `intact: true`; anything else is for the head to report. No exit code
