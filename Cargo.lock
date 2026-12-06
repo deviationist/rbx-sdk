@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "rbx-addtrack"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rbl-db",
  "rbx-sdk",
@@ -1009,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "rbx-analyze"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rbx-sdk",
  "serde_json",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "rbx-golden"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rbx-sdk",
  "serde",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "rbx-sdk"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "lofty",
  "rbl-analysis",
@@ -1949,7 +1949,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "write-api-probe"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "rbx-sdk",
 ]
