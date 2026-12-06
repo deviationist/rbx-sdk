@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.9.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.10.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -41,6 +41,12 @@ Since `0.9.0` a public, read-only library check says whether a library is in
 use and whether it is intact (`check_library`, `library_in_use`,
 `LibraryCopy::quick_check`), and the testing module runs SQL on a fixture for
 consumers' tests (`testing::fixture_sql`).
+Since `0.10.0` every write runs the write checks: the database's own SQLite
+sidecar files, and rekordbox (app or agent) or rbxport running, each refused
+unless the caller overrides them (`override_write_checks`), with the programs
+holding the file named where the system lets the SDK see them; the reads give
+lists for an edit form (`key_names`, `colors`, `is_importable`) and each
+track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
 
 ## Scope, in order
 
