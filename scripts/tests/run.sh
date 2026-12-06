@@ -90,7 +90,8 @@ build_sdk() {
     echo 'serde = { version = "1", features = ["derive"] }'
   } >"$s/Cargo.toml"
   printf '/// doc\npub const UPSTREAM_TAG: &str = "v1.11.0";\n' >"$s/crates/rbx-sdk/src/version.rs"
-  printf '[toolchain]\nchannel = "1.99.0"\n' >"$s/rust-toolchain.toml"
+  # Upstream's files have no comment: a rewrite that copied theirs would drop this one.
+  printf '[toolchain]\n# Ours: the channel is upstream at the pin.\nchannel = "1.99.0"\n' >"$s/rust-toolchain.toml"
   echo "# lock" >"$s/Cargo.lock"
   echo "/golden/local/" >"$s/.gitignore"
   cp -r "$SCRIPTS" "$s/scripts"
@@ -405,6 +406,8 @@ case_candidate_selection() {
 case_pin_rewrite() {
   up="$T/up.git"
   run "$T/sdk/scripts/mirror-sync.sh"
+  has "$(cat "$T/sdk/rust-toolchain.toml")" "^# Ours: " "the SDK's toolchain file has its own comment"
+  hasnt "$(git -C "$up" show v1.12.0:rust-toolchain.toml)" "^#" "upstream's has none"
   for kind in tag rev; do
     rm -rf "$T/tree"
     cp -r "$T/sdk" "$T/tree"
@@ -414,7 +417,8 @@ case_pin_rewrite() {
     eq "$(grep -c "^rbl-.*git = \"file://$T/mirror.git\", $kind = \"$val\" }" "$T/tree/Cargo.toml")" 4 "all four rbl lines carry $kind $val"
     hasnt "$(cat "$T/tree/Cargo.toml")" "v1.11.0" "no old pin left ($kind)"
     has "$(cat "$T/tree/crates/rbx-sdk/src/version.rs")" "UPSTREAM_TAG: &str = \"$val\";" "UPSTREAM_TAG ($kind)"
-    eq "$(cat "$T/tree/rust-toolchain.toml")" "$(git -C "$up" show "$val:rust-toolchain.toml")" "toolchain file from upstream ($kind)"
+    eq "$(cat "$T/tree/rust-toolchain.toml")" "$(sed 's/^channel = .*/channel = "1.100.0"/' "$T/sdk/rust-toolchain.toml")" \
+      "upstream's channel, the rest of the toolchain file ours ($kind)"
     has "$(cat "$T/tree/Cargo.toml")" "serde = " "other lines untouched"
   done
   before=$(cat "$T/tree/Cargo.toml" "$T/tree/rust-toolchain.toml" "$T/tree/crates/rbx-sdk/src/version.rs")
@@ -429,6 +433,100 @@ case_pin_rewrite() {
     fail "pin_rewrite must fail without rbl-* lines"
   else pass; fi
   eq "$(cat "$T/tree/rust-toolchain.toml" "$T/tree/crates/rbx-sdk/src/version.rs")" "$before" "nothing written when the manifest is invalid"
+}
+
+# Only the channel comes from upstream's toolchain file. Its comments and
+# spacing do not count; any other setting that differs from ours stops the
+# rewrite, shows the difference, and writes nothing.
+case_pin_rewrite_toolchain() {
+  local u="$T/tcup" ours files before
+  git init -q -b main "$u"
+  tc_tag() { # <tag>, the toolchain file on stdin: an upstream commit tagged <tag>
+    cat >"$u/rust-toolchain.toml"
+    git -C "$u" add -A
+    git -C "$u" commit -q -m "$1"
+    git -C "$u" tag "$1"
+  }
+  pin_tc() { # <tag>: pin_rewrite of the tree to <tag> of that upstream
+    OUT=$(envrun bash -c ". '$T/sdk/scripts/lib/common.sh'; pin_rewrite '$T/tree' '$u' tag $1" 2>&1)
+    RC=$?
+  }
+  cp -r "$T/sdk" "$T/tree"
+  ours='[toolchain]
+# Ours: the channel is upstream at the pin, and this comment stays.
+channel = "1.99.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]'
+  printf '%s\n' "$ours" >"$T/tree/rust-toolchain.toml"
+  files=("$T/tree/Cargo.toml" "$T/tree/rust-toolchain.toml" "$T/tree/crates/rbx-sdk/src/version.rs")
+
+  # Upstream's own comments, a comment after a value and other spacing: the same settings.
+  tc_tag tc-reformatted <<'EOF'
+[toolchain]
+# Upstream's comment, which ours replaces.
+channel="1.101.0"   # the new pin
+profile =   "minimal"
+  components = ["clippy", "rustfmt"] # lints and format
+EOF
+  pin_tc tc-reformatted
+  eq "$RC" 0 "same settings, other comments and spacing: $OUT"
+  eq "$(cat "$T/tree/rust-toolchain.toml")" "${ours/\"1.99.0\"/\"1.101.0\"}" "only the channel line changed"
+  eq "$(grep -c 'tag = "tc-reformatted"' "$T/tree/Cargo.toml")" 4 "the pin moved with it"
+
+  # A setting upstream changed, dropped or added: refused, nothing written.
+  tc_tag tc-components <<'EOF'
+[toolchain]
+channel = "1.102.0"
+profile = "minimal"
+components = ["clippy", "rustfmt", "rust-src"]
+EOF
+  tc_tag tc-no-profile <<'EOF'
+[toolchain]
+channel = "1.102.0"
+components = ["clippy", "rustfmt"]
+EOF
+  tc_tag tc-targets <<'EOF'
+[toolchain]
+channel = "1.102.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["aarch64-apple-darwin"]
+EOF
+  before=$(cat "${files[@]}")
+  pin_tc tc-components
+  if [ "$RC" -ne 0 ]; then pass; else fail "a changed components line must stop the rewrite"; fi
+  has "$OUT" "at tc-components differs from ours beyond the channel" "the refusal says why"
+  has "$OUT" "a person decides" "and who decides"
+  has "$OUT" '^-components = \["clippy", "rustfmt"]$' "the difference shows ours"
+  has "$OUT" '^+components = \["clippy", "rustfmt", "rust-src"]$' "and upstream's"
+  eq "$(cat "${files[@]}")" "$before" "nothing written (components)"
+  pin_tc tc-no-profile
+  if [ "$RC" -ne 0 ]; then pass; else fail "a dropped profile line must stop the rewrite"; fi
+  has "$OUT" '^-profile = "minimal"$' "the dropped line is shown"
+  eq "$(cat "${files[@]}")" "$before" "nothing written (profile)"
+  pin_tc tc-targets
+  if [ "$RC" -ne 0 ]; then pass; else fail "an added targets line must stop the rewrite"; fi
+  has "$OUT" '^+targets = \["aarch64-apple-darwin"]$' "the added line is shown"
+  eq "$(cat "${files[@]}")" "$before" "nothing written (targets)"
+
+  # No channel line, or two, in upstream's file or in ours: refused.
+  printf '[toolchain]\nprofile = "minimal"\ncomponents = ["clippy", "rustfmt"]\n' | tc_tag tc-no-channel
+  printf '[toolchain]\nchannel = "1.102.0"\nchannel = "1.103.0"\nprofile = "minimal"\ncomponents = ["clippy", "rustfmt"]\n' |
+    tc_tag tc-two-channels
+  pin_tc tc-no-channel
+  if [ "$RC" -ne 0 ]; then pass; else fail "upstream without a channel line must stop the rewrite"; fi
+  has "$OUT" "upstream's rust-toolchain.toml at tc-no-channel has 0 channel" "a missing channel is named"
+  eq "$(cat "${files[@]}")" "$before" "nothing written (no channel upstream)"
+  pin_tc tc-two-channels
+  if [ "$RC" -ne 0 ]; then pass; else fail "upstream with two channel lines must stop the rewrite"; fi
+  has "$OUT" "at tc-two-channels has 2 channel" "two channels are named"
+  eq "$(cat "${files[@]}")" "$before" "nothing written (two channels upstream)"
+  sed -i '/^channel/d' "$T/tree/rust-toolchain.toml"
+  before=$(cat "${files[@]}")
+  pin_tc tc-reformatted
+  if [ "$RC" -ne 0 ]; then pass; else fail "ours without a channel line must stop the rewrite"; fi
+  has "$OUT" "our rust-toolchain.toml has 0 channel" "our missing channel is named"
+  eq "$(cat "${files[@]}")" "$before" "nothing written (no channel in ours)"
 }
 
 case_verdict_mapping() {
@@ -1106,7 +1204,8 @@ case_bump() {
   eq "$RC" 0 "bump exit: $OUT"
   eq "$(git -C "$T/sdk" rev-parse --abbrev-ref HEAD)" "chore/upstream-v1.12.0" "on the bump branch"
   eq "$(grep -c 'tag = "v1.12.0"' "$T/sdk/Cargo.toml")" 4 "all four pins rewritten by pin_rewrite"
-  has "$(cat "$T/sdk/rust-toolchain.toml")" "1.100.0" "toolchain from upstream"
+  has "$(cat "$T/sdk/rust-toolchain.toml")" '^channel = "1.100.0"$' "the channel from upstream"
+  has "$(cat "$T/sdk/rust-toolchain.toml")" "^# Ours: " "our comment kept"
   has "$(git -C "$T/sdk" log -1 --format=%s)" "bump upstream to v1.12.0" "commit message"
   eq "$(git -C "$T/sdk" status --porcelain | wc -l)" 0 "tree clean after the commit"
   has "$(cat "$T/ctl/calls.log")" "make check" "make check ran"

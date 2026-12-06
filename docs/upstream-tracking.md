@@ -6,9 +6,10 @@ How the pinned upstream release is kept honest. Plan:
 
 The pin is every `rbl-*` line in the workspace `Cargo.toml` (the upstream
 URL `https://github.com/chrisle/rbxport.git`, same tag), `UPSTREAM_TAG` in
-`crates/rbx-sdk/src/version.rs` and `rust-toolchain.toml`. The `pins` test checks that they agree. One function,
-`pin_rewrite` in `scripts/lib/common.sh`, rewrites all of them; the canary
-and the bump script both use it.
+`crates/rbx-sdk/src/version.rs` and the `channel` in `rust-toolchain.toml`. The `pins` test checks that they agree. One function,
+`pin_rewrite` in `scripts/lib/common.sh`, rewrites all of them (of the
+toolchain file, the channel line only: *The toolchain file*, below); the
+canary and the bump script both use it.
 
 The mirror is not a build source. Its role is `mirror-sync`'s detection of a
 tag that moved or differs between upstream and the mirror.
@@ -222,6 +223,32 @@ original one out again (except CHANGED without `--accept-changes`, where the
 branch stays for inspection and the log prints how to give up).
 After the bump PR merges, release and carry it on to the consumers per
 `docs/releasing.md`.
+
+### The toolchain file
+
+`rust-toolchain.toml` is the SDK's own file with upstream's channel. On a
+pin move `pin_rewrite` copies one line from upstream's file at the new pin,
+the `channel = "..."` line, and keeps the rest of ours, its comment included
+(rb-cli copies the file from the SDK unchanged, so the comment is written
+for both). Upstream's comment is never copied.
+
+Upstream's other settings (`profile`, `components`, `targets`, ...) are not
+copied but compared: they must equal ours, line by line and in their order,
+with comments, blank lines and spacing ignored. When they differ, or either
+file has no `channel = "..."` line or more than one, `pin_rewrite` writes
+nothing and fails, logging the difference (`-` ours, `+` upstream's). The
+bump then exits 30 and deletes its branch, as on any failure; in the canary
+that candidate is BROKEN with the cause `pin rewrite failed`, and the mail's
+log tail shows the difference. The SDK never silently differs from upstream
+there. A person decides:
+
+- **Ours follows.** Change the setting in our file on a branch, commit it,
+  and run `bump-upstream.sh <tag>` from that branch: the change and the bump
+  land in one PR. (On `main` alone the change would make ours differ from
+  upstream's at the current pin, and the canary's own `pin_rewrite` calls
+  would refuse.)
+- **Ours keeps its own value.** That is a change to `pin_rewrite`'s rule,
+  in its own reviewed PR; until then every bump stops here.
 
 ## The nightly unit
 
