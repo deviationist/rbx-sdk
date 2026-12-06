@@ -154,7 +154,11 @@ fn not_at_rest_message(
             .to_string(),
         Some(holders) => format!(", and it is open by {}", holders_named(holders)),
     };
-    format!("{found}{who}: close the program that has it open, or override the write checks")
+    let close = match holders {
+        Some([_, _, ..]) => "close the programs that have it open",
+        _ => "close the program that has it open",
+    };
+    format!("{found}{who}: {close}, or override the write checks")
 }
 
 /// The `app_running` message, each program found named, and the programs
@@ -512,7 +516,7 @@ mod tests {
             ),
             format!(
                 "{start}, and it is open by python3 (pid 77), rekordbox (pid 612) and sqlite3 \
-                 (pid 4121){end}"
+                 (pid 4121): close the programs that have it open, or override the write checks"
             )
         );
 

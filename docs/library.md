@@ -773,18 +773,34 @@ the moment of the look.
   only its last component is compared with the files' names (NFC, ignoring
   case); a link that names one is stat'ed and counts when its device and
   inode are the file's. So a file of the same name elsewhere does not
-  count, and the paths of a process's other open files are compared and
+  count; the file reached through a bind mount, or a hard link of the same
+  file name in another folder, does; a hard link under another file name
+  does not. The paths of a process's other open files are compared and
   dropped, never stat'ed, kept or shown. The name is `/proc/<pid>/comm`
   (the kernel keeps 15 bytes). One look reads the open-file links of every
-  process it may see, once.
+  process it may see, once, on a thread of its own that the call waits for
+  up to 5 s: past that (a stat on a file system that does not answer) the
+  holders are not known, and the thread is left to end by itself. The stat
+  is kept rather than `fdinfo`'s `ino:` and `mnt_id:`: a mount id gives a
+  device only for mounts this process sees, and not the device a stat
+  gives on btrfs subvolumes or overlayfs.
 - **macOS: `lsof`.** `/usr/sbin/lsof +c 0 -w -n -P -F pc -- <files>`: the
   absolute path, no shell, fixed arguments, the environment cleared but
-  `LC_ALL=C`. It is killed and reaped when it has not answered within 5 s.
-  Its `-F` output's `p<pid>` and `c<name>` lines are read and every other
-  field is passed over; exit 1 with no output is no holder. Output the
-  parser cannot read (a line cut short, a pid that is not a number) is an
-  error, never a guess. `lsof` looks at every process, so it is slower than
-  the Linux look; it is paid only when something was found. **Why `lsof`
+  `LC_ALL=C`. It is killed when the look has not finished within 5 s (a
+  killed `lsof` that does not end at once is reaped in the background, so
+  the call returns about a second later at most). Its `-F` output's
+  `p<pid>` and `c<name>` lines are read and every other field is passed
+  over. lsof exits 1 both when a file named is not open and when it meets
+  an error, so **exit 1 with no output and no error** (nothing on stderr,
+  which `-w` keeps free of warnings) is no holder, once the files are seen
+  unchanged (the same device and inode) after the run. An error on stderr
+  is not known, unless the files changed during the run; a file that
+  vanished or was replaced meanwhile makes lsof run once more, on the
+  files there now, within the same 5 s. The text of stderr is never shown.
+  Output the parser cannot read (a line cut short, a pid that is not a
+  number) is an error, never a guess. `lsof` looks at every process, so it
+  is slower than the Linux look; it is paid only when something was found.
+  **Why `lsof`
   and not the `libproc` crate**: that crate builds its bindings with
   `bindgen` at build time (libclang on every Mac that builds the SDK), and
   the workspace denies `unsafe`, which rules out calling `proc_pidinfo`
@@ -804,18 +820,37 @@ What the holders cannot see:
   or through a sync: never seen. "No program of yours on this machine has
   it open" says no more than that.
 - **A process that opens the file after the look**, or that ends during
-  it.
+  it. A pid named may in principle be reused by another process before
+  anyone acts on it; over the moment between the look and a message, that
+  is negligible.
+- **Outside the SDK's own namespace.** In a sandbox or a container the
+  look sees only the processes of its own namespace (on Linux, its pid
+  namespace's `/proc`): a program outside it, on the same machine, is not
+  seen.
+- **A thread with its own table of open files** (on Linux, one made
+  without sharing it): `/proc/<pid>/fd` is the process's main table, so a
+  file only such a thread holds is not seen.
 
 A look that fails gives `holders: null` and says why in `holders_error`
-(`{ kind, message }`): `unreadable` when `/proc` cannot be listed, `lsof`
-did not answer within 5 s, exited otherwise than 0 or 1, or gave output
-the parser cannot read; `not_found` when `/usr/sbin/lsof` is not there;
-`unsupported` on another OS; `internal` when the look panicked (caught).
-It never fails the call, and never refuses or allows a write.
+(`{ kind, message }`): `unreadable` when `/proc` cannot be listed or its
+scan did not finish within 5 s, or when `lsof` did not answer within 5 s,
+reported an error with the files unchanged, saw them change twice, exited
+otherwise than 0 or 1, or gave output the parser cannot read; `not_found`
+when `/usr/sbin/lsof` is not there; `unsupported` on another OS;
+`internal` when the look panicked (caught). It never fails the call, and
+never refuses or allows a write.
+
+**The cost on a Mac with rekordbox installed.** Its agent runs nearly all
+the time, so tier 2 finds something on most writes there, and each such
+write runs `lsof`: once per check, so an add twice (its two checks), and
+three times when the caller asks `write_checks` first (as rb's preview
+does). Elsewhere the look runs only when sidecar files or a program are
+found.
 
 The `lsof` half is tested in the Linux gate as far as it can be: the parser
 on recorded `-F` output (`src/library/holders/lsof.rs`), and the run, its
-exit codes and its time limit with stand-in programs. The call itself runs
+exit codes, its stderr, a file that changes during the run, and its time
+limit with stand-in programs. The call itself runs
 on a Mac only, and is checked there by hand (`plans/write-checks.md`,
 *Testing the macOS half*).
 

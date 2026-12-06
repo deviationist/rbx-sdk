@@ -66,11 +66,11 @@ consumers' tests (`testing::fixture_sql`).
    the database's sidecar files, and rekordbox, its agent or rbxport
    running, `apps_running`; when either finds something, the programs of
    this user on this machine that have the file open, with their pids,
-   `holders`, from `/proc` on Linux and `lsof` on macOS). And the lists an edit form and a file picker
-   offer, each the edits' own rule: the library's key names
-   (`LibraryCopy::key_names`) and colours (`LibraryCopy::colors`), and
-   whether `add_track` imports a file's format (`is_importable`). See
-   `docs/library.md`.
+   `holders`, from `/proc` on Linux and `lsof` on macOS). And the lists
+   an edit form and a file picker offer, each the edits' own rule: the
+   library's key names (`LibraryCopy::key_names`) and colours
+   (`LibraryCopy::colors`), and whether `add_track` imports a file's
+   format (`is_importable`). See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.
@@ -87,10 +87,10 @@ consumers' tests (`testing::fixture_sql`).
    database's own SQLite sidecar files are beside the copy (`not_at_rest`)
    or rekordbox, its agent or rbxport runs on the machine (`app_running`),
    naming the programs that have the file open, unless the caller
-   overrides them (`override_write_checks`, recorded in
-   the outcome's `overridden_checks`); the override lifts nothing else, and
-   the SDK never asks. Nothing else in the folder refuses a write, so pass
-   a copy, never a live library folder. After every write the copy is
+   overrides them (`override_write_checks`, recorded in the outcome's
+   `overridden_checks`); the override lifts nothing else, and the SDK
+   never asks. Nothing else in the folder refuses a write, so pass a
+   copy, never a live library folder. After every write the copy is
    reopened, passes `quick_check` and reads back. The edit and the
    removal are proved on test copies too: the dev tool's `edit` and
    `delete`, `edit.sh` and `delete.sh`, and an end-to-end flow on a

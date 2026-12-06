@@ -115,7 +115,7 @@ neither refuses nor allows anything.
 
 | Holders | `not_at_rest` says, after the sidecar files | `app_running` says, after "may have this library open" |
 |---|---|---|
-| found | ", and it is open by sqlite3 (pid 4121) and python3 (pid 77)" | "; it is open by rbxport (pid 812)" |
+| found | ", and it is open by sqlite3 (pid 4121) and python3 (pid 77)", then "close the programs that have it open" when more than one is named | "; it is open by rbxport (pid 812)" |
 | none found | ", and no program of yours on this machine has it open (the sidecar files may be orphaned, left by a program that stopped, or belong to a program on another machine)" | ", though no program of yours on this machine has it open now" |
 | the look failed | " (something has it open, or stopped without closing it)" | nothing more |
 
@@ -185,10 +185,10 @@ first (`write_checks` gives what to show).
 - A program that starts after the last check: the SDK checks before it
   writes, and lists the folder again after.
 - A holder the look cannot see (`library.md`, *Holders*): another user's
-  program (unless the SDK runs as root, on Linux), one the OS hides, a
-  program on another machine (over a network share or through a sync), or
-  every holder when the look fails (`holders: null`, `holders_error`) or
-  macOS has no `lsof`. The holders only name; the sidecar files and the
+  program (unless the SDK runs as root, on Linux), one the OS hides, one
+  outside the SDK's sandbox or container, a program on another machine
+  (over a network share or through a sync), or every holder when the look
+  fails (`holders: null`, `holders_error`) or macOS has no `lsof`. The holders only name; the sidecar files and the
   programs running refuse.
 - A database renamed while another program has it open: that program's
   sidecar files keep the old name, and the checks count only the sidecar
