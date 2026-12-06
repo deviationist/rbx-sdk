@@ -499,9 +499,11 @@ the renumbered ones.
 
 Upstream's removal changes `djmdContent` and `djmdSongPlaylist` (and the
 update counter) only. It leaves the audio file, the analysis files (`.DAT`,
-`.EXT`, `.2EX`, `.3EX`), the artwork file, and the track's rows in
-`djmdCue`, `djmdSongHistory`, `djmdSongTagList`, `djmdSongMyTag` and
-`djmdSongHotCueBanklist`, live. Upstream does not say whether rekordbox
+`.EXT`, `.2EX`, `.3EX`), the artwork file, and the track's rows in every
+other table that names it, live (for example its cues in `djmdCue`, its
+plays in `djmdSongHistory`, its Tag List and My Tag entries in
+`djmdSongTagList` and `djmdSongMyTag`, its hot cue bank list entries in
+`djmdSongHotCueBanklist`). Upstream does not say whether rekordbox
 tombstones any of those; it offers no choice, so neither does the SDK. The
 SDK removes nothing either: the outcome names the files, so a caller
 knows.

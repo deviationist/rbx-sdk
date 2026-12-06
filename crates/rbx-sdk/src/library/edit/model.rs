@@ -684,9 +684,10 @@ pub struct Deleted {
     pub rows: usize,
 }
 
-/// One track removed from the collection. What it leaves (its audio file,
-/// analysis and artwork files, cues, plays in histories, Tag List and My
-/// Tag rows) stays, as upstream leaves it.
+/// One track removed from the collection. What it leaves stays, as upstream
+/// leaves it: its audio, analysis and artwork files, and its rows in every
+/// other table that names it (for example its cues, its plays in
+/// histories, its Tag List and My Tag entries).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct DeletedTrack {

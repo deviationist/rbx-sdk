@@ -275,21 +275,30 @@ pub fn delete_failed(outcome: DeleteOutcome) -> DeleteFailure {
     }
 }
 
-/// The artwork path [`rows_a_delete_leaves`] gives the track.
-pub const ARTWORK: &str = "/PIONEER/Artwork/0ab/0ab12345-6789/artwork.jpg";
-
-/// Gives the track `id` what upstream's removal leaves beside its cues and
-/// plays (the default fixture has those): a Tag List entry, a My Tag (with
-/// its category), and the artwork path [`ARTWORK`]. Upstream's fixture
-/// schema has no hot cue bank list tables, so none. Raw SQL through a
-/// read-write open of the fixture, as the fixture builder fills it.
-pub fn rows_a_delete_leaves(lib: &Lib, id: &str) {
+/// Runs `sql` on the fixture library through a read-write open, as the
+/// fixture builder fills it: a test's own setup, never a write under test.
+pub fn raw_sql(lib: &Lib, sql: &str) {
     let location = rbl_db::LibraryLocation {
         master_db: lib.master.clone(),
         share_root: lib.share.clone(),
         passphrase: FIXTURE_PASSPHRASE.to_string(),
         is_real_install: false,
     };
+    rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite)
+        .unwrap()
+        .connection()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+/// The artwork path [`rows_a_delete_leaves`] gives the track.
+pub const ARTWORK: &str = "/PIONEER/Artwork/0ab/0ab12345-6789/artwork.jpg";
+
+/// Gives the track `id` what upstream's removal leaves beside its cues and
+/// plays (the default fixture has those): a Tag List entry, a My Tag (with
+/// its category), and the artwork path [`ARTWORK`]. Upstream's fixture
+/// schema has no hot cue bank list tables, so none. Through [`raw_sql`].
+pub fn rows_a_delete_leaves(lib: &Lib, id: &str) {
     let stamp = "'2026-01-01 00:00:00.000 +00:00'";
     let sql = format!(
         "BEGIN;
@@ -309,11 +318,7 @@ pub fn rows_a_delete_leaves(lib: &Lib, id: &str) {
          UPDATE djmdContent SET ImagePath = '{ARTWORK}' WHERE ID = '{id}';
          COMMIT;"
     );
-    rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite)
-        .unwrap()
-        .connection()
-        .execute_batch(&sql)
-        .unwrap();
+    raw_sql(lib, &sql);
 }
 
 /// Every table's rows, but the tables named in `skip`: what an edit must

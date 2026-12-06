@@ -60,9 +60,9 @@ field of `Added`, which a struct literal must name, hence the minor version
    `write`). The third removes tracks from the collection, rekordbox's
    Remove from Collection, through upstream's own removal (`delete_tracks`,
    feature `write`): out of every playlist, the files left where they are,
-   no Undo. For the edit and the removal, a library in use is refused, and
-   after every write the copy is reopened, passes `quick_check` and reads
-   back. Both are proved on test copies too: the dev tool's `edit` and
+   no Undo. All three refuse a library in use, and after every write the
+   copy is reopened, passes `quick_check` and reads back. The edit and the
+   removal are proved on test copies too: the dev tool's `edit` and
    `delete`, `edit.sh` and `delete.sh`, and an end-to-end flow on a
    populated fixture base (add, analyse, edit, delete). See
    `docs/library-edits.md`.
