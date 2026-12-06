@@ -15,10 +15,10 @@
 )] // one data table
 
 use rbx_sdk::library::{
-    AnalysisState, CueSummary, FileCounts, FileExample, InUse, LibraryCheck, LibraryInfo,
-    LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, PairReport,
-    PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, SharedLocalPath, TrackDetails,
-    TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix,
+    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, InUse, LibraryCheck,
+    LibraryInfo, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure,
+    PairReport, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, SharedLocalPath,
+    TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix,
 };
 use rbx_sdk::tags::AudioFormat;
 use rbx_sdk::{ErrorInfo, ErrorKind, LibraryError, LIBRARY_SCHEMA_VERSION};
@@ -552,6 +552,24 @@ fn built() -> Value {
         in_use
     );
     out.insert("in_use".into(), value);
+    // The colour list: No Color, a stock name, a library's own.
+    let colors = vec![
+        ColorChoice { id: 0, name: None },
+        ColorChoice {
+            id: 1,
+            name: Some("Pink".into()),
+        },
+        ColorChoice {
+            id: 8,
+            name: Some("Late Night".into()),
+        },
+    ];
+    let value = serde_json::to_value(&colors).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Vec<ColorChoice>>(value.clone()).unwrap(),
+        colors
+    );
+    out.insert("colors".into(), value);
     let local = [
         (
             "local_found",

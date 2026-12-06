@@ -20,7 +20,10 @@ use edit_common::{
     added, analysis_files, click_wav, failed, granted, library, refused, row_only, rows_by_id, Lib,
 };
 use rbx_sdk::testing::{LibrarySpec, FIXTURE_PASSPHRASE};
-use rbx_sdk::{add_track, summarize_analysis, AddRefusalReason, ErrorKind, EDIT_SCHEMA_VERSION};
+use rbx_sdk::{
+    add_track, is_importable, summarize_analysis, AddOutcome, AddRefusalReason, ErrorKind,
+    EDIT_SCHEMA_VERSION,
+};
 
 /// `<from>=<the fixture's audio folder>`.
 fn map_to_audio(lib: &Lib, from: &str) -> String {
@@ -398,6 +401,67 @@ fn the_local_file_guards() {
         assert_eq!(r.ids, Vec::<String>::new());
     }
     assert_eq!(lib.state(), before, "the library is untouched");
+}
+
+/// The file picker's rule is the add's: for each of upstream's formats, in
+/// either case, and for names it does not import, `is_importable` says yes
+/// exactly when the add does not refuse the file for its format
+/// (`unsupported_format`). The files are not audio, so an importable one
+/// stops later, for its tags or its decode, before anything is written. A
+/// real file with an upper-case extension is added. A folder named like an
+/// audio file passes the name rule and is refused as not a regular file.
+#[test]
+fn the_add_refuses_a_format_exactly_when_is_importable_says_no() {
+    let lib = library(&LibrarySpec::default());
+    let options = granted(None);
+    let mut names: Vec<String> = Vec::new();
+    for ext in rbl_db::import::AUDIO_EXTENSIONS {
+        names.push(format!("lower.{ext}"));
+        names.push(format!("upper.{}", ext.to_ascii_uppercase()));
+    }
+    for name in [
+        "notes.txt",
+        "clip.mp4",
+        "song.wma",
+        "song.mp3.part",
+        "wav",
+        ".wav",
+    ] {
+        names.push(name.to_string());
+    }
+    let before = lib.state();
+    let mut importable = 0;
+    for name in &names {
+        let local = lib.audio.join(name);
+        fs::write(&local, b"not audio").unwrap();
+        let format_refused = match add_track(&lib.master, &local, &options) {
+            AddOutcome::Refused(r) => r.reason == AddRefusalReason::UnsupportedFormat,
+            AddOutcome::Failed(f) => {
+                assert!(!f.library_changed, "{name}: {:?}", f.error);
+                false
+            }
+            AddOutcome::Added(a) => panic!("{name}: junk added as {}", a.id),
+        };
+        assert_eq!(is_importable(&local), !format_refused, "{name}");
+        importable += usize::from(is_importable(&local));
+    }
+    assert_eq!(importable, 2 * rbl_db::import::AUDIO_EXTENSIONS.len());
+    assert_eq!(lib.state(), before, "the library is untouched");
+
+    let local = click_wav(&lib.audio.join("Real.WAV"), 120.0, 12.0);
+    assert!(is_importable(&local));
+    added(add_track(&lib.master, &local, &options));
+
+    let folder = lib.audio.join("folder.mp3");
+    fs::create_dir(&folder).unwrap();
+    assert!(is_importable(&folder));
+    let r = refused(add_track(&lib.master, &folder, &options));
+    assert_eq!(r.reason, AddRefusalReason::UnsupportedFormat);
+    assert!(
+        r.message.ends_with("is not a regular file"),
+        "{}",
+        r.message
+    );
 }
 
 #[test]

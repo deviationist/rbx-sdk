@@ -116,6 +116,20 @@
     "tracks": 12,
     "unaddressable_tracks": 0
   },
+  "colors": [
+    {
+      "id": 0,
+      "name": null
+    },
+    {
+      "id": 1,
+      "name": "Pink"
+    },
+    {
+      "id": 8,
+      "name": "Late Night"
+    }
+  ],
   "details": {
     "album": "Album",
     "album_artist": "Album Artist",

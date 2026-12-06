@@ -1,9 +1,10 @@
 //! Read-only SQL on a library copy for the edit surface: the read-back
 //! (`row_snapshot`, `tables`, `quick_check`), what an add reads before it
 //! writes (live paths, key rows, the stored drives), what an edit reads
-//! before and after its write (one column as stored, the key names), and
-//! what a delete reads before and after (the raw row, the playlist entries
-//! of a track and of a playlist). The copy's queries run on its own
+//! before and after its write (one column as stored, the key names, which
+//! `LibraryCopy::key_names` gives too), and what a delete reads before and
+//! after (the raw row, the playlist entries of a track and of a playlist).
+//! The copy's queries run on its own
 //! read-only connection; an edit's or a delete's before and after run on
 //! upstream's writer's connection, between its writes. Every query only
 //! selects; nothing here writes.
@@ -399,17 +400,36 @@ pub(crate) fn stored_column(
     })
 }
 
-/// The live `djmdKey` names, distinct, sorted: what a key edit may name.
-#[cfg_attr(not(feature = "write"), allow(dead_code))]
+/// The names a key edit accepts, once each, in upstream's order:
+/// `LibraryCopy::key_names`, and the list a refused key edit names.
+///
+/// Upstream's `touch_key` (`crates/rbl-db/src/write.rs`) trims the name it
+/// is given and takes the live `djmdKey` row (`rb_local_deleted = 0`) whose
+/// `ScaleName` is exactly that; empty clears the key. So a live row's name
+/// is accepted when it is not empty and has no spaces around it: a NULL, an
+/// empty or a padded name can never be found, and is left out.
+///
+/// The order is that of upstream's app's key list (`track_lookups` in
+/// `src-tauri/src/details.rs`): by each name's lowercase
+/// (`str::to_lowercase`); a tie, which upstream leaves to its unstable
+/// sort, goes by the name itself. Upstream's list also holds deleted rows'
+/// names and a name once per row, which the edit refuses or repeats; this
+/// one holds each accepted name once.
 pub(crate) fn key_names(lib: &rbl_db::Library) -> Result<Vec<String>, LibraryError> {
     let found = text_rows!(
         lib.connection(),
         "SELECT DISTINCT CAST(ScaleName AS TEXT) FROM djmdKey \
-         WHERE rb_local_deleted = 0 AND ScaleName IS NOT NULL ORDER BY 1",
+         WHERE rb_local_deleted = 0 AND ScaleName IS NOT NULL",
         (),
         1
     )?;
-    Ok(found.into_iter().filter_map(|row| text(&row, 0)).collect())
+    let mut names: Vec<String> = found
+        .into_iter()
+        .filter_map(|row| text(&row, 0))
+        .filter(|name| !name.is_empty() && name.trim() == name)
+        .collect();
+    names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
+    Ok(names)
 }
 
 /// An SQL string literal, quoted.

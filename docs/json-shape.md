@@ -157,7 +157,8 @@ edit version stays 1; an outcome written before it reads with the field
 delete outcome (`delete_tracks`): new types, so additive, and the edit
 version stays 1. The library surface gained the library check
 (`check_library`'s outcome and the in-use read's `InUse`): new types, so
-additive, and the library version stays 1.
+additive, and the library version stays 1. It then gained the colour choice
+(`LibraryCopy::colors`), a new type, so additive too: the version stays 1.
 
 ## Tags
 
@@ -263,6 +264,7 @@ are in `library.md`.
 | playlist reference | `id`, `name`, `path` (names from the root) |
 | playlist node | `schema_version`, `id`, `parent_id` (`null` at the root), `name`, `kind` (`folder` \| `playlist` \| `smart`), `path` (names from the root, this one last), `position` (among its siblings), `track_count` (a folder: descendants, once each; a smart playlist: what its rule admits now), `track_ids` (**absent** unless asked for; in list order) |
 | track outcome | `status` `found` (the track details) or `failed` (`schema_version`, `id`, `error`) |
+| colour choice | `id` (an integer, 0 to 8: 0 is No Color), `name` (the colour's name as a track's `color` gives it; `null` for 0). `LibraryCopy::colors` gives a list of them, 0 first |
 
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
 absent, with two exceptions: `track_ids` (there only when asked for) and
@@ -498,7 +500,9 @@ One per `edit_track` call; `status` is `edited`, `refused` or `failed`.
 `#[non_exhaustive]`). `field` is one of `title`, `artist`, `album`,
 `genre`, `label`, `original_artist`, `composer`, `remixer`, `lyricist`,
 `year`, `track_number`, `disc_number`, `play_count`, `key`, `rating`,
-`color`, `comment` (also `#[non_exhaustive]`).
+`color`, `comment` (also `#[non_exhaustive]`). Each `field` name is also a
+key of the track details (*Library*), and that key holds what `before`
+shows, and after the edit what `after` shows (`tests/edit_track.rs`).
 
 `edited`:
 
