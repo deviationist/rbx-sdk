@@ -721,23 +721,37 @@ pub fn fixture_library(dir: &Path, spec: &LibrarySpec) -> io::Result<PathBuf> {
         },
     )
     .map_err(io_error)?;
-    let library =
-        rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadWrite).map_err(io_error)?;
-    library
-        .connection()
-        .execute_batch(&spec_sql(spec))
-        .map_err(io_error)?;
-    drop(library);
+    fixture_sql(&location.master_db, &spec_sql(spec))?;
     Ok(location.master_db)
 }
 
 /// Runs `sql` on the fixture library at `master_db` through a read-write open
 /// of the fixture, for tests that must damage or reshape one: a NULL in a
-/// NOT NULL column, a dropped schema row. Only a fixture opens: the open
-/// uses [`FIXTURE_PASSPHRASE`] and `is_real_install: false`, so a real
-/// library (another key) fails to decrypt, and upstream's `RBXPORT_TEST`
-/// guard applies. Test support only, never a real library.
+/// NOT NULL column, a dropped schema row. Test support only.
+///
+/// What keeps it off a real library, checked before anything is opened:
+/// - a library in use is refused: its folder holds a `-wal`, `-shm` or
+///   `-journal` file or rekordbox's working files (the listing of
+///   [`crate::library_in_use`]), or cannot be listed. SQLite replays a hot
+///   journal when it first locks a file, before any page is decrypted, so
+///   this check comes before the open;
+/// - the installed library is refused, as every library read refuses it;
+/// - the open uses [`FIXTURE_PASSPHRASE`], so a library with another key
+///   fails at its first page read.
+///
+/// Upstream's own guard (`RBXPORT_TEST`) does not apply here: it guards only
+/// opens with `is_real_install`, and this open is not one.
 pub fn fixture_sql(master_db: &Path, sql: &str) -> io::Result<()> {
+    let in_use = crate::library_in_use(master_db).map_err(io_error)?;
+    if in_use.in_use {
+        return Err(io_error(format!(
+            "{} is in use ({}): fixture_sql refuses it",
+            master_db.display(),
+            in_use.files.join(", ")
+        )));
+    }
+    let installed = crate::library::detect_installed().map_err(io_error)?;
+    crate::library::refuse_installed(master_db, &installed).map_err(io_error)?;
     let folder = master_db
         .parent()
         .ok_or_else(|| io_error("the fixture's master.db has no folder"))?;
