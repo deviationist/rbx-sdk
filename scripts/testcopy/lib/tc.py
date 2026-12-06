@@ -8,7 +8,8 @@ files named on its command line, which the scripts check are inside the
 test-copy root.
 
 Commands:
-  field <json> <path>                    print one value (dotted path, list indexes as numbers)
+  field <json> <path>                    print one value (dotted path, list indexes as numbers;
+                                         nothing for a path that is not there)
   same-source <before> <after>           source-check snapshots and SHA-256 equal, or exit 1
   base-json ...                          write base.json (see the code)
   fixture-base-json ...                  write a fixture base's base.json (see the code)
@@ -24,7 +25,24 @@ Commands:
   checklist <report> <base.json> <doc> <out>
                                          CHECKLIST.txt for the outbox
   returned-report <diff> <report> <out>  what rekordbox kept and changed; prints the summary
+  audio-sums <audio> <out>               the SHA-256 of every file under audio/
+  audio-facts <file> <out>               a file's SHA-256 and its audio data's (an AIFF's chunks but ID3)
+  edit-plan <accept-report> <keys> <base.json or -> <audio> <out>
+                                         the edit acceptance set (edit.sh) and its expectations
+  edit-steps <plan>                      <index> TAB <name> TAB <kind> TAB <id> per step
+  edit-args <plan> <index>               the step's --set values, one per line
+  key-tag <plan> <index> <outcome>       <local path> TAB <key> for the step's key tag write
+  check-edit <plan> <index> <reports> <results>
+                                         one step against its expectations; exit 1 on a mismatch
+  edit-report <plan> <results> <sums-before> <sums-after> <report> <summary> <work> <commit>
+                                         the edit report; exit 1 on any mismatch
+  delete-status <outcome>                <status> TAB <tracks removed> of a delete
+  check-delete <reports> <index> <kind> <ids>
+                                         one delete step against its expectations; exit 1 on a mismatch
+  delete-report <ids> <results> <sums-before> <sums-after> <report> <summary> <work> <commit>
+                                         the delete report; exit 1 on any mismatch
 """
+import hashlib
 import json
 from array import array
 import math
@@ -41,6 +59,13 @@ SECONDS = 90
 def load(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_opt(path):
+    """A JSON file's value, or {} when it is missing or empty."""
+    if not os.path.exists(path) or not os.path.getsize(path):
+        return {}
+    return load(path)
 
 
 def load_lines(path):
@@ -74,7 +99,8 @@ def cmd_field(path, dotted):
     value = load(path)
     for part in dotted.split("."):
         if isinstance(value, list):
-            value = value[int(part)]
+            at = int(part)
+            value = value[at] if -len(value) <= at < len(value) else None
         elif isinstance(value, dict):
             value = value.get(part)
         else:
@@ -133,12 +159,14 @@ def cmd_base_json(out, name, source, before_path, quick_path, copy_sha, commit, 
 
 def cmd_fixture_base_json(out, name, record_path, quick_path, sha, commit, made):
     """A fixture base's base.json: marked a fixture, with the tool's record of
-    how the library was made and the passphrase file new-work.sh carries over.
-    The fields new-work.sh and pack.sh read are the same as a copy's."""
+    how the library was made (its shape by name) and the passphrase file
+    new-work.sh carries over. The fields new-work.sh and pack.sh read are the
+    same as a copy's."""
     record, quick = load(record_path), load(quick_path)
     dump(out, {
         "name": name,
         "fixture": True,
+        "shape": (record.get("shape") or {}).get("name"),
         "source": None,
         "made_by": record,
         "passphrase": record.get("passphrase"),
@@ -686,6 +714,629 @@ def cmd_returned_report(diff_path, report_path, out):
     sys.stdout.write(text)
 
 
+# ---- edits (edit.sh) ------------------------------------------------------------
+
+# The lookup table a reference field's new name goes into.
+REFERENCE_TABLES = {
+    "artist": "djmdArtist", "original_artist": "djmdArtist", "composer": "djmdArtist",
+    "remixer": "djmdArtist", "album": "djmdAlbum", "genre": "djmdGenre", "label": "djmdLabel",
+}
+LOOKUP_TABLES = sorted(set(REFERENCE_TABLES.values()))
+# What an edit may change besides the field's column (docs/library-edits.md,
+# What an edit may change): the row's update number and time, the counter.
+ROW_BOOKKEEPING = ("rb_local_usn", "updated_at")
+COUNTER = ("agentRegistry", "localUpdateCount", ("int_1", "updated_at"))
+
+
+def sha_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def cmd_audio_sums(audio, out):
+    sums = {}
+    for top, dirs, files in os.walk(audio):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(top, name)
+            sums[os.path.relpath(path, audio)] = sha_file(path)
+    dump(out, sums)
+
+
+def aiff_audio_digest(data):
+    """The SHA-256 of an AIFF's chunks but its ID3 tag (`ID3 `, `id3 `), in
+    order: what a key tag write must leave as it was. None when the bytes are
+    not an AIFF."""
+    if len(data) < 12 or data[:4] != b"FORM" or data[8:12] not in (b"AIFF", b"AIFC"):
+        return None
+    h = hashlib.sha256(data[8:12])
+    at = 12
+    while at + 8 <= len(data):
+        cid = data[at:at + 4]
+        size = struct.unpack(">I", data[at + 4:at + 8])[0]
+        body = data[at + 8:at + 8 + size]
+        if cid not in (b"ID3 ", b"id3 "):
+            h.update(cid + struct.pack(">I", size) + body)
+        at += 8 + size + (size & 1)
+    return h.hexdigest()
+
+
+def cmd_audio_facts(path, out):
+    with open(path, "rb") as f:
+        data = f.read()
+    dump(out, {"sha256": hashlib.sha256(data).hexdigest(), "audio_digest": aiff_audio_digest(data)})
+
+
+def one_line(value):
+    if "\n" in value or "\r" in value:
+        die(f"an edit value holds a line break: {value!r}")
+    return value
+
+
+def cmd_edit_plan(report_path, keys_path, base_json_path, audio, out):
+    """The edit acceptance set (docs/library-edits.md, edit.sh), from add.sh's
+    report, the library's keys now, and a fixture base's record (its first
+    track; `-` for a copy base, whose tracks are not listed anywhere). Every
+    value is chosen so its outcome is known in advance."""
+    report, keys = load(report_path), load(keys_path)
+    if not report.get("ok"):
+        die("the add acceptance did not pass (reports/accept-report.json): run edit.sh after a passing add.sh")
+    tracks = report.get("tracks", [])
+    added = [t for t in tracks if not t.get("row_only")]
+    wav = next((t for t in added if t["stored_path"].lower().endswith(".wav")), None)
+    aiff = next((t for t in added if "/keys/" in t["stored_path"]), None)
+    row_only = next((t for t in tracks if t.get("row_only")), None)
+    if not (wav and aiff and row_only):
+        die("the add report lacks an analysed WAV, the key track or the row-only control track")
+    base_ids = []
+    if base_json_path != "-":
+        made = load(base_json_path).get("made_by") or {}
+        base_ids = [str(i) for i in made.get("track_ids", [])]
+    rows = [r["name"] for r in keys.get("rows", [])]
+    if not rows:
+        die("the library has no djmdKey row after add.sh: the key track makes one")
+
+    def other_than(name):
+        return next((r for r in rows if r != name), None)
+
+    wav_key = other_than(wav.get("key"))
+    lacking = next((k["classic"] for k in keys.get("keys", []) if not k.get("rows")), "rbx-edit no such key")
+    known = {t["id"] for t in tracks} | set(base_ids)
+    unknown = next(str(n) for n in range(999_999_999, 0, -1) if str(n) not in known)
+
+    def every_field(key):
+        sets = [
+            ("title", "rbx-edit title"), ("artist", "rbx-edit Artist"), ("album", "rbx-edit Album"),
+            ("genre", "rbx-edit Genre"), ("label", "rbx-edit Label"),
+            ("original_artist", "rbx-edit Original Artist"), ("composer", "rbx-edit Composer"),
+            ("remixer", "rbx-edit Remixer"), ("lyricist", "rbx-edit Lyricist"), ("year", "2024"),
+            ("track_number", "7"), ("disc_number", "2"), ("play_count", "12"), ("key", key),
+            ("rating", "4"), ("color", "3"), ("comment", "rbx-edit comment"),
+        ]
+        return [edit(f, v, changed=True) for f, v in sets if v is not None]
+
+    def edit(field, value, changed=None, stored_after=..., status="edited", reason=None):
+        expect = {"status": status}
+        if reason:
+            expect["reason"] = reason
+        if changed is not None:
+            expect["changed"] = changed
+        if stored_after is not ...:
+            expect["stored_after"] = stored_after
+        return {"field": field, "value": one_line(value), "expect": expect}
+
+    def refused(field, value, reason="invalid_value"):
+        return edit(field, value, status="refused", reason=reason)
+
+    steps = [
+        {"name": "in-use", "kind": "in_use", "id": wav["id"],
+         "about": "an empty master.db-journal beside the copy: the library is in use",
+         "sets": [refused("genre", "rbx-edit in use", "not_at_rest")]},
+        {"name": "every-field-added", "kind": "edit", "id": wav["id"],
+         "about": "every field set on an added track, four new artist names and one each of album, genre, label",
+         "sets": every_field(wav_key),
+         "new_rows": {"djmdArtist": 4, "djmdAlbum": 1, "djmdGenre": 1, "djmdLabel": 1}},
+    ]
+    if base_ids:
+        steps.append({"name": "every-field-base", "kind": "edit", "id": base_ids[0],
+                      "about": "every field set on a base track, with names the library has now: no new row",
+                      "sets": every_field(rows[0])})
+    same = [edit("title", "rbx-edit title", changed=False), edit("genre", "rbx-edit Genre", changed=False),
+            edit("year", "2024", changed=False), edit("rating", "4", changed=False),
+            edit("color", "3", changed=False)]
+    if wav_key is not None:
+        same.append(edit("key", wav_key, changed=False))
+    steps += [
+        {"name": "same-value", "kind": "edit", "id": wav["id"],
+         "about": "the same values again: nothing written",
+         "sets": same, "identical": True},
+        {"name": "empty-values", "kind": "edit", "id": wav["id"],
+         "about": "each empty value upstream defines: a reference to \"\", a number to 0, no key, No Color",
+         "sets": [edit("artist", "", changed=True, stored_after=""),
+                  edit("year", "", changed=True, stored_after=0),
+                  edit("key", "", changed=True, stored_after=None),
+                  edit("color", "", changed=True, stored_after="0")]},
+        {"name": "new-artist", "kind": "edit", "id": row_only["id"],
+         "about": "a new artist name on the row-only track: one djmdArtist row more",
+         "sets": [edit("artist", "rbx-edit New Artist", changed=True)],
+         "new_rows": {"djmdArtist": 1}},
+        {"name": "refusals", "kind": "edit", "id": wav["id"],
+         "about": "values upstream or the SDK refuse: nothing written",
+         "sets": [refused("year", "abc"), refused("year", "10000"), refused("rating", "6"),
+                  refused("color", "9"), refused("key", lacking)],
+         "identical": True},
+        {"name": "unknown-id", "kind": "edit", "id": unknown,
+         "about": "an id no live track has: nothing written",
+         "sets": [refused("year", "2000", "not_found")], "identical": True},
+    ]
+    aiff_key = other_than(aiff.get("key"))
+    key_sets = ([edit("key", aiff_key, changed=True)] if aiff_key is not None
+                else [edit("key", "", changed=True, stored_after=None), edit("key", aiff["key"], changed=True)])
+    steps += [
+        {"name": "key-tag", "kind": "key_tag", "id": aiff["id"],
+         "about": "a key edit to another row, then the edited name written into the AIFF's tag and read back",
+         "sets": key_sets, "tag": {"status": "written", "file": aiff["local_path"]}},
+        {"name": "key-tag-wav", "kind": "key_tag", "id": wav["id"],
+         "about": "a key edit on a WAV track: its file is passed over (unsupported), unchanged",
+         "sets": [edit("key", rows[0], changed=True)], "tag": {"status": "unsupported", "file": wav["local_path"]}},
+    ]
+    for i, step in enumerate(steps):
+        step["index"] = i
+        step.setdefault("new_rows", {})
+        step.setdefault("identical", False)
+    dump(out, {
+        "library_prefix": report["library_prefix"],
+        "audio": audio,
+        # edit.sh reads it back first: it must be no track of this library.
+        "unknown_id": unknown,
+        "tracks": {"wav": wav, "aiff": aiff, "row_only": row_only, "base": base_ids[:1]},
+        "key_rows": rows,
+        "steps": steps,
+    })
+
+
+def cmd_edit_steps(plan_path):
+    for s in load(plan_path)["steps"]:
+        print(f"{s['index']}\t{s['name']}\t{s['kind']}\t{s['id']}")
+
+
+def cmd_edit_args(plan_path, index):
+    for e in load(plan_path)["steps"][int(index)]["sets"]:
+        print(f"{e['field']}={e['value']}")
+
+
+def outcomes_of(path):
+    printed = load(path) if os.path.exists(path) and os.path.getsize(path) else {}
+    return printed.get("outcomes") or [], printed
+
+
+def cmd_key_tag(plan_path, index, outcome_path):
+    """Where the step's key tag goes and the name, as rb writes it: the last
+    key outcome's local path and its value as edited, trimmed; only for an
+    edit that changed the track."""
+    outcomes, _ = outcomes_of(outcome_path)
+    last = next((o for o in reversed(outcomes) if o.get("field") == "key"), None)
+    if not last or last.get("status") != "edited" or not last.get("changed"):
+        die(f"step {index}: no key edit that changed the track, so no key tag is written")
+    print(f"{last['local_path']}\t{last['value'].strip()}")
+
+
+def text_of(value):
+    """A stored value as the diff gives it: SQLite's text of it."""
+    return None if value is None else str(value)
+
+
+def check_outcomes(step, outcomes, printed):
+    problems = []
+    if len(outcomes) != len(step["sets"]):
+        problems.append(f"{len(outcomes)} outcomes for {len(step['sets'])} edits ({printed.get('error', '')})".rstrip(" ()"))
+    for e, o in zip(step["sets"], outcomes):
+        want, label = e["expect"], f"{e['field']}={e['value']!r}"
+        if o.get("status") != want["status"]:
+            detail = o.get("reason") or (o.get("error") or {}).get("message", "")
+            problems.append(f"{label}: expected {want['status']}, got {o.get('status')} {detail}".rstrip())
+            continue
+        if o.get("field") != e["field"] or o.get("value") != e["value"] or o.get("id") != step["id"]:
+            problems.append(f"{label}: the outcome names {o.get('id')} {o.get('field')}={o.get('value')!r}")
+        if "reason" in want and o.get("reason") != want["reason"]:
+            problems.append(f"{label}: expected reason {want['reason']}, got {o.get('reason')}")
+        if "changed" in want and o.get("changed") != want["changed"]:
+            problems.append(f"{label}: changed is {o.get('changed')}, expected {want['changed']}")
+        if "stored_after" in want and o.get("stored_after") != want["stored_after"]:
+            problems.append(f"{label}: stored {o.get('stored_after')!r}, expected {want['stored_after']!r}")
+        if o.get("status") == "edited" and not o.get("changed"):
+            if o.get("stored_before") != o.get("stored_after"):
+                problems.append(f"{label}: unchanged, but stored {o.get('stored_before')!r} -> {o.get('stored_after')!r}")
+    return problems
+
+
+def check_diff(step, edited, diff):
+    """The diff against the step's snapshot shows only what an edit may
+    change, and everything the edits say they changed."""
+    problems = []
+    if "tables" not in diff:
+        return [f"no diff ({diff.get('error', 'the tool printed no tables')})"]
+    if step["identical"] or not any(o.get("changed") for o in edited):
+        if not diff.get("identical"):
+            names = [t["name"] for t in diff["tables"]] or ["the analysis files"]
+            problems.append(f"the library changed, but nothing was to be written: {', '.join(names)}")
+        return problems
+    for side in ("tables_only_in_db", "tables_only_in_against"):
+        if diff.get(side):
+            problems.append(f"{side}: {diff[side]}")
+    for a in diff.get("analysis", []):
+        if a["path"]["db"] != a["path"]["against"] or not all(f["same"] for f in a["files"]):
+            problems.append(f"the analysis files of track {a['id']} changed")
+    tables = {t["name"]: t for t in diff["tables"]}
+    for name, t in tables.items():
+        if t["columns_added"] or t["columns_removed"]:
+            problems.append(f"{name}: columns added {t['columns_added']}, removed {t['columns_removed']}")
+        if name not in ("djmdContent", COUNTER[0], *LOOKUP_TABLES):
+            problems.append(f"{name} changed: an edit may not change it")
+    # The track's row: the edited columns and the bookkeeping, nothing else.
+    first, last = {}, {}
+    for o in edited:
+        first.setdefault(o["column"], o)
+        last[o["column"]] = o
+    content = tables.get("djmdContent", {})
+    if content.get("rows_added") or content.get("rows_removed"):
+        problems.append("djmdContent: rows added or removed")
+    rows = {str(c["key"]): c["columns"] for c in content.get("rows_changed", [])}
+    for key in rows:
+        if key != step["id"]:
+            problems.append(f"djmdContent: row {key} changed, not the edited track")
+    columns = rows.get(step["id"], {})
+    allowed = set(first) | set(ROW_BOOKKEEPING)
+    for c in sorted(set(columns) - allowed):
+        problems.append(f"djmdContent {step['id']}: {c} changed, which the step did not edit")
+    for c in ROW_BOOKKEEPING:
+        if c not in columns:
+            problems.append(f"djmdContent {step['id']}: {c} did not move")
+    for c, o in last.items():
+        before, after = text_of(first[c].get("stored_before")), text_of(o.get("stored_after"))
+        got = columns.get(c)
+        if before == after:
+            if got is not None:
+                problems.append(f"djmdContent {step['id']}: {c} changed, but the edits leave it as it was")
+        elif got is None or got["db"] != after or got["against"] != before:
+            problems.append(f"djmdContent {step['id']}: {c} is {got}, expected {before!r} -> {after!r}")
+    counter = tables.get(COUNTER[0])
+    if counter is None:
+        problems.append("the update counter did not move")
+    else:
+        changed = counter.get("rows_changed", [])
+        if counter.get("rows_added") or counter.get("rows_removed") or [c["key"] for c in changed] != [COUNTER[1]]:
+            problems.append(f"agentRegistry: more than its {COUNTER[1]} row changed")
+        elif set(changed[0]["columns"]) - set(COUNTER[2]):
+            problems.append(f"agentRegistry: {sorted(changed[0]['columns'])} changed")
+    # Lookup rows: exactly the new names the step expects, each one an edit's.
+    for name in LOOKUP_TABLES:
+        t = tables.get(name, {})
+        if t.get("rows_changed") or t.get("rows_removed"):
+            problems.append(f"{name}: rows changed or removed")
+        made = t.get("rows_added", [])
+        want = step["new_rows"].get(name, 0)
+        if len(made) != want:
+            problems.append(f"{name}: {len(made)} rows made, expected {want}")
+        named = {(text_of(o.get("stored_after")), o["value"].strip()) for o in edited
+                 if REFERENCE_TABLES.get(o["field"]) == name}
+        for r in made:
+            if (r.get("ID"), r.get("Name")) not in named:
+                problems.append(f"{name}: a row no edit names: {r.get('ID')} {r.get('Name')!r}")
+    return problems
+
+
+def check_readback(step, edited, readback):
+    if all(e["expect"].get("reason") == "not_found" for e in step["sets"]):
+        return []  # no such track to read back
+    tracks = readback.get("tracks") or []
+    t = tracks[0] if tracks else {}
+    details = t.get("details")
+    if details is None:
+        return [f"read-back failed: {t.get('error') or readback.get('error') or 'no track'}"]
+    last = {}
+    for o in edited:
+        last[o["field"]] = o
+    return [f"read back {f}={details.get(f)!r}, the edit says {o.get('after')!r}"
+            for f, o in last.items() if details.get(f) != o.get("after")]
+
+
+def check_key_tag(step, reports, i, edited):
+    want = step["tag"]
+    problems = []
+    write, read, before, after = (load_opt(os.path.join(reports, f"edit-{i}-{n}.json"))
+                                  for n in ("write-key", "read-key", "audio-before", "audio-after"))
+    if not (before and after):
+        return ["no key tag write was tried"], {"write": write, "read": read}
+    last_key = next((o for o in reversed(edited) if o["field"] == "key"), {})
+    name = (last_key.get("value") or "").strip()
+    if last_key.get("local_path") != want["file"]:
+        problems.append(f"the key edit's local path is {last_key.get('local_path')!r}, the file is {want['file']!r}")
+    if write.get("status") != want["status"]:
+        problems.append(f"write-key: {write.get('status')} ({write.get('message') or (write.get('error') or {}).get('message')}), expected {want['status']}")
+    if want["status"] == "written":
+        if write.get("key") != name:
+            problems.append(f"write-key wrote {write.get('key')!r}, the edit's name is {name!r}")
+        if read.get("key") != name:
+            problems.append(f"read-key gives {read.get('key')!r}, expected {name!r}")
+        if before.get("sha256") == after.get("sha256"):
+            problems.append("the file's bytes did not change")
+        if before.get("audio_digest") is None or before.get("audio_digest") != after.get("audio_digest"):
+            problems.append("the AIFF's audio data (its chunks but the ID3 tag) changed")
+    elif before != after:
+        problems.append(f"the {want['status']} file changed")
+    return problems, {"write": write, "read": read}
+
+
+def check_share(reports, prefix):
+    """The share folder's files, by SHA-256, before and after a step: an edit
+    or a delete writes none of them."""
+    before, after = (load_opt(os.path.join(reports, f"{prefix}-share-{n}.json")) for n in ("before", "after"))
+    if not os.path.exists(os.path.join(reports, f"{prefix}-share-before.json")) \
+            or not os.path.exists(os.path.join(reports, f"{prefix}-share-after.json")):
+        return ["no SHA-256 of the share folder before and after the step"]
+    if before != after:
+        changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        return [f"the share folder changed (it must stay byte for byte): {changed}"]
+    return []
+
+
+def cmd_check_edit(plan_path, index, reports, results_path):
+    plan = load(plan_path)
+    i = int(index)
+    step = plan["steps"][i]
+    outcomes, printed = outcomes_of(os.path.join(reports, f"edit-{i}.json"))
+    problems = check_outcomes(step, outcomes, printed)
+    edited = [o for o in outcomes if o.get("status") == "edited"]
+    quick = load_opt(os.path.join(reports, f"edit-{i}-quick.json"))
+    if not quick.get("ok"):
+        problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
+    problems += check_share(reports, f"edit-{i}")
+    problems += check_diff(step, edited, load_opt(os.path.join(reports, f"edit-{i}-diff.json")))
+    problems += check_readback(step, edited, load_opt(os.path.join(reports, f"edit-{i}-readback.json")))
+    tag = None
+    if step["kind"] == "key_tag":
+        more, tag = check_key_tag(step, reports, i, edited)
+        problems += more
+    entry = {
+        "step": i, "name": step["name"], "about": step["about"], "id": step["id"],
+        "outcomes": [{k: o.get(k) for k in ("status", "field", "value", "changed", "before", "after",
+                                            "stored_before", "stored_after", "reason", "message")}
+                     for o in outcomes],
+        "key_tag": tag,
+        "quick_check": quick.get("quick_check"),
+        "problems": problems,
+    }
+    with open(results_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    verdict = "ok" if not problems else "MISMATCH: " + "; ".join(problems)
+    print(f"{step['name']} ({len(outcomes)} of {len(step['sets'])}): {verdict}")
+    sys.exit(0 if not problems else 1)
+
+
+def cmd_edit_report(plan_path, results_path, sums_before, sums_after, out, summary, work, commit):
+    plan, results = load(plan_path), load_lines(results_path)
+    before, after = load(sums_before), load(sums_after)
+    problems = []
+    for r in results:
+        problems += [f"{r['name']}: {p}" for p in r["problems"]]
+    if len(results) != len(plan["steps"]):
+        problems.append(f"{len(results)} of {len(plan['steps'])} steps ran")
+    # Only the key tag's AIFF may change under audio/.
+    tagged = {os.path.relpath(s["tag"]["file"], plan["audio"]) for s in plan["steps"]
+              if s["kind"] == "key_tag" and s["tag"]["status"] == "written"}
+    if sorted(before) != sorted(after):
+        problems.append(f"files under audio/ came or went: {sorted(set(before) ^ set(after))}")
+    for rel in sorted(set(before) & set(after)):
+        if before[rel] != after[rel] and rel not in tagged:
+            problems.append(f"audio/{rel} changed")
+    report = {"work": work, "commit": commit, "steps": results, "problems": problems, "ok": not problems}
+    dump(out, report)
+    lines = [f"edit acceptance of {work} at {commit}: {'OK' if not problems else 'MISMATCH'}"]
+    for r in results:
+        lines.append(f"  {r['name']} (track {r['id']}): {r['about']}")
+        for o in r["outcomes"]:
+            if o["status"] == "edited":
+                what = (f"{o['before']!r} -> {o['after']!r}" if o["changed"] else f"unchanged ({o['after']!r})")
+            else:
+                what = f"{o['status']} {o.get('reason') or ''}".rstrip()
+            lines.append(f"    {o['field']}={o['value']!r}: {what}")
+        if r["key_tag"]:
+            w = r["key_tag"]["write"]
+            lines.append(f"    key tag: {w.get('status')} {w.get('key') or ''}".rstrip()
+                         + f"; read back {r['key_tag']['read'].get('key')!r}")
+    lines += [f"  PROBLEM: {p}" for p in problems]
+    text = "\n".join(lines) + "\n"
+    write_text(summary, text)
+    sys.stdout.write(text)
+    sys.exit(0 if not problems else 1)
+
+
+# ---- deletes (delete.sh) -----------------------------------------------------------
+
+# What a delete may change (docs/library-edits.md, What a delete may change):
+# the removed tracks' rows and their playlist entries (tombstoned), the other
+# entries of their playlists whose number moves, the counter.
+TOMBSTONE = {"rb_local_deleted", "rb_local_usn", "updated_at"}
+RENUMBER = {"TrackNo", "rb_local_usn", "updated_at"}
+
+
+def cmd_delete_status(path):
+    outcome = load_opt(path).get("outcome") or {}
+    print(f"{outcome.get('status', 'none')}\t{len(outcome.get('tracks') or [])}")
+
+
+def readback_by_id(readback):
+    return {t.get("id"): t for t in readback.get("tracks") or []}
+
+
+def check_delete_diff(ids, deleted, diff):
+    """The diff against the step's snapshot shows only what a delete may
+    change, and every entry of the removed tracks tombstoned."""
+    problems = []
+    if "tables" not in diff:
+        return [f"no diff ({diff.get('error', 'the tool printed no tables')})"]
+    for side in ("tables_only_in_db", "tables_only_in_against"):
+        if diff.get(side):
+            problems.append(f"{side}: {diff[side]}")
+    tables = {t["name"]: t for t in diff["tables"]}
+    for name, t in tables.items():
+        if name not in ("djmdContent", "djmdSongPlaylist", COUNTER[0]):
+            problems.append(f"{name} changed: a delete may not change it")
+        if t["columns_added"] or t["columns_removed"]:
+            problems.append(f"{name}: columns added {t['columns_added']}, removed {t['columns_removed']}")
+        if t.get("rows_added") or t.get("rows_removed"):
+            problems.append(f"{name}: rows added or removed (a delete tombstones)")
+
+    def tombstoned(c):
+        flag = c["columns"].get("rb_local_deleted") or {}
+        return flag.get("db") == "1" and flag.get("against") == "0"
+
+    content = {str(c["key"]): c for c in tables.get("djmdContent", {}).get("rows_changed", [])}
+    if sorted(content) != sorted(ids):
+        problems.append(f"djmdContent: rows {sorted(content)} changed, expected the removed {sorted(ids)}")
+    for key, c in content.items():
+        if set(c["columns"]) != TOMBSTONE or not tombstoned(c):
+            problems.append(f"djmdContent {key}: {sorted(c['columns'])} changed ({c['columns'].get('rb_local_deleted')})")
+    entries = tables.get("djmdSongPlaylist", {}).get("rows_changed", [])
+    gone = [c for c in entries if (c.get("row") or {}).get("ContentID") in ids]
+    moved = [c for c in entries if c not in gone]
+    playlists = {c["row"]["PlaylistID"] for c in gone}
+    for c in gone:
+        if set(c["columns"]) != TOMBSTONE or not tombstoned(c):
+            problems.append(f"djmdSongPlaylist {c['key']}: {sorted(c['columns'])} changed, not tombstoned")
+    def number(c, side):
+        """An entry's TrackNo on one side of the diff, as a number."""
+        moved_no = c["columns"].get("TrackNo")
+        text = moved_no[side] if moved_no else (c.get("row") or {}).get("TrackNo")
+        try:
+            return int(text)
+        except (TypeError, ValueError):
+            return None
+
+    for c in moved:
+        row = c.get("row") or {}
+        if row.get("PlaylistID") not in playlists:
+            problems.append(f"djmdSongPlaylist {c['key']}: an entry of playlist {row.get('PlaylistID')}, which held no removed track, changed")
+        if set(c["columns"]) != RENUMBER:
+            problems.append(f"djmdSongPlaylist {c['key']}: {sorted(c['columns'])} changed, not a renumbering")
+            continue
+        # Numbered 1 to n again in order: one less for each removed entry of
+        # the same playlist before it.
+        old, new = number(c, "against"), number(c, "db")
+        before_it = sum(1 for g in gone if g["row"]["PlaylistID"] == row.get("PlaylistID")
+                        and number(g, "against") is not None and old is not None and number(g, "against") < old)
+        if old is None or new != old - before_it:
+            problems.append(f"djmdSongPlaylist {c['key']}: TrackNo {old} -> {new}, expected {None if old is None else old - before_it}")
+    want = {(t["id"], p["id"]) for t in deleted.get("tracks", []) for p in t.get("playlists", [])}
+    have = {(c["row"]["ContentID"], c["row"]["PlaylistID"]) for c in gone}
+    if want - have:
+        problems.append(f"playlist entries not tombstoned: {sorted(want - have)}")
+    if deleted.get("rows") != len(deleted.get("tracks", [])) + len(gone):
+        problems.append(f"rows {deleted.get('rows')}, expected {len(deleted.get('tracks', []))} tracks + {len(gone)} entries")
+    counter = tables.get(COUNTER[0])
+    if counter is None:
+        problems.append("the update counter did not move")
+    elif [c["key"] for c in counter.get("rows_changed", [])] != [COUNTER[1]] \
+            or set(counter["rows_changed"][0]["columns"]) - set(COUNTER[2]):
+        problems.append(f"agentRegistry: more than its {COUNTER[1]} row's {list(COUNTER[2])} changed")
+    # The diff reads the analysis files of live tracks only: a removed one's
+    # shows as gone from the library side. Its bytes are checked apart.
+    removed = {t["id"]: t.get("analysis_path") for t in deleted.get("tracks", [])}
+    for a in diff.get("analysis", []):
+        same = a["path"]["db"] == a["path"]["against"] and all(f["same"] for f in a["files"])
+        if not same and not (a["id"] in removed and a["path"]["db"] is None
+                             and a["path"]["against"] == removed[a["id"]]):
+            problems.append(f"the analysis files of track {a['id']} changed")
+    return problems
+
+
+def cmd_check_delete(reports, index, kind, ids_path):
+    i = int(index)
+    with open(ids_path, encoding="utf-8") as f:
+        ids = [line.strip() for line in f if line.strip()]
+    printed = load_opt(os.path.join(reports, f"delete-{i}.json"))
+    outcome = printed.get("outcome") or {}
+    diff = load_opt(os.path.join(reports, f"delete-{i}-diff.json"))
+    quick = load_opt(os.path.join(reports, f"delete-{i}-quick.json"))
+    before = readback_by_id(load_opt(os.path.join(reports, f"delete-{i}-before.json")))
+    after = readback_by_id(load_opt(os.path.join(reports, f"delete-{i}-readback.json")))
+    problems = []
+    if not quick.get("ok"):
+        problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
+    problems += check_share(reports, f"delete-{i}")
+    status = outcome.get("status")
+    if kind == "in_use":
+        if status != "refused" or outcome.get("reason") != "not_at_rest":
+            problems.append(f"expected refused not_at_rest, got {status} {outcome.get('reason') or ''}".rstrip())
+    elif kind == "again":
+        if status != "deleted" or outcome.get("tracks") or outcome.get("not_found") != ids or outcome.get("rows") != 0:
+            problems.append(f"expected every id not found and nothing removed, got {status}: "
+                            f"tracks {[t.get('id') for t in outcome.get('tracks') or []]}, not_found {outcome.get('not_found')}")
+    else:
+        if status != "deleted":
+            problems.append(f"expected deleted, got {status} {(outcome.get('error') or {}).get('message') or outcome.get('reason') or ''}".rstrip())
+        tracks = outcome.get("tracks") or []
+        if [t.get("id") for t in tracks] != ids or outcome.get("not_found"):
+            problems.append(f"removed {[t.get('id') for t in tracks]}, not found {outcome.get('not_found')}; expected {ids} removed")
+        for t in tracks:
+            b = before.get(t.get("id")) or {}
+            details, row = b.get("details") or {}, b.get("row") or {}
+            if t.get("title") != details.get("title") or t.get("stored_path") != row.get("folder_path"):
+                problems.append(f"{t.get('id')}: the outcome names {t.get('title')!r} {t.get('stored_path')!r}, the read-back before {details.get('title')!r} {row.get('folder_path')!r}")
+            if t.get("analysis_path") != row.get("analysis_data_path"):
+                problems.append(f"{t.get('id')}: analysis path {t.get('analysis_path')!r}, the row had {row.get('analysis_data_path')!r}")
+            if [p["id"] for p in t.get("playlists", [])] != [p["id"] for p in details.get("playlists", [])]:
+                problems.append(f"{t.get('id')}: removed from {t.get('playlists')}, the read-back before shows {details.get('playlists')}")
+            a = after.get(t.get("id")) or {}
+            if a.get("details") is not None or "error" not in a:
+                problems.append(f"{t.get('id')}: still reads back as a track")
+    if kind in ("in_use", "again"):
+        if not diff.get("identical"):
+            names = [t["name"] for t in diff.get("tables", [])] or ["no diff, or the analysis files"]
+            problems.append(f"the library changed, but nothing was to be written: {', '.join(names)}")
+    else:
+        problems += check_delete_diff(ids, outcome, diff)
+    entry = {"step": i, "kind": kind, "outcome": outcome, "problems": problems}
+    with open(os.path.join(reports, "delete-results.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(f"{kind}: {'ok' if not problems else 'MISMATCH: ' + '; '.join(problems)}")
+    sys.exit(0 if not problems else 1)
+
+
+def cmd_delete_report(ids_path, results_path, sums_before, sums_after, out, summary, work, commit):
+    with open(ids_path, encoding="utf-8") as f:
+        ids = [line.strip() for line in f if line.strip()]
+    results = load_lines(results_path)
+    problems = [f"{r['kind']}: {p}" for r in results for p in r["problems"]]
+    if [r["kind"] for r in results] != ["in_use", "delete", "again"]:
+        problems.append(f"the steps that ran: {[r['kind'] for r in results]}")
+    if load(sums_before) != load(sums_after):
+        problems.append("a file under audio/ changed")
+    report = {"work": work, "commit": commit, "ids": ids, "steps": results, "problems": problems, "ok": not problems}
+    dump(out, report)
+    lines = [f"delete acceptance of {work} at {commit}: {'OK' if not problems else 'MISMATCH'}"]
+    for r in results:
+        o = r["outcome"]
+        if r["kind"] == "delete":
+            for t in o.get("tracks") or []:
+                names = ", ".join("/".join(p["path"]) for p in t.get("playlists", [])) or "no playlist"
+                lines.append(f"  removed {t['id']} {t['title']!r} (from {names}); the file stays at {t['local_path']}")
+            lines.append(f"  rows: {o.get('rows')}")
+        elif r["kind"] == "again":
+            lines.append(f"  again: not found {o.get('not_found')}")
+        else:
+            lines.append(f"  in use: {o.get('status')} {o.get('reason') or ''}".rstrip())
+    lines += [f"  PROBLEM: {p}" for p in problems]
+    text = "\n".join(lines) + "\n"
+    write_text(summary, text)
+    sys.stdout.write(text)
+    sys.exit(0 if not problems else 1)
+
+
 COMMANDS = {
     "field": (cmd_field, 2),
     "same-source": (cmd_same_source, 2),
@@ -699,6 +1350,17 @@ COMMANDS = {
     "layout": (cmd_layout, 1),
     "checklist": (cmd_checklist, 4),
     "returned-report": (cmd_returned_report, 3),
+    "audio-sums": (cmd_audio_sums, 2),
+    "audio-facts": (cmd_audio_facts, 2),
+    "edit-plan": (cmd_edit_plan, 5),
+    "edit-steps": (cmd_edit_steps, 1),
+    "edit-args": (cmd_edit_args, 2),
+    "key-tag": (cmd_key_tag, 3),
+    "check-edit": (cmd_check_edit, 4),
+    "edit-report": (cmd_edit_report, 8),
+    "delete-status": (cmd_delete_status, 1),
+    "check-delete": (cmd_check_delete, 4),
+    "delete-report": (cmd_delete_report, 8),
 }
 
 

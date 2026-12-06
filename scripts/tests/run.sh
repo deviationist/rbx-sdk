@@ -995,6 +995,7 @@ case_rekordbox_tests_and_sets() {
   eq "$(calls 'cargo test --locked -p rbx-sdk |')" 1 "plain test run once"
   eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support |')" 1 "rekordbox test run once"
   eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support,write --lib --test write_access --test write_access_no_events --test edit_add ')" 1 "the write run once: the library, access and edit tests"
+  eq "$(calls ' --test edit_upstream_pins --test edit_track --test edit_track_no_events --test edit_delete --test edit_delete_no_events --test schema_edit ')" 1 "the write run has the field edit and removal tests"
   eq "$(calls 'compare set=')" 4 "default+rbxport compared for control and candidate"
   hasnt "$(cat "$T/ctl/calls.log")" "set=library" "no library compare without a baseline"
   # only the second test run fails
@@ -2041,6 +2042,24 @@ checksum = "10.0.1abcdef"' "crates.io source and a checksum"
   # the real repo is clean
   out="$(python3 "$g" --repo "$SCRIPTS/.." 2>&1)"; rc=$?
   eq "$rc" 0 "this repo passes its own check ($out)"
+}
+
+# The dev tool's grants are counted where they are written: one more
+# AccessMode::ReadWrite in tools/rbx-addtrack/src/edit.rs than its allowlist
+# entry says fails the check.
+case_write_surface_counts_the_dev_tool_s_grants() {
+  local g="$SCRIPTS/check-write-surface.py" r="$T/wsg" out rc f="tools/rbx-addtrack/src/edit.rs"
+  mkdir -p "$r/tools/rbx-addtrack/src" "$r/scripts"
+  printf '[package]\nname = "rbx-addtrack"\n' >"$r/tools/rbx-addtrack/Cargo.toml"
+  cp "$SCRIPTS/../$f" "$r/$f"
+  grep "^$f |" "$SCRIPTS/write-surface-allowlist.txt" >"$r/scripts/write-surface-allowlist.txt"
+  has "$(cat "$r/scripts/write-surface-allowlist.txt")" "$f | db_readwrite | 3 |" "edit.rs has its three grants allowlisted"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 0 "edit.rs as it is passes with its own entries ($out)"
+  printf '\npub fn more() -> rbx_sdk::AccessMode { rbx_sdk::AccessMode::ReadWrite }\n' >>"$r/$f"
+  out="$("$g" --root "$r" 2>&1)"; rc=$?
+  eq "$rc" 1 "one more grant in edit.rs fails"
+  has "$out" "$f: db_readwrite: 4 match(es), allowlist says 3" "the count is named"
 }
 
 # ---- no prompts, no config override ---------------------------------------

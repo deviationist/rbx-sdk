@@ -1,9 +1,12 @@
 //! `rbx-addtrack`: the dev tool the test-copy scripts (`scripts/testcopy/`)
 //! drive. It adds tracks to a working copy of a library with the SDK's
-//! `add_track`, reads them back, and checks and diffs library copies; it also
-//! makes the empty fixture library a fixture base starts from (`fixture.rs`).
-//! Never published; the plan is `docs/plans/add-track.md`, the procedure
-//! `docs/library-edits.md` (*Test copies*).
+//! `add_track`, edits and removes them with `edit_track` and `delete_tracks`
+//! (`edit.rs`), writes and reads the key in a test audio file's tag
+//! (`write_key`, `read_key`), reads tracks back, and checks and diffs
+//! library copies; it also makes the fixture libraries a fixture base starts
+//! from (`fixture.rs`). Never published; the plans are
+//! `docs/plans/add-track.md` and `docs/plans/edit-delete-tracks.md`, the
+//! procedure `docs/library-edits.md` (*Test copies*).
 //!
 //! Its own code reads no environment variable: every input is a flag. (Rust's
 //! standard library reads `TMPDIR`; upstream's installed-library detection
@@ -16,6 +19,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod diff;
+mod edit;
 mod fixture;
 mod keys;
 mod source;
@@ -33,7 +37,7 @@ use std::process::ExitCode;
 
 use rbx_sdk::{
     add_track, summarize_analysis, AccessMode, AddOutcome, AddTrackOptions, AnalyzeOptions,
-    LibraryCopy, LibraryOptions, PathMap, Preset,
+    EditField, FieldEdit, LibraryCopy, LibraryOptions, PathMap, Preset,
 };
 use serde_json::{json, Value};
 
@@ -51,7 +55,12 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   keys         --db <file> [--passphrase-file <file>]
   readback     --db <file> [--passphrase-file <file>] <id>...
   diff         --db <file> --against <file> [--passphrase-file <file>]
-  fixture      --dir <empty folder>
+  edit         --db <file> --id <id> --set <field=value>... [--path-map <from=to;...>]
+               [--passphrase-file <file>]
+  delete       --db <file> [--path-map <from=to;...>] [--passphrase-file <file>] <id>...
+  write-key    --work <working copy> --file <audio under its audio/> --key <key>
+  read-key     --file <audio>
+  fixture      --dir <empty folder> [--shape empty|default]
 Every input is a flag; no environment variable is read. JSON on stdout.";
 
 /// The flags of one command line.
@@ -59,6 +68,13 @@ Every input is a flag; no environment variable is read. JSON on stdout.";
 struct Args {
     db: Option<PathBuf>,
     dir: Option<PathBuf>,
+    file: Option<PathBuf>,
+    work: Option<PathBuf>,
+    id: Option<String>,
+    key: Option<String>,
+    shape: Option<String>,
+    /// The `--set` edits, in the order given.
+    edits: Vec<FieldEdit>,
     against: Option<PathBuf>,
     path_map: Option<String>,
     preset: Option<String>,
@@ -82,7 +98,11 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
             "--passphrase-file",
         ],
         "diff" => &["--db", "--against", "--passphrase-file"],
-        "fixture" => &["--dir"],
+        "edit" => &["--db", "--id", "--set", "--path-map", "--passphrase-file"],
+        "delete" => &["--db", "--path-map", "--passphrase-file"],
+        "write-key" => &["--work", "--file", "--key"],
+        "read-key" => &["--file"],
+        "fixture" => &["--dir", "--shape"],
         _ => return None,
     })
 }
@@ -117,6 +137,12 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--db" => args.db = Some(PathBuf::from(value)),
             "--dir" => args.dir = Some(PathBuf::from(value)),
+            "--file" => args.file = Some(PathBuf::from(value)),
+            "--work" => args.work = Some(PathBuf::from(value)),
+            "--id" => args.id = Some(value),
+            "--key" => args.key = Some(value),
+            "--shape" => args.shape = Some(value),
+            "--set" => args.edits.push(field_edit(&value)?),
             "--against" => args.against = Some(PathBuf::from(value)),
             "--path-map" => args.path_map = Some(value),
             "--preset" => args.preset = Some(value),
@@ -131,17 +157,62 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             _ => args.partial_suffixes = Some(value),
         }
     }
-    if command == "fixture" {
-        if args.dir.is_none() {
-            return Err("fixture needs --dir".into());
+    match command {
+        "fixture" => {
+            if args.dir.is_none() {
+                return Err("fixture needs --dir".into());
+            }
+            if let Some(shape) = &args.shape {
+                if fixture::shape(shape).is_none() {
+                    return Err(format!("--shape wants empty or default, not `{shape}`"));
+                }
+            }
         }
-        if !args.rest.is_empty() {
-            return Err("fixture takes no other argument".into());
+        "write-key" | "read-key" => {
+            if args.file.is_none() {
+                return Err(format!("{command} needs --file"));
+            }
+            if command == "write-key" && args.key.is_none() {
+                return Err("write-key needs --key (it may be empty)".into());
+            }
+            if command == "write-key" && args.work.is_none() {
+                return Err("write-key needs --work (the file must be under its audio/)".into());
+            }
         }
-    } else if args.db.is_none() {
-        return Err(format!("{command} needs --db"));
+        _ if args.db.is_none() => return Err(format!("{command} needs --db")),
+        "edit" => {
+            if args.id.is_none() {
+                return Err("edit needs --id".into());
+            }
+            if args.edits.is_empty() {
+                return Err("edit needs at least one --set <field=value>".into());
+            }
+        }
+        _ => {}
+    }
+    if matches!(command, "fixture" | "write-key" | "read-key" | "edit") && !args.rest.is_empty() {
+        return Err(format!("{command} takes no other argument"));
     }
     Ok(args)
+}
+
+/// One `--set <field=value>`: a field by its `snake_case` name, and
+/// everything after the first `=` (which may be empty).
+fn field_edit(text: &str) -> Result<FieldEdit, String> {
+    let (name, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("--set wants <field=value>, not `{text}`"))?;
+    let field = EditField::parse(name).ok_or_else(|| {
+        let names: Vec<&str> = EditField::ALL.iter().map(|f| f.as_str()).collect();
+        format!(
+            "--set: no field `{name}` (the fields: {})",
+            names.join(", ")
+        )
+    })?;
+    Ok(FieldEdit {
+        field,
+        value: value.to_string(),
+    })
 }
 
 /// The passphrase from `--passphrase-file` (one line; the line end is not
@@ -195,16 +266,20 @@ fn quick_check(args: &Args, db: &Path) -> Result<u8, String> {
     Ok(if ok { YES } else { NO })
 }
 
+/// `--path-map`, parsed.
+fn path_map(args: &Args) -> Result<Option<PathMap>, String> {
+    args.path_map
+        .as_deref()
+        .map(PathMap::parse)
+        .transpose()
+        .map_err(|e| format!("--path-map: {e}"))
+}
+
 fn add(args: &Args, db: &Path) -> Result<u8, String> {
     if args.rest.is_empty() {
         return Err("add needs at least one local path".into());
     }
-    let path_map = args
-        .path_map
-        .as_deref()
-        .map(PathMap::parse)
-        .transpose()
-        .map_err(|e| format!("--path-map: {e}"))?;
+    let path_map = path_map(args)?;
     let mut analyze = AnalyzeOptions::default();
     if let Some(preset) = &args.preset {
         analyze.preset = preset
@@ -212,8 +287,8 @@ fn add(args: &Args, db: &Path) -> Result<u8, String> {
             .map_err(|e| format!("--preset: {e}"))?;
     }
     let options = AddTrackOptions {
-        // The one grant in this tool: an add on the working copy the scripts
-        // made. `add_track` itself refuses anything that is not such a copy.
+        // An add on the working copy the scripts made. `add_track` itself
+        // refuses anything that is not such a copy.
         access: AccessMode::ReadWrite,
         path_map,
         passphrase: passphrase(args)?,
@@ -316,7 +391,20 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
         "add" => add(args, &db),
         "keys" => keys::run(&open(&db, passphrase(args)?.as_deref())?, &db),
         "readback" => readback(args, &db),
-        "fixture" => fixture::run(args.dir.as_deref().unwrap_or(Path::new(""))),
+        "edit" => edit::edit(args, &db),
+        "delete" => edit::delete(args, &db),
+        "write-key" => Ok(edit::tag_key_write(
+            args.work.as_deref().unwrap_or(Path::new("")),
+            args.file.as_deref().unwrap_or(Path::new("")),
+            args.key.as_deref().unwrap_or(""),
+        )),
+        "read-key" => Ok(edit::tag_key_read(
+            args.file.as_deref().unwrap_or(Path::new("")),
+        )),
+        "fixture" => fixture::run(
+            args.dir.as_deref().unwrap_or(Path::new("")),
+            args.shape.as_deref().unwrap_or("empty"),
+        ),
         _ => {
             let against = args.against.clone().ok_or("diff needs --against")?;
             diff::run(&db, &against, passphrase(args)?.as_deref())
@@ -383,5 +471,105 @@ mod tests {
         assert!(parse("fixture", &argv(&[])).is_err(), "--dir is required");
         assert!(parse("fixture", &argv(&["--dir", "d", "extra"])).is_err());
         assert!(parse("add", &argv(&["--db", "x", "--dir", "d"])).is_err());
+        let f = parse("fixture", &argv(&["--dir", "d", "--shape", "default"])).unwrap();
+        assert_eq!(f.shape.as_deref(), Some("default"));
+        assert!(parse("fixture", &argv(&["--dir", "d", "--shape", "big"])).is_err());
+    }
+
+    #[test]
+    fn edit_takes_an_id_and_the_sets_in_order() {
+        let a = parse(
+            "edit",
+            &argv(&[
+                "--db",
+                "x",
+                "--id",
+                "10000",
+                "--set",
+                "genre=Deep = House",
+                "--set",
+                "key=",
+                "--json",
+            ]),
+        )
+        .unwrap();
+        assert_eq!(a.id.as_deref(), Some("10000"));
+        assert_eq!(
+            a.edits,
+            [
+                FieldEdit {
+                    field: EditField::Genre,
+                    value: "Deep = House".into()
+                },
+                FieldEdit {
+                    field: EditField::Key,
+                    value: String::new()
+                },
+            ]
+        );
+        assert!(
+            parse("edit", &argv(&["--db", "x", "--set", "genre=a"])).is_err(),
+            "--id"
+        );
+        assert!(
+            parse("edit", &argv(&["--db", "x", "--id", "1"])).is_err(),
+            "a --set"
+        );
+        assert!(
+            parse("edit", &argv(&["--id", "1", "--set", "genre=a"])).is_err(),
+            "--db"
+        );
+        let e = parse(
+            "edit",
+            &argv(&["--db", "x", "--id", "1", "--set", "bpm=120"]),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("no field `bpm`") && e.contains("play_count"),
+            "{e}"
+        );
+        assert!(parse("edit", &argv(&["--db", "x", "--id", "1", "--set", "genre"])).is_err());
+        assert!(parse(
+            "edit",
+            &argv(&["--db", "x", "--id", "1", "--set", "genre=a", "extra"])
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn delete_takes_ids() {
+        let d = parse("delete", &argv(&["--db", "x", "--json", "10000", "10001"])).unwrap();
+        assert_eq!(d.rest, ["10000", "10001"]);
+        assert!(parse("delete", &argv(&["--db", "x", "--id", "1"])).is_err());
+        assert!(parse("delete", &argv(&["10000"])).is_err(), "--db");
+    }
+
+    #[test]
+    fn the_key_commands_take_a_file_and_no_library() {
+        let w = parse(
+            "write-key",
+            &argv(&["--work", "w", "--file", "a.aiff", "--key", ""]),
+        )
+        .unwrap();
+        assert_eq!(w.work.as_deref(), Some(Path::new("w")));
+        assert_eq!(w.file.as_deref(), Some(Path::new("a.aiff")));
+        assert_eq!(w.key.as_deref(), Some(""));
+        assert!(
+            parse("write-key", &argv(&["--work", "w", "--file", "a.aiff"])).is_err(),
+            "--key"
+        );
+        assert!(
+            parse("write-key", &argv(&["--work", "w", "--key", "Am"])).is_err(),
+            "--file"
+        );
+        assert!(
+            parse("write-key", &argv(&["--file", "a.aiff", "--key", "Am"])).is_err(),
+            "--work"
+        );
+        assert!(parse("read-key", &argv(&["--work", "w", "--file", "a"])).is_err());
+        assert!(parse("read-key", &argv(&["--file", "a.aiff", "--key", "Am"])).is_err());
+        assert!(parse("read-key", &argv(&["--db", "x", "--file", "a"])).is_err());
+        assert!(parse("read-key", &argv(&["--file", "a", "b"])).is_err());
+        assert!(parse("read-key", &argv(&["--file", "a"])).is_ok());
     }
 }

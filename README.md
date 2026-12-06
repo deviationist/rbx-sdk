@@ -62,7 +62,10 @@ field of `Added`, which a struct literal must name, hence the minor version
    feature `write`): out of every playlist, the files left where they are,
    no Undo. For the edit and the removal, a library in use is refused, and
    after every write the copy is reopened, passes `quick_check` and reads
-   back. See `docs/library-edits.md`.
+   back. Both are proved on test copies too: the dev tool's `edit` and
+   `delete`, `edit.sh` and `delete.sh`, and an end-to-end flow on a
+   populated fixture base (add, analyse, edit, delete). See
+   `docs/library-edits.md`.
 
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as
@@ -208,7 +211,8 @@ read a dependency's `.cargo/config.toml`.
   collection (`delete_tracks`): the target, the stored path, the steps,
   keys, duplicates and spelling, the field edits, the removal and what it
   leaves, the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
-  `scripts/testcopy/` and their sandbox, the empty fixture base) and the
+  `scripts/testcopy/` and their sandbox, the fixture bases, the edit and
+  delete acceptance, the end-to-end fixture flow) and the
   operator's check on the rekordbox machine
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows
