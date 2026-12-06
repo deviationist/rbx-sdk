@@ -11,7 +11,8 @@ pub enum ErrorKind {
     NotFound,
     /// The file exists but cannot be read.
     Unreadable,
-    /// The file is not audio this SDK can decode.
+    /// The file is not audio this SDK can decode; for the programs that
+    /// have a library open (`holders_error`), this OS has no way to look.
     Unsupported,
     /// The options were rejected.
     InvalidOptions,
@@ -45,7 +46,7 @@ impl std::fmt::Display for ErrorKind {
 }
 
 /// A failure as it appears in the JSON.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ErrorInfo {
     pub kind: ErrorKind,

@@ -362,6 +362,7 @@ fn check_at_rest() -> LibraryCheck {
         apps_running: vec![],
         apps_running_error: None,
         holders: None,
+        holders_error: None,
         opened: true,
         error: None,
         tracks: Some(12),
@@ -373,7 +374,7 @@ fn check_at_rest() -> LibraryCheck {
 }
 
 /// A library in use whose copy has lost pages, and one track id that is
-/// not a number.
+/// not a number; the program holding it named.
 fn check_in_use_damaged() -> LibraryCheck {
     LibraryCheck {
         at_rest_and_intact: false,
@@ -381,6 +382,10 @@ fn check_in_use_damaged() -> LibraryCheck {
             in_use: true,
             files: vec!["master.db-shm".into(), "master.db-wal".into()],
         }),
+        holders: Some(vec![Holder {
+            pid: 4121,
+            name: "sqlitebrowser".into(),
+        }]),
         unaddressable_tracks: Some(1),
         quick_check: Some(vec![
             "*** in database main ***".into(),
@@ -397,6 +402,22 @@ fn check_in_use_damaged() -> LibraryCheck {
 fn check_apps_running() -> LibraryCheck {
     LibraryCheck {
         apps_running: vec![RunningApp::RekordboxAgent, RunningApp::Rbxport],
+        ..check_at_rest()
+    }
+}
+
+/// In use, and the look for its holders failed: they are not known.
+fn check_holders_unknown() -> LibraryCheck {
+    LibraryCheck {
+        at_rest_and_intact: false,
+        in_use: Some(InUse {
+            in_use: true,
+            files: vec!["master.db-wal".into()],
+        }),
+        holders_error: Some(ErrorInfo {
+            kind: ErrorKind::Unreadable,
+            message: "unreadable: /usr/sbin/lsof did not answer within 5 s and was stopped".into(),
+        }),
         ..check_at_rest()
     }
 }
@@ -460,6 +481,7 @@ fn check_not_opened() -> LibraryCheck {
         apps_running: vec![],
         apps_running_error: None,
         holders: None,
+        holders_error: None,
         opened: false,
         error: Some(LibraryError::NotFound("gone/master.db".into()).info()),
         tracks: None,
@@ -565,6 +587,7 @@ fn built() -> Value {
         ("check_link", check_link()),
         ("check_apps_running", check_apps_running()),
         ("check_apps_unknown", check_apps_unknown()),
+        ("check_holders_unknown", check_holders_unknown()),
     ] {
         let value = serde_json::to_value(&check).unwrap();
         let back: LibraryCheck = serde_json::from_value(value.clone()).unwrap();
@@ -581,8 +604,9 @@ fn built() -> Value {
         in_use
     );
     out.insert("in_use".into(), value);
-    // The write checks: clear, and what a library in use with programs
-    // running gives (holders as a later version fills them).
+    // The write checks: clear (the holders not looked for), what a library
+    // in use with programs running gives, a program running and nothing
+    // holding the file, and a look for the holders that failed.
     for (name, checks) in [
         ("write_checks_clear", WriteChecks::default()),
         (
@@ -590,10 +614,38 @@ fn built() -> Value {
             WriteChecks {
                 sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
                 apps_running: vec![RunningApp::Rekordbox, RunningApp::Rbxport],
-                holders: Some(vec![Holder {
-                    pid: 4121,
-                    name: "sqlitebrowser".into(),
-                }]),
+                holders: Some(vec![
+                    Holder {
+                        pid: 612,
+                        name: "rekordbox".into(),
+                    },
+                    Holder {
+                        pid: 4121,
+                        name: "sqlitebrowser".into(),
+                    },
+                ]),
+                holders_error: None,
+            },
+        ),
+        (
+            "write_checks_none_holding",
+            WriteChecks {
+                apps_running: vec![RunningApp::RekordboxAgent],
+                holders: Some(vec![]),
+                ..WriteChecks::default()
+            },
+        ),
+        (
+            "write_checks_holders_unknown",
+            WriteChecks {
+                sidecars: vec!["master.db-wal".into()],
+                holders_error: Some(ErrorInfo {
+                    kind: ErrorKind::NotFound,
+                    message: "not found: cannot run /usr/sbin/lsof: No such file or directory \
+                              (os error 2)"
+                        .into(),
+                }),
+                ..WriteChecks::default()
             },
         ),
     ] {
@@ -884,6 +936,7 @@ fn library_check_fields_are_always_present() {
         "at_rest_and_intact",
         "error",
         "holders",
+        "holders_error",
         "in_use",
         "in_use_error",
         "intact",
@@ -906,6 +959,7 @@ fn library_check_fields_are_always_present() {
         "quick_check",
         "intact",
         "holders",
+        "holders_error",
         "apps_running_error",
     ] {
         assert!(none[key].is_null(), "{key}");
@@ -918,9 +972,9 @@ fn library_check_fields_are_always_present() {
     assert_eq!(rest["in_use"]["files"], Value::Array(vec![]));
 }
 
-/// `apps_running` and `holders` came after version 1 was set, as additive
-/// fields: a check written before them reads with none running and
-/// holders `None`.
+/// `apps_running`, `holders` and `holders_error` came after version 1 was
+/// set, as additive fields: a check written before them reads with none
+/// running and the holders `None`. So does write checks' `holders_error`.
 #[test]
 fn a_check_written_before_apps_running_reads_without_it() {
     let mut value = serde_json::to_value(check_apps_running()).unwrap();
@@ -928,8 +982,25 @@ fn a_check_written_before_apps_running_reads_without_it() {
     object.remove("apps_running").unwrap();
     object.remove("apps_running_error").unwrap();
     object.remove("holders").unwrap();
+    object.remove("holders_error").unwrap();
     let back: LibraryCheck = serde_json::from_value(value).unwrap();
     assert_eq!(back, check_at_rest());
+
+    let checks = WriteChecks {
+        sidecars: vec!["master.db-wal".into()],
+        holders: Some(vec![]),
+        ..WriteChecks::default()
+    };
+    let mut value = serde_json::to_value(&checks).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("holders_error")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_value::<WriteChecks>(value).unwrap(),
+        checks
+    );
 }
 
 #[test]

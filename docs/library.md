@@ -643,7 +643,12 @@ opens the copy; the path map plays no part. It runs in this order:
    does not look at it, but a write is refused while it is not empty,
    unless the caller overrides the write checks. A panic in it is caught
    (`apps_running_error`), and the check goes on.
-6. **Intact**: `quick_check` on that copy, when it opened.
+6. **Holders**: when `in_use` found sidecar files, the programs of this
+   user on this machine that have the database or one of them open
+   (*Holders*). Not looked for otherwise: a program running alone does not
+   look. Reported only; a look that fails is `holders: null` with
+   `holders_error`, and the check goes on.
+7. **Intact**: `quick_check` on that copy, when it opened.
 
 The open goes ahead for a library in use. Reading one is safe (the source
 is only ever read as bytes), but a copy taken while something writes may be
@@ -668,7 +673,8 @@ The outcome, field by field (the JSON types are in `json-shape.md`,
 | `in_use_error` | the first listing that failed (`not_found`, `unreadable`), or `refused` for a link; else `null` |
 | `apps_running` | step 5: the programs running, sorted (`rekordbox`, `rekordbox_agent`, `rbxport`); `[]` for none. Not part of the verdict |
 | `apps_running_error` | why step 5 could not run (`internal`: the process check panicked); `apps_running` is then `[]`. `null` when it ran |
-| `holders` | the programs of this user on this machine that hold the database or a sidecar file, as in `write_checks`; always `null` in this version |
+| `holders` | step 6: the programs of this user on this machine that hold the database or a sidecar file (`pid`, `name`), sorted by pid, as in `write_checks`; `[]` when none was found; `null` when not looked for (not in use) or the look failed. Not part of the verdict |
+| `holders_error` | why step 6 found no answer though the library is in use (*Holders*: `unreadable`, `not_found`, `unsupported`, `internal`); `null` otherwise |
 | `opened` | step 3 made, decrypted and loaded the copy |
 | `error` | `opened` false: why the copy did not open (`not_found`; `unreadable` for a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails; `refused` for the installed library; `internal` for a failure inside the SDK or upstream). `opened` true: why `quick_check` could not run. `null` when both ran |
 | `tracks`, `unaddressable_tracks` | from the open; `null` when it did not open |
@@ -683,7 +689,9 @@ outcome in the SDK.
 link, a folder that can be passed through but not listed (mode 0311), a copy
 that did not open and a copy with problems; and true for a folder with
 rekordbox's other library files and no sidecar file, with programs running
-or not.
+or not. It also proves the holders: a library in use that nothing holds is
+`holders: []`; the test process holding its sidecar file is named with its
+pid; at rest they are not looked for, even with the file held open.
 
 ## Write checks
 
@@ -693,14 +701,16 @@ caller can make first, to show its user what was found before it asks
 whether to write anyway. Feature `rekordbox`; read only.
 
 `write_checks(master_db)` gives `WriteChecks { sidecars, apps_running,
-holders }`: one listing of the folder and the process check, as a write call
-would find them now.
+holders, holders_error }`: one listing of the folder and the process check,
+as a write call would find them now, and, when either found something, the
+programs that have the file open (*Holders*).
 
 | Field | What it says |
 |---|---|
 | `sidecars` | **Tier 1**: the database's own `-wal`, `-shm` and `-journal` in its folder, sorted: the in-use read's `files` (*Library check*, *In use*) |
 | `apps_running` | **Tier 2**: rekordbox, its agent or rbxport running on this machine, sorted: `apps_running()` |
-| `holders` | the programs of this user on this machine that have the database or one of its sidecar files open (`pid`, `name`), sorted by pid; `[]` when none was found, `null` when they were not looked for or the look failed. **Always `null` in this version**: the SDK does not yet look |
+| `holders` | the programs of this user on this machine that have the database or one of its sidecar files open (`pid`, `name`), sorted by pid, each once (*Holders*). Looked for only when a tier found something; `[]` when none was found, `null` when they were not looked for (nothing found) or the look failed |
+| `holders_error` | why `holders` is `null` although a tier found something: the look failed (*Holders*); `null` otherwise |
 
 `WriteChecks::is_clear()` is true when neither tier found anything; holders
 refuse nothing by themselves. A folder that cannot be listed is `not_found`
@@ -742,6 +752,72 @@ The `testing` module (feature `test-support`) has
 process check answers `apps` instead of reading the process list, so a
 consumer's tests name the programs they want and pass on a machine where
 rekordbox runs. Nothing else changes.
+
+### Holders
+
+Which programs have the database, or one of its sidecar files, open: the
+SDK's own (upstream has nothing like it), on Linux and macOS. They are
+looked for only when a write check found something (sidecar files, or a
+program running): by `write_checks`, by each write call's checks (the
+add's second check included), and by `check_library` when `in_use` found
+sidecar files. A clear check pays nothing for them. **A holder refuses
+nothing by itself**: the sidecar files and the programs running are the
+checks; the holders name who has the file open, in `holders`, in the
+`not_at_rest` and `app_running` messages (`library-edits.md`, *Holders in
+the messages*) and in `overridden_checks`. The files looked for are
+`master_db` and the sidecar files found, those that are a regular file at
+the moment of the look.
+
+- **Linux: `/proc`**, with the standard library. For each process whose
+  `/proc/<pid>/fd` this user may read, each open file's link is read and
+  only its last component is compared with the files' names (NFC, ignoring
+  case); a link that names one is stat'ed and counts when its device and
+  inode are the file's. So a file of the same name elsewhere does not
+  count, and the paths of a process's other open files are compared and
+  dropped, never stat'ed, kept or shown. The name is `/proc/<pid>/comm`
+  (the kernel keeps 15 bytes). One look reads the open-file links of every
+  process it may see, once.
+- **macOS: `lsof`.** `/usr/sbin/lsof +c 0 -w -n -P -F pc -- <files>`: the
+  absolute path, no shell, fixed arguments, the environment cleared but
+  `LC_ALL=C`. It is killed and reaped when it has not answered within 5 s.
+  Its `-F` output's `p<pid>` and `c<name>` lines are read and every other
+  field is passed over; exit 1 with no output is no holder. Output the
+  parser cannot read (a line cut short, a pid that is not a number) is an
+  error, never a guess. `lsof` looks at every process, so it is slower than
+  the Linux look; it is paid only when something was found. **Why `lsof`
+  and not the `libproc` crate**: that crate builds its bindings with
+  `bindgen` at build time (libclang on every Mac that builds the SDK), and
+  the workspace denies `unsafe`, which rules out calling `proc_pidinfo`
+  directly; `lsof` ships with macOS and its `-F` output is meant for
+  programs.
+- **Other OSes**: not looked up (`unsupported`). The SDK writes on Linux
+  and macOS only.
+
+What the holders cannot see:
+
+- **Another user's programs.** On Linux another user's `/proc/<pid>/fd`
+  cannot be read, so only this user's programs are seen (every user's when
+  the SDK runs as root); on macOS `lsof` likewise sees this user's
+  programs. A process the OS hides (`/proc` mounted with `hidepid`) or one
+  that keeps its open files private (not dumpable) is not seen either.
+- **A program on another machine**, reaching the file over a network share
+  or through a sync: never seen. "No program of yours on this machine has
+  it open" says no more than that.
+- **A process that opens the file after the look**, or that ends during
+  it.
+
+A look that fails gives `holders: null` and says why in `holders_error`
+(`{ kind, message }`): `unreadable` when `/proc` cannot be listed, `lsof`
+did not answer within 5 s, exited otherwise than 0 or 1, or gave output
+the parser cannot read; `not_found` when `/usr/sbin/lsof` is not there;
+`unsupported` on another OS; `internal` when the look panicked (caught).
+It never fails the call, and never refuses or allows a write.
+
+The `lsof` half is tested in the Linux gate as far as it can be: the parser
+on recorded `-F` output (`src/library/holders/lsof.rs`), and the run, its
+exit codes and its time limit with stand-in programs. The call itself runs
+on a Mac only, and is checked there by hand (`plans/write-checks.md`,
+*Testing the macOS half*).
 
 ## Queries
 

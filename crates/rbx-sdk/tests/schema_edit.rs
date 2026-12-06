@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use rbx_sdk::library::PlaylistRef;
+use rbx_sdk::library::{Holder, PlaylistRef};
 use rbx_sdk::{
     AddFailure, AddOutcome, AddRefusal, AddRefusalReason, Added, AnalysedKey, AnalysisFileSummary,
     AnalysisFilesSummary, DeleteFailure, DeleteOutcome, DeleteRefusal, DeleteRefusalReason,
@@ -140,13 +140,18 @@ fn edited_mapped() -> Edited {
 
 /// The same genre edit, written with the write checks overridden: the
 /// database's sidecar files beside it (another connection held them, so
-/// the read-back found them too) and rekordbox's agent running.
+/// the read-back found them too, and the checks named the program) and
+/// rekordbox's agent running.
 fn edited_overridden() -> Edited {
     Edited {
         overridden_checks: Some(WriteChecks {
             sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
             apps_running: vec![RunningApp::RekordboxAgent],
-            holders: None,
+            holders: Some(vec![Holder {
+                pid: 4121,
+                name: "sqlitebrowser".into(),
+            }]),
+            holders_error: None,
         }),
         ..edited_mapped()
     }
@@ -317,7 +322,8 @@ fn built() -> Value {
                 value: "Techno".into(),
                 reason: EditRefusalReason::AppRunning,
                 message: "rekordbox's agent is running on this machine and may have this library \
-                          open: quit it, or override the write checks"
+                          open, though no program of yours on this machine has it open now: quit \
+                          it, or override the write checks"
                     .into(),
             }),
         ),
@@ -367,9 +373,9 @@ fn built() -> Value {
                 ids: vec!["123456789".into(), "987654321".into()],
                 reason: DeleteRefusalReason::NotAtRest,
                 message: "/copies/a/master.db looks in use: its folder holds master.db-journal, \
-                          the database's SQLite sidecar files (something has it open, or stopped \
-                          without closing it): close the program that has it open, or \
-                          override the write checks"
+                          the database's SQLite sidecar files, and it is open by sqlite3 (pid \
+                          4121): close the program that has it open, or override the write \
+                          checks"
                     .into(),
             }),
         ),

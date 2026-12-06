@@ -1,15 +1,17 @@
 //! The library check (`docs/library.md`, *Library check*): is a library
 //! in use, does it open, and is its file consistent, in one call and one
 //! serialisable outcome, with the programs running that a write would be
-//! refused for. Read only: it lists the folder, opens a private copy as
-//! every library read does, lists the folder again and reads the process
-//! list.
+//! refused for and, for a library in use, the programs that have it open.
+//! Read only: it lists the folder, opens a private copy as every library
+//! read does, lists the folder again, reads the process list, and for a
+//! library in use looks for its holders.
 
 use std::fs;
 use std::path::Path;
 
 use super::apps::apps_running;
 use super::copy::LibraryCopy;
+use super::holders;
 use super::in_use::{library_in_use, PROCESS_CHECK};
 use super::model::{InUse, LibraryCheck, LibraryOptions, LibraryProvenance, RunningApp};
 use super::open::guard;
@@ -48,7 +50,13 @@ const LINK_MESSAGE: &str =
 ///    it is not empty, unless the caller overrides the write checks. A
 ///    panic in it is caught: `apps_running` empty, `apps_running_error`
 ///    says why, and the check goes on.
-/// 6. **Intact**: [`LibraryCopy::quick_check`] on that copy. `intact` is
+/// 6. **Holders**: when `in_use` found sidecar files, the programs of this
+///    user on this machine that have the database or one of them open
+///    (`holders`: `/proc` on Linux, `lsof` on macOS). Not looked for
+///    otherwise (a program running alone does not look). A look that fails
+///    is `holders` `None` with `holders_error`; it never stops the check.
+///    Reported only, like the programs running.
+/// 7. **Intact**: [`LibraryCopy::quick_check`] on that copy. `intact` is
 ///    whether it said `ok`; any SQLite error on the copy that stops the
 ///    check itself is `intact: false` with the `error` (a page that no
 ///    longer decrypts is the usual cause).
@@ -62,7 +70,7 @@ const LINK_MESSAGE: &str =
 ///
 /// `at_rest_and_intact` is the one verdict: both listings ran and found
 /// nothing, and `quick_check` said `ok`. A program running does not change
-/// it. `holders` is always `None` in this version.
+/// it, and neither do the holders.
 ///
 /// Never fails as a call: every failure is in the outcome. Nothing is
 /// written but the private copy's temp folder, removed before it returns.
@@ -98,6 +106,16 @@ fn check_with(
         Ok(apps) => (apps, None),
         Err(e) => (Vec::new(), Some(e.info())),
     };
+    let (holders, holders_error) = match &in_use {
+        Some(InUse {
+            in_use: true,
+            files,
+        }) => match holders::look(master_db, files) {
+            Ok(found) => (Some(found), None),
+            Err(error) => (None, Some(error)),
+        },
+        _ => (None, None),
+    };
     let mut check = LibraryCheck {
         schema_version: LIBRARY_SCHEMA_VERSION,
         source: master_db.display().to_string(),
@@ -106,7 +124,8 @@ fn check_with(
         in_use_error,
         apps_running,
         apps_running_error,
-        holders: None,
+        holders,
+        holders_error,
         opened: false,
         error: None,
         tracks: None,
@@ -238,6 +257,10 @@ mod tests {
         assert!(check.opened);
         assert_eq!(check.intact, Some(true));
         assert!(!check.at_rest_and_intact);
+        // In use: the holders were looked for, and nothing holds the
+        // files (the check's own copy is a private one).
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert_eq!((check.holders, check.holders_error), (Some(vec![]), None));
 
         // Nothing before the copy; a companion only after it.
         fs::remove_file(dir.path().join("master.db-journal")).unwrap();

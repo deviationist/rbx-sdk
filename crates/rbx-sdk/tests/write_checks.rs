@@ -5,10 +5,12 @@
 //! read-back with the override. The held connection is tried in this
 //! process and in another one (this test binary run again as
 //! `helper_holds_a_copy_open`), so SQLite's locks across processes are
-//! proved too. Feature `write`; every library and every audio file is
-//! generated in a temp folder. The add's second check is in
-//! `src/library/edit/add.rs`; the real process check is
-//! `write_checks_apps.rs`.
+//! proved too, and the holders: the program that has the copy open named,
+//! with its pid, in `write_checks`, the refusals and `overridden_checks`.
+//! Feature `write`; every library and every audio file is generated in a
+//! temp folder. The add's second check is in `src/library/edit/add.rs`; the
+//! real process check is `write_checks_apps.rs`; the holders' sources are
+//! tested in `src/library/holders/`.
 #![cfg(feature = "write")]
 #![allow(
     clippy::unwrap_used,
@@ -33,7 +35,8 @@ use edit_common::{
 use rbx_sdk::testing::{with_apps_running, LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::{
     write_checks, AccessMode, AddOutcome, AddTrackOptions, DeleteOutcome, DeleteTracksOptions,
-    EditField, EditOutcome, EditTrackOptions, ErrorInfo, LibraryError, RunningApp, WriteChecks,
+    EditField, EditOutcome, EditTrackOptions, ErrorInfo, Holder, LibraryError, RunningApp,
+    WriteChecks,
 };
 
 /// The track the edits change.
@@ -253,11 +256,41 @@ impl Write {
     }
 }
 
-fn sidecars(names: &[&str]) -> WriteChecks {
+/// What the checks find for sidecar files `names` that `holders` have open
+/// (none: orphaned): the holders are looked for, since the files were
+/// found.
+fn sidecars(names: &[&str], holders: Vec<Holder>) -> WriteChecks {
     WriteChecks {
         sidecars: names.iter().map(ToString::to_string).collect(),
+        holders: Some(holders),
         ..WriteChecks::default()
     }
+}
+
+/// This test binary's file name: a process's name as the system gives it
+/// is this, or the start of it (Linux keeps 15 bytes).
+fn binary_name() -> String {
+    std::env::current_exe()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The one holder `found` names: `pid`, under this test binary's name.
+fn one_holder(found: &WriteChecks, pid: u32) -> Holder {
+    let holders = found.holders.clone().expect("holders looked for");
+    assert_eq!(found.holders_error, None);
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    let holder = holders[0].clone();
+    assert_eq!(holder.pid, pid, "{holders:?}");
+    assert!(
+        !holder.name.is_empty() && binary_name().starts_with(&holder.name),
+        "{holder:?} is not {}",
+        binary_name()
+    );
+    holder
 }
 
 /// Upstream's read-write open of the copy, kept: another program that has
@@ -321,18 +354,19 @@ fn orphaned_sidecar_files_refuse_and_the_override_writes() {
         let message = write.call(&t, false).refused("not_at_rest");
         assert!(
             message.contains("holds master.db-shm, master.db-wal")
+                && message.contains("no program of yours on this machine has it open")
                 && message.contains("override the write checks"),
             "{write:?}: {message}"
         );
         assert_eq!(t.master(), before, "{write:?}: nothing written");
         assert!(t.folder_has("master.db-wal") && t.folder_has("master.db-shm"));
         let found = with_apps_running(&[], || write_checks(&t.lib.master)).unwrap();
-        assert_eq!(found, sidecars(&["master.db-shm", "master.db-wal"]));
+        assert_eq!(found, sidecars(&["master.db-shm", "master.db-wal"], vec![]));
 
         let found = write.call(&t, true).written();
         assert_eq!(
             found,
-            Some(sidecars(&["master.db-shm", "master.db-wal"])),
+            Some(sidecars(&["master.db-shm", "master.db-wal"], vec![])),
             "{write:?}"
         );
     }
@@ -351,8 +385,9 @@ fn a_program_running_refuses_and_the_override_writes() {
             with_apps_running(&agent, || write.call_sdk(&t, false)).refused("app_running");
         assert_eq!(
             message,
-            "rekordbox's agent is running on this machine and may have this library open: quit \
-             it, or override the write checks",
+            "rekordbox's agent is running on this machine and may have this library open, though \
+             no program of yours on this machine has it open now: quit it, or override the write \
+             checks",
             "{write:?}"
         );
         assert_eq!(t.master(), before, "{write:?}: nothing written");
@@ -369,6 +404,7 @@ fn a_program_running_refuses_and_the_override_writes() {
             found,
             Some(WriteChecks {
                 apps_running: agent.to_vec(),
+                holders: Some(vec![]),
                 ..WriteChecks::default()
             }),
             "{write:?}"
@@ -495,10 +531,10 @@ fn the_override_lifts_nothing_else() {
 }
 
 /// A real connection holding the copy open, the copy in WAL mode as
-/// rekordbox's is: refused `not_at_rest` without the override. With it the
-/// write goes ahead and the held connection then reads the change; the
-/// read-back records the sidecar files the held connection keeps, as a
-/// note, not a failure.
+/// rekordbox's is: refused `not_at_rest` without the override, naming this
+/// process. With it the write goes ahead and the held connection then reads
+/// the change; the read-back records the sidecar files the held connection
+/// keeps, as a note, not a failure, and the checks name this process.
 #[test]
 fn a_held_connection_refuses_and_the_override_writes_beside_it() {
     for write in WRITES {
@@ -506,16 +542,19 @@ fn a_held_connection_refuses_and_the_override_writes_beside_it() {
         wal_mode(&t);
         let held = hold(&t.lib);
         assert!(t.folder_has("master.db-wal") && t.folder_has("master.db-shm"));
+        let me = std::process::id();
         let message = write.call(&t, false).refused("not_at_rest");
         assert!(
-            message.contains("master.db-shm, master.db-wal"),
+            message.contains("master.db-shm, master.db-wal")
+                && message.contains(&format!("(pid {me})")),
             "{write:?}: {message}"
         );
 
-        let found = write.call(&t, true).written();
+        let found = write.call(&t, true).written().unwrap();
+        let holder = one_holder(&found, me);
         assert_eq!(
             found,
-            Some(sidecars(&["master.db-shm", "master.db-wal"])),
+            sidecars(&["master.db-shm", "master.db-wal"], vec![holder]),
             "{write:?}"
         );
         // The writer has closed; the held connection keeps the sidecar
@@ -696,15 +735,18 @@ fn another_process_holding_the_copy() {
         wal_mode(&t);
         let other = held_in_another_process(&t.lib, false);
         assert!(t.folder_has("master.db-wal") && t.folder_has("master.db-shm"));
+        let pid = other.child.id();
         let message = write.call(&t, false).refused("not_at_rest");
         assert!(
-            message.contains("master.db-shm, master.db-wal"),
+            message.contains("master.db-shm, master.db-wal")
+                && message.contains(&format!("(pid {pid})")),
             "{write:?}: {message}"
         );
-        let found = write.call(&t, true).written();
+        let found = write.call(&t, true).written().unwrap();
+        let holder = one_holder(&found, pid);
         assert_eq!(
             found,
-            Some(sidecars(&["master.db-shm", "master.db-wal"])),
+            sidecars(&["master.db-shm", "master.db-wal"], vec![holder]),
             "{write:?}"
         );
         assert!(t.folder_has("master.db-wal") && t.folder_has("master.db-shm"));
@@ -737,4 +779,63 @@ fn another_process_holding_the_copy() {
             "{write:?}"
         );
     }
+}
+
+/// The holders, end to end: another process holding the copy open (the
+/// helper above) is named with its pid by `write_checks`, in each write's
+/// `not_at_rest` refusal and, with the override, in `overridden_checks`.
+/// This process, holding the copy beside it, is named too. Once both let
+/// go, neither is: with the sidecar files gone the checks are clear and do
+/// not look; with a program running they look and find none. A holder
+/// never refuses by itself: with the override the write goes ahead.
+#[test]
+fn the_programs_holding_the_copy_are_named() {
+    let t = target();
+    wal_mode(&t);
+    let other = held_in_another_process(&t.lib, false);
+    let pid = other.child.id();
+    let found = with_apps_running(&[], || write_checks(&t.lib.master)).unwrap();
+    assert_eq!(found.sidecars, ["master.db-shm", "master.db-wal"]);
+    assert_eq!(found.apps_running, []);
+    let holder = one_holder(&found, pid);
+    for write in WRITES {
+        let message = write.call(&t, false).refused("not_at_rest");
+        assert!(
+            message.contains(&format!(
+                "the database's SQLite sidecar files, and it is open by {} (pid {pid}): close the \
+                 program that has it open, or override the write checks",
+                holder.name
+            )),
+            "{write:?}: {message}"
+        );
+        // With the override and a program running too: written, and both
+        // recorded, the holder with them.
+        let found = with_apps_running(&[RunningApp::Rbxport], || write.call_sdk(&t, true))
+            .written()
+            .unwrap();
+        assert_eq!(found.apps_running, [RunningApp::Rbxport]);
+        assert_eq!(one_holder(&found, pid), holder, "{write:?}");
+    }
+
+    // This process holding it as well: both, sorted by pid.
+    let held = hold(&t.lib);
+    let me = std::process::id();
+    let found = with_apps_running(&[], || write_checks(&t.lib.master)).unwrap();
+    let mut pids = vec![pid, me];
+    pids.sort_unstable();
+    assert_eq!(
+        found
+            .holders
+            .as_ref()
+            .map(|h| h.iter().map(|h| h.pid).collect::<Vec<_>>()),
+        Some(pids)
+    );
+    drop(held);
+
+    other.release();
+    assert!(!t.folder_has("master.db-wal") && !t.folder_has("master.db-shm"));
+    let found = with_apps_running(&[], || write_checks(&t.lib.master)).unwrap();
+    assert_eq!(found, WriteChecks::default(), "clear: not looked for");
+    let found = with_apps_running(&[RunningApp::Rbxport], || write_checks(&t.lib.master)).unwrap();
+    assert_eq!(found.holders, Some(vec![]), "{found:?}");
 }

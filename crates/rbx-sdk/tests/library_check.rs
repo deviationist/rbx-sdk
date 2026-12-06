@@ -397,12 +397,49 @@ fn the_check_reports_a_library_in_use_beside_its_integrity() {
     assert_eq!(check.quick_check, Some(vec!["ok".to_string()]));
     assert_eq!(check.intact, Some(true));
     assert!(!check.at_rest_and_intact, "intact, but in use");
+    // In use: the holders were looked for, and nothing holds the file.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert_eq!(
+        (check.holders.clone(), check.holders_error.clone()),
+        (Some(vec![]), None)
+    );
     assert_eq!(fs::read(&master).unwrap(), before);
     assert_eq!(
         fs::read(dir.path().join("master.db-wal")).unwrap(),
         b"",
         "the sidecar file is only read"
     );
+}
+
+/// The holders of a library in use: this process holding its sidecar file
+/// is named with its pid. At rest they are not looked for, even with a
+/// file held open or a program running.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_check_names_the_programs_holding_a_library_in_use() {
+    let (dir, master) = fixture(&LibrarySpec::default());
+    let wal = dir.path().join("master.db-wal");
+    fs::write(&wal, b"").unwrap();
+    let me = std::process::id();
+    let held = fs::File::open(&wal).unwrap();
+    let check = with_apps_running(&[], || check_library(&master, &options()));
+    let holders = check.holders.unwrap();
+    assert!(
+        holders.iter().any(|h| h.pid == me && !h.name.is_empty()),
+        "{holders:?}"
+    );
+    assert_eq!(check.holders_error, None);
+    assert!(!check.at_rest_and_intact);
+    drop(held);
+    fs::remove_file(&wal).unwrap();
+
+    let held = fs::File::open(&master).unwrap();
+    let check = with_apps_running(&[RunningApp::Rbxport], || {
+        check_library(&master, &options())
+    });
+    assert!(check.at_rest_and_intact, "{check:?}");
+    assert_eq!((check.holders, check.holders_error), (None, None));
+    drop(held);
 }
 
 /// A folder laid out as rekordbox's own (its playlist files, its other

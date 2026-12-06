@@ -160,13 +160,14 @@ version stays 1. The library surface gained the library check
 additive, and the library version stays 1. It then gained the colour choice
 (`LibraryCopy::colors`), a new type, so additive too: the version stays 1.
 The write checks added to both surfaces, and narrowed one list. The library
-surface gained `apps_running`, `apps_running_error` and `holders` on the
-library check (a check written before them reads with `apps_running` empty
-and the other two `null`)
-and the write checks' `WriteChecks`, a new type; and `in_use.files` now
-holds the database's own sidecar files only, where it also held another
-database's sidecar files and rekordbox's other library files. No field is
-renamed, removed or retyped, so the library version stays 1. The edit
+surface gained `apps_running`, `apps_running_error`, `holders` and
+`holders_error` on the library check (a check written before them reads
+with `apps_running` empty and the others `null`) and the write checks'
+`WriteChecks`, a new type (its `holders_error` likewise reads as `null`
+when missing); and `in_use.files` now holds the database's own sidecar
+files only, where it also held another database's sidecar files and
+rekordbox's other library files. No field is renamed, removed or retyped,
+so the library version stays 1. The edit
 surface gained `overridden_checks` on `added`, `edited` and `deleted` (an
 optional field: an outcome written before it reads with it `null`) and the
 reason `app_running`; `not_at_rest` keeps its name and narrows with the
@@ -410,7 +411,8 @@ nothing to say is `null`. The rules behind each field are in `library.md`
 | `in_use_error` | object or `null` | `{ kind, message }`: the first listing that failed (`not_found`, `unreadable`), or `refused` when `master_db` is a symlink or (on unix) has more than one hard link |
 | `apps_running` | array of strings | the programs running on this machine that a write is refused for: `rekordbox`, `rekordbox_agent`, `rbxport` (sorted; the set may grow); `[]` for none. Not part of the verdict |
 | `apps_running_error` | object or `null` | `{ kind, message }`: why the programs running are not known (`internal`: the process check panicked), `apps_running` then `[]`; `null` when it ran |
-| `holders` | array of objects or `null` | `{ pid, name }` per program of this user on this machine that has the database or a sidecar file open, sorted by pid; `null` when not looked for. Always `null` in this version |
+| `holders` | array of objects or `null` | `{ pid, name }` per program of this user on this machine that has the database or a sidecar file open, sorted by pid, each pid once; looked for only when `in_use` found sidecar files; `[]` when none was found; `null` when not looked for or the look failed. Not part of the verdict |
+| `holders_error` | object or `null` | `{ kind, message }`: why `holders` is `null` though `in_use` found sidecar files: the look failed (`unreadable`; `not_found` when macOS's `lsof` is missing; `unsupported` off Linux and macOS; `internal` when it panicked); `null` otherwise |
 | `opened` | bool | the private copy was made, decrypted and loaded |
 | `error` | object or `null` | `{ kind, message }`. With `opened` false, why the copy did not open: `not_found`, `unreadable` (a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails), `refused` (the installed library), `internal` (a failure inside the SDK or upstream). With `opened` true, why `quick_check` could not run |
 | `tracks` | integer or `null` | the live tracks; `null` when the copy did not open |
@@ -423,7 +425,8 @@ nothing to say is `null`. The rules behind each field are in `library.md`
 { "schema_version": 1, "source": "master-copy.db", "at_rest_and_intact": false,
   "in_use": { "in_use": true, "files": ["master.db-shm", "master.db-wal"] },
   "in_use_error": null, "apps_running": ["rekordbox_agent"],
-  "apps_running_error": null, "holders": null,
+  "apps_running_error": null,
+  "holders": [{ "pid": 4121, "name": "sqlitebrowser" }], "holders_error": null,
   "opened": true, "error": null,
   "tracks": 12, "unaddressable_tracks": 1,
   "quick_check": ["*** in database main ***", "Page 42: never used",
@@ -435,7 +438,7 @@ nothing to say is `null`. The rules behind each field are in `library.md`
   "in_use_error": { "kind": "not_found",
                     "message": "not found: cannot list the folder of gone/master.db: No such file or directory (os error 2)" },
   "apps_running": [], "apps_running_error": null, "holders": null,
-  "opened": false,
+  "holders_error": null, "opened": false,
   "error": { "kind": "not_found", "message": "not found: gone/master.db" },
   "tracks": null, "unaddressable_tracks": null, "quick_check": null,
   "intact": null,
@@ -452,11 +455,18 @@ Every field is always present.
 |---|---|---|
 | `sidecars` | array of strings | tier 1: the database's own `-wal`, `-shm`, `-journal` in its folder, sorted (the in-use read's `files`) |
 | `apps_running` | array of strings | tier 2: `rekordbox`, `rekordbox_agent`, `rbxport` running on this machine, sorted; `[]` for none |
-| `holders` | array of objects or `null` | `{ pid, name }` per program of this user on this machine that has the database or a sidecar file open, sorted by pid; `[]` when none was found; `null` when not looked for or the look failed. Always `null` in this version |
+| `holders` | array of objects or `null` | `{ pid, name }` per program of this user on this machine that has the database or a sidecar file open, sorted by pid, each pid once (`name` as the system gives it: on Linux the kernel's 15 bytes; control characters shown as `?`); looked for only when a tier found something; `[]` when none was found; `null` when not looked for (nothing found) or the look failed |
+| `holders_error` | object or `null` | `{ kind, message }`: why `holders` is `null` though a tier found something (the kinds as in the library check's `holders_error`); `null` otherwise. Missing from an object written before it: read as `null` |
 
 ```json
 { "sidecars": ["master.db-shm", "master.db-wal"],
-  "apps_running": ["rekordbox_agent"], "holders": null }
+  "apps_running": ["rekordbox_agent"],
+  "holders": [{ "pid": 4121, "name": "sqlitebrowser" }], "holders_error": null }
+{ "sidecars": [], "apps_running": ["rekordbox_agent"], "holders": [],
+  "holders_error": null }
+{ "sidecars": ["master.db-wal"], "apps_running": [], "holders": null,
+  "holders_error": { "kind": "not_found",
+                     "message": "not found: cannot run /usr/sbin/lsof: No such file or directory (os error 2)" } }
 ```
 
 ## Edits
@@ -504,7 +514,7 @@ neither refuses with the override.
 | `length_sec` | integer | `djmdContent.Length`, read back |
 | `beats`, `first_beat_ms` | integer or `null` | the grid written; `null` for the row alone |
 | `artwork_path` | string or `null` | `ImagePath`: the local file's embedded artwork as the import filed it |
-| `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders }` (*Write checks*), the first check's, the add's second check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
+| `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders, holders_error }` (*Write checks*; the holders are those the checks found, the read-back does not look for them), the first check's, the add's second check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
 
 ```json
 { "status": "added", "schema_version": 1,
@@ -558,7 +568,7 @@ shows, and after the edit what `after` shows (`tests/edit_track.rs`).
 | `stored_path` | string | `FolderPath` as stored |
 | `local_path` | string | the library path through the path map, as the library reads give it |
 | `mapped` | bool, absent | whether a pair of the map matched; absent when no map is set, as in the library reads |
-| `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders }` (*Write checks*), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
+| `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders, holders_error }` (*Write checks*; the holders are those the check found, the read-back does not look for them), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
 
 ```json
 { "status": "edited", "schema_version": 1, "id": "123456789",
@@ -568,7 +578,9 @@ shows, and after the edit what `after` shows (`tests/edit_track.rs`).
   "stored_path": "/Volumes/Music/set/click 120.aiff",
   "local_path": "/local/music/set/click 120.aiff", "mapped": true,
   "overridden_checks": { "sidecars": ["master.db-shm", "master.db-wal"],
-                         "apps_running": [], "holders": null } }
+                         "apps_running": [],
+                         "holders": [{ "pid": 4121, "name": "sqlitebrowser" }],
+                         "holders_error": null } }
 ```
 
 ### Delete outcome
@@ -592,7 +604,7 @@ One per `delete_tracks` call; `status` is `deleted`, `refused` or `failed`.
 | `tracks` | array | the tracks removed, in input order, each once; empty when none of the ids was a live track |
 | `not_found` | array of strings | the ids given that are not live tracks (and those that are not a number in their own decimal spelling), in input order, each once: passed over, as upstream passes them over |
 | `rows` | integer | the rows upstream's removal changed: the tracks and their playlist entries (the renumbered entries are not counted) |
-| `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders }` (*Write checks*), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
+| `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders, holders_error }` (*Write checks*; the holders are those the check found, the read-back does not look for them), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
 
 Each track:
 

@@ -493,7 +493,10 @@ pub struct Holder {
 /// ([`write_checks`](super::write_checks)): the database's own sidecar
 /// files (tier 1) and the programs running (tier 2). Either one refuses a
 /// write unless the caller overrides the write checks
-/// (`docs/library-edits.md`, *The target and the write checks*).
+/// (`docs/library-edits.md`, *The target and the write checks*). When
+/// either found something, the programs that have the file open
+/// (`holders`, `docs/library.md`, *Holders*), which refuse nothing by
+/// themselves.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct WriteChecks {
@@ -505,10 +508,21 @@ pub struct WriteChecks {
     /// sorted. A running program does not say which library it has open.
     pub apps_running: Vec<RunningApp>,
     /// The programs of this user on this machine that have the database or
-    /// one of its sidecar files open, sorted by pid; `[]` when none was
-    /// found, `None` when they were not looked for or the look failed.
-    /// This version never looks: always `None`.
+    /// one of its sidecar files open, sorted by pid, each once: on Linux
+    /// from `/proc`, on macOS from `lsof`. Looked for only when a tier
+    /// found something. `[]` when none was found: the sidecar files may be
+    /// orphaned, or belong to a program on another machine. `None` when
+    /// they were not looked for (nothing found) or the look failed
+    /// (`holders_error` says why). A holder refuses nothing by itself.
     pub holders: Option<Vec<Holder>>,
+    /// Why `holders` is `None` although a tier found something: the look
+    /// failed (`unreadable`; `not_found` when macOS's `lsof` is missing;
+    /// `unsupported` off Linux and macOS; `internal` when it panicked).
+    /// `None` when the holders were looked up, or not looked for. It
+    /// refuses and allows nothing either. Missing from checks written
+    /// before it: read as `None`.
+    #[serde(default)]
+    pub holders_error: Option<ErrorInfo>,
 }
 
 impl WriteChecks {
@@ -520,7 +534,9 @@ impl WriteChecks {
     }
 
     /// `other` added: each list merged, sorted, each name, program and
-    /// holder once. Holders stay `None` only when neither has looked.
+    /// holder once. Holders stay `None` only when no look found them; then
+    /// the first look's failure, if any, says why. Once some are known,
+    /// `holders_error` is `None`.
     #[cfg(any(test, feature = "write"))]
     pub(crate) fn merge(&mut self, other: WriteChecks) {
         self.sidecars.extend(other.sidecars);
@@ -533,7 +549,12 @@ impl WriteChecks {
             let holders = self.holders.get_or_insert_with(Vec::new);
             holders.extend(found);
             holders.sort();
-            holders.dedup();
+            holders.dedup_by_key(|holder| holder.pid);
+        }
+        if self.holders.is_some() {
+            self.holders_error = None;
+        } else if self.holders_error.is_none() {
+            self.holders_error = other.holders_error;
         }
     }
 }
@@ -578,10 +599,17 @@ pub struct LibraryCheck {
     #[serde(default)]
     pub apps_running_error: Option<ErrorInfo>,
     /// The programs of this user on this machine that hold the database or
-    /// one of its sidecar files, as in [`WriteChecks::holders`]. This
-    /// version never looks: always `None`.
+    /// one of its sidecar files, as in [`WriteChecks::holders`]. Looked for
+    /// only when `in_use` found sidecar files (not for a program running
+    /// alone): `None` otherwise, or when the look failed
+    /// (`holders_error`). Not part of the verdict.
     #[serde(default)]
     pub holders: Option<Vec<Holder>>,
+    /// Why `holders` is `None` although `in_use` found sidecar files, as
+    /// in [`WriteChecks::holders_error`]. Missing from a check written
+    /// before it: read as `None`.
+    #[serde(default)]
+    pub holders_error: Option<ErrorInfo>,
     /// The private copy was made, decrypted and loaded.
     pub opened: bool,
     /// Why the check stopped: when `opened` is false, why the copy did not
