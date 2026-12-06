@@ -747,6 +747,12 @@ tier on its own, and every OS runs the same code:
   the number of processes on the machine, and every write call pays it (an
   add twice), so a run of many edits pays it per call.
 
+Each program has two names. `RunningApp::as_str()` (and `Display`) gives
+the JSON's `snake_case` name; `RunningApp::label()` gives it in words, as
+the SDK's messages name it: `rekordbox`, `rekordbox's agent`, `rbxport`. A
+consumer that names a program in its own messages uses `label()`, so its
+words stay those of the SDK.
+
 The `testing` module (feature `test-support`) has
 `testing::with_apps_running(apps, f)`: within `f`, on that thread only, the
 process check answers `apps` instead of reading the process list, so a

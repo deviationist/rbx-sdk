@@ -102,9 +102,13 @@ notify() {
 
 # pin_rewrite <tree> <upstream-git-dir> tag|rev <value>
 # The one place the upstream pin is rewritten. Sets every rbl-* dependency in
-# <tree>/Cargo.toml, UPSTREAM_TAG in version.rs, and rust-toolchain.toml from
-# upstream at <value>. Everything is built and checked in a staging directory
-# first; the tree is written only when all of it is valid.
+# <tree>/Cargo.toml, UPSTREAM_TAG in version.rs, and the channel line of
+# <tree>/rust-toolchain.toml to upstream's at <value>. The rest of that file
+# stays ours (its comment is the SDK's own). Its other settings (profile,
+# components, targets, ...) must equal upstream's, comments and spacing
+# aside: if they differ, it fails and shows the difference, and a person
+# decides whether ours follows. Everything is built and checked in a staging
+# directory first; the tree is written only when all of it is valid.
 pin_rewrite() {
   local stage rc=0
   stage=$(mktemp -d) || return 1
@@ -133,8 +137,31 @@ _pin_rewrite() {
     log "pin_rewrite: no rbl-* git dependency in $manifest"
     return 1
   fi
-  if ! git -C "$gitdir" show "$value:rust-toolchain.toml" >"$stage/toolchain" 2>/dev/null; then
+  local toolchain=$tree/rust-toolchain.toml channel
+  if [ ! -f "$toolchain" ]; then
+    log "pin_rewrite: no rust-toolchain.toml in $tree"
+    return 1
+  fi
+  if ! git -C "$gitdir" show "$value:rust-toolchain.toml" >"$stage/upstream-toolchain" 2>/dev/null; then
     log "pin_rewrite: upstream has no rust-toolchain.toml at $value"
+    return 1
+  fi
+  channel=$(_toolchain_channel "$stage/upstream-toolchain" "upstream's rust-toolchain.toml at $value") || return 1
+  _toolchain_channel "$toolchain" "our rust-toolchain.toml" >/dev/null || return 1
+  _toolchain_settings "$toolchain" >"$stage/ours.settings"
+  _toolchain_settings "$stage/upstream-toolchain" >"$stage/upstream.settings"
+  if ! cmp -s "$stage/ours.settings" "$stage/upstream.settings"; then
+    log "pin_rewrite: upstream's rust-toolchain.toml at $value differs from ours beyond the channel" \
+      "(comments and spacing aside). Only the channel is copied: a person decides whether ours" \
+      "follows (docs/upstream-tracking.md, *The toolchain file*). The difference:"
+    diff -u --label "ours" --label "upstream's at $value" \
+      "$stage/ours.settings" "$stage/upstream.settings" >&2 || true
+    return 1
+  fi
+  sed -E "s/^([[:space:]]*channel[[:space:]]*=[[:space:]]*\")[^\"]*\"/\1$channel\"/" \
+    "$toolchain" >"$stage/toolchain"
+  if [ "$(_toolchain_channel "$stage/toolchain" "the rewritten rust-toolchain.toml")" != "$channel" ]; then
+    log "pin_rewrite: the channel line of $toolchain was not rewritten to '$channel'"
     return 1
   fi
   sed -E "/^rbl-[a-z0-9-]+ *=.*git *=/ s/([ ,{])(tag|rev) = \"[^\"]*\"/\1$kind = \"$value\"/" \
@@ -152,7 +179,35 @@ _pin_rewrite() {
   # All valid: write.
   cat "$stage/manifest" >"$manifest"
   cat "$stage/version" >"$version"
-  cat "$stage/toolchain" >"$tree/rust-toolchain.toml"
+  cat "$stage/toolchain" >"$toolchain"
+}
+
+# _toolchain_channel <file> <whose>: prints the value of the one
+# `channel = "..."` line of a rust-toolchain.toml. Fails, naming <whose>, when
+# there is none, more than one, or an odd value.
+_toolchain_channel() {
+  local chans n
+  chans=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' "$1") || return 1
+  n=$(grep -c . <<<"$chans" || true)
+  if [ "$n" -ne 1 ]; then
+    log "pin_rewrite: $2 has $n channel = \"...\" lines, not one"
+    return 1
+  fi
+  if ! [[ $chans =~ ^[A-Za-z0-9._-]+$ ]]; then
+    log "pin_rewrite: odd channel '$chans' in $2"
+    return 1
+  fi
+  printf '%s\n' "$chans"
+}
+
+# _toolchain_settings <file>: what a rust-toolchain.toml sets besides the
+# channel, one line each, in its order. Dropped: comment lines, a comment
+# after a value (a `#` with no quote after it, so never one inside a string),
+# blank lines, and the spacing around `=` and at either end of a line.
+_toolchain_settings() {
+  sed -E -e 's/^[[:space:]]*#.*//' -e "s/#[^\"']*\$//" \
+    -e 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]*=[[:space:]]*/ = /' \
+    -e '/^channel = /d; /^$/d' "$1"
 }
 
 # pin_of <tree>: prints "<tag|rev> <value>" of the first rbl-* pin.

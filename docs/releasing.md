@@ -379,7 +379,10 @@ logged-in `gh`:
 3. The nightly canary builds the SDK against it and runs the golden tests;
    mail on a clean tag or a change.
 4. CHANGED is judged by a person; `scripts/bump-upstream.sh <tag>` moves the
-   pin on `chore/upstream-<tag>` and never pushes.
+   pin on `chore/upstream-<tag>` and never pushes. Of upstream's toolchain
+   file it takes the channel only; any other setting upstream changed stops
+   it for a person to decide (`docs/upstream-tracking.md`, *The toolchain
+   file*), so the file the consumers copy keeps the SDK's comment.
 5. A person pushes the branch, opens the PR and merges it.
 6. The version PR, by hand (section 1). Merge it.
 7. `make release-tag VERSION=<x.y.z>`: the annotated tag on the merge commit.
