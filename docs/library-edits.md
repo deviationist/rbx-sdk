@@ -44,7 +44,7 @@ reads the process list), in this order, after read-only mode (*Access*):
    (`not_at_rest`). A listing of the folder, taken before any stat (a
    network file system can answer a stat from a stale cache), that holds
    the file name given plus `-wal`, `-shm` or `-journal`, of any size, the
-   names compared ignoring case. rekordbox's database is in WAL mode, and so
+   names compared in Unicode NFC and ignoring case. rekordbox's database is in WAL mode, and so
    is a copy of it, so while any connection has it open its `-wal` and
    `-shm` are beside it: rekordbox, rbxport, an SQL client, a script. A
    program that stopped without closing the file can leave them behind,
@@ -70,7 +70,7 @@ reads the process list), in this order, after read-only mode (*Access*):
 
 | Reason | When |
 |---|---|
-| `not_at_rest` | tier 1: the folder holds the database's own sidecar files. The message names them: "`<master_db>` looks in use: its folder holds master.db-shm, master.db-wal, the database's SQLite sidecar files (something has it open, or stopped without closing it): close it, or override the write checks" |
+| `not_at_rest` | tier 1: the folder holds the database's own sidecar files. The message names them: "`<master_db>` looks in use: its folder holds master.db-shm, master.db-wal, the database's SQLite sidecar files (something has it open, or stopped without closing it): close the program that has it open, or override the write checks" |
 | `target_unsafe` | the target is not a plain copy the caller owns (step 2) |
 | `app_running` | tier 2: a program running. The message names each one found: "rekordbox is running on this machine and may have this library open: quit it, or override the write checks" (`rekordbox's agent`, `rbxport` likewise; "rekordbox and rbxport are running ... quit them, ...") |
 
@@ -136,6 +136,15 @@ first (`write_checks` gives what to show).
   file as any program would: SQLite applies the changes a `-wal` holds and
   rolls back the transaction a hot `-journal` holds, then the write goes
   on. A program that closes the file last removes the `-wal` and `-shm`.
+- **That happens when the writer opens, before the call's own later
+  refusals.** With the override, opening upstream's writer can fold an
+  orphaned `-wal` into `master.db` (when it closes as the last connection)
+  or roll back a hot `-journal`, and the call may then still refuse
+  (`already_in_library` at an add's step 7, `not_found` at an edit's step
+  4). So "every refusal is made before anything is written" holds for the
+  database's content, as SQLite reads it, not for the bytes of
+  `master.db`. Without the override the sidecar files refuse the call
+  before the writer opens, and nothing is opened for writing.
 - The read-back's private copy includes the `-wal` (`library.md`, *The
   copy rule*), so it sees the committed change. A copy taken while the
   other program writes may be torn, which fails the read-back (`failed`,
@@ -153,6 +162,12 @@ first (`write_checks` gives what to show).
   writes, and lists the folder again after.
 - Which program has the file open: `holders` is always `null` in this
   version.
+- A database renamed while another program has it open: that program's
+  sidecar files keep the old name, and the checks count only the sidecar
+  files of the name given. Do not rename a library file while it is open.
+- A thread counts as a program: on Linux the process list also has each
+  thread under its own name, so a thread named `rbxport` or `rekordbox`
+  refuses a write (the safe direction).
 
 ### A library synced from the machine rekordbox runs on
 
@@ -256,10 +271,10 @@ refusal is made before it. From step 8 on, a failure is `failed` with
 7. The write checks again, by the same rules (`not_at_rest`,
    `target_unsafe`, `app_running`): the analysis since step 2 can take
    seconds. Then upstream's `Writer` on the copy. Upstream's drive
-   substitution, as it
-   computes it from where the copy sits on this machine, must be none
-   (`drive_substitution`); the stored path and the local path must not be in
-   the library by upstream's own lookup (`already_in_library`). The
+   substitution, as it computes it from where the copy sits on this
+   machine, must be none (`drive_substitution`); the stored path and the
+   local path must not be in the library by upstream's own lookup
+   (`already_in_library`). The
    `djmdKey` ids are noted.
 8. The import (`Writer::import_file` of the local path): the row, its
    artist, album, genre, label and key rows, the embedded artwork into the
@@ -279,8 +294,9 @@ refusal is made before it. From step 8 on, a failure is `failed` with
     not there.
 11. The writer is dropped. No sidecar file of the database (`-wal`,
     `-shm`, `-journal`) may remain; with the override, those left are
-    recorded in `overridden_checks` instead (*Read-back*). The read-back, through a fresh private copy: `quick_check`, the track's
-    details, its row (`row_snapshot`: stored path, file name, `Analysed`,
+    recorded in `overridden_checks` instead (*Read-back*). The read-back,
+    through a fresh private copy: `quick_check`, the track's details, its
+    row (`row_snapshot`: stored path, file name, `Analysed`,
     analysis path, key) and the files (`summarize_analysis`: sections as
     authored, `PPTH`, beat count, each file's bytes as written).
 12. `added`, with what was read back.

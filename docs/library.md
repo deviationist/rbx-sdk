@@ -571,8 +571,9 @@ still works (doc-hidden and deprecated).
 `library_in_use(master_db)` lists the folder `master_db` is in (`.` for a
 bare name) and gives `InUse { in_use, files }`: the database's own SQLite
 sidecar files in it, sorted, and whether there are any. They are the file
-name given plus `-wal`, `-shm` or `-journal`, of any size, compared
-ignoring case. Something has the database open, or a program stopped
+name given plus `-wal`, `-shm` or `-journal`, of any size, compared in
+Unicode NFC and ignoring case (so a name a file system gives in NFD
+matches). Something has the database open, or a program stopped
 without closing it and left them, orphaned: rekordbox's database is in WAL
 mode, and so is a copy of it, so while any connection has it open (rekordbox,
 rbxport, an SQL client, a script) its `-wal` and `-shm` are beside it. A
@@ -640,7 +641,8 @@ opens the copy; the path map plays no part. It runs in this order:
 5. **Programs running**: `apps_running()` (*Write checks*): rekordbox, its
    agent or rbxport running on this machine. Reported only: the verdict
    does not look at it, but a write is refused while it is not empty,
-   unless the caller overrides the write checks.
+   unless the caller overrides the write checks. A panic in it is caught
+   (`apps_running_error`), and the check goes on.
 6. **Intact**: `quick_check` on that copy, when it opened.
 
 The open goes ahead for a library in use. Reading one is safe (the source
@@ -665,6 +667,7 @@ The outcome, field by field (the JSON types are in `json-shape.md`,
 | `in_use` | the two listings together (steps 1 and 4); `null` when the answer is not known: a listing failed and the other found nothing, or `master_db` is a link |
 | `in_use_error` | the first listing that failed (`not_found`, `unreadable`), or `refused` for a link; else `null` |
 | `apps_running` | step 5: the programs running, sorted (`rekordbox`, `rekordbox_agent`, `rbxport`); `[]` for none. Not part of the verdict |
+| `apps_running_error` | why step 5 could not run (`internal`: the process check panicked); `apps_running` is then `[]`. `null` when it ran |
 | `holders` | the programs of this user on this machine that hold the database or a sidecar file, as in `write_checks`; always `null` in this version |
 | `opened` | step 3 made, decrypted and loaded the copy |
 | `error` | `opened` false: why the copy did not open (`not_found`; `unreadable` for a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails; `refused` for the installed library; `internal` for a failure inside the SDK or upstream). `opened` true: why `quick_check` could not run. `null` when both ran |
@@ -674,7 +677,8 @@ The outcome, field by field (the JSON types are in `json-shape.md`,
 
 A head decides on `at_rest_and_intact` and reports the rest: which files
 showed the library in use, the programs running, why a listing failed, why
-the copy did not open, SQLite's lines. No exit code follows from the outcome in the SDK.
+the copy did not open, SQLite's lines. No exit code follows from the
+outcome in the SDK.
 `tests/library_check.rs` proves the verdict false for a library in use, a
 link, a folder that can be passed through but not listed (mode 0311), a copy
 that did not open and a copy with problems; and true for a folder with
@@ -700,7 +704,10 @@ would find them now.
 
 `WriteChecks::is_clear()` is true when neither tier found anything; holders
 refuse nothing by themselves. A folder that cannot be listed is `not_found`
-when it is not there, else `unreadable`, as for `library_in_use`. The answer
+when it is not there, else `unreadable`, as for `library_in_use`; a process
+check that panics is `internal`. In a write call such a panic fails it
+closed (`failed`, `internal`, `library_changed: false`), with or without
+the override. The answer
 is the moment of the call: a write checks again (an add twice), and its
 outcome's `overridden_checks` says what it found.
 
@@ -718,7 +725,11 @@ tier on its own, and every OS runs the same code:
   `sysinfo` process list, and a process named exactly `rbxport` or
   `rbxport.exe`, compared lowercased (`rbxport-helper` is not rbxport).
 - It sees this machine's processes only, and says nothing of which library
-  a program has open. Neither rekordbox program runs on Linux, so there it
+  a program has open. On Linux the process list (upstream's `sysinfo`
+  call) also has each thread under its own name, so a thread named
+  `rbxport` or `rekordbox` counts as that program: the safe direction.
+- `apps_running()` itself does not catch a panic in the process list;
+  `write_checks`, `check_library` and the write calls do. Neither rekordbox program runs on Linux, so there it
   finds nothing unless a process has one of those names
   (`tests/write_checks_apps.rs` starts one under each name).
 - One call reads the process list twice on Linux (upstream's rule, then

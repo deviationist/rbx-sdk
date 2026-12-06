@@ -160,8 +160,9 @@ version stays 1. The library surface gained the library check
 additive, and the library version stays 1. It then gained the colour choice
 (`LibraryCopy::colors`), a new type, so additive too: the version stays 1.
 The write checks added to both surfaces, and narrowed one list. The library
-surface gained `apps_running` and `holders` on the library check (a check
-written before them reads with `apps_running` empty and `holders` `null`)
+surface gained `apps_running`, `apps_running_error` and `holders` on the
+library check (a check written before them reads with `apps_running` empty
+and the other two `null`)
 and the write checks' `WriteChecks`, a new type; and `in_use.files` now
 holds the database's own sidecar files only, where it also held another
 database's sidecar files and rekordbox's other library files. No field is
@@ -408,6 +409,7 @@ nothing to say is `null`. The rules behind each field are in `library.md`
 | `in_use` | object or `null` | `{ in_use, files }`, the two listings (before and after the copy) together: `in_use` (bool) is whether `files` (array of strings, sorted, once each) is not empty, the database's own SQLite sidecar files (the file name given plus `-wal`, `-shm` or `-journal`; nothing else in the folder counts); `null` when not known (a listing failed and the other found nothing, or `master_db` is a link) |
 | `in_use_error` | object or `null` | `{ kind, message }`: the first listing that failed (`not_found`, `unreadable`), or `refused` when `master_db` is a symlink or (on unix) has more than one hard link |
 | `apps_running` | array of strings | the programs running on this machine that a write is refused for: `rekordbox`, `rekordbox_agent`, `rbxport` (sorted; the set may grow); `[]` for none. Not part of the verdict |
+| `apps_running_error` | object or `null` | `{ kind, message }`: why the programs running are not known (`internal`: the process check panicked), `apps_running` then `[]`; `null` when it ran |
 | `holders` | array of objects or `null` | `{ pid, name }` per program of this user on this machine that has the database or a sidecar file open, sorted by pid; `null` when not looked for. Always `null` in this version |
 | `opened` | bool | the private copy was made, decrypted and loaded |
 | `error` | object or `null` | `{ kind, message }`. With `opened` false, why the copy did not open: `not_found`, `unreadable` (a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails), `refused` (the installed library), `internal` (a failure inside the SDK or upstream). With `opened` true, why `quick_check` could not run |
@@ -420,7 +422,8 @@ nothing to say is `null`. The rules behind each field are in `library.md`
 ```json
 { "schema_version": 1, "source": "master-copy.db", "at_rest_and_intact": false,
   "in_use": { "in_use": true, "files": ["master.db-shm", "master.db-wal"] },
-  "in_use_error": null, "apps_running": ["rekordbox_agent"], "holders": null,
+  "in_use_error": null, "apps_running": ["rekordbox_agent"],
+  "apps_running_error": null, "holders": null,
   "opened": true, "error": null,
   "tracks": 12, "unaddressable_tracks": 1,
   "quick_check": ["*** in database main ***", "Page 42: never used",
@@ -431,7 +434,8 @@ nothing to say is `null`. The rules behind each field are in `library.md`
   "in_use": null,
   "in_use_error": { "kind": "not_found",
                     "message": "not found: cannot list the folder of gone/master.db: No such file or directory (os error 2)" },
-  "apps_running": [], "holders": null, "opened": false,
+  "apps_running": [], "apps_running_error": null, "holders": null,
+  "opened": false,
   "error": { "kind": "not_found", "message": "not found: gone/master.db" },
   "tracks": null, "unaddressable_tracks": null, "quick_check": null,
   "intact": null,
