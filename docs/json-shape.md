@@ -391,8 +391,9 @@ nothing to say is `null`. The rules behind each field are in `library.md`
 |---|---|---|
 | `schema_version` | integer | `1` |
 | `source` | string | the `master.db` given |
-| `in_use` | object or `null` | `{ in_use, files }`: `in_use` (bool) is whether `files` (array of strings, sorted) is not empty, the names in the folder that mean a library in use; `null` when the folder could not be listed |
-| `in_use_error` | object or `null` | `{ kind, message }`: why the folder could not be listed (`not_found`, `unreadable`) |
+| `at_rest_and_intact` | bool | the verdict a head decides on: both listings of the folder ran and found nothing, and `quick_check` said `ok`. `false` for anything else |
+| `in_use` | object or `null` | `{ in_use, files }`, the two listings (before and after the copy) together: `in_use` (bool) is whether `files` (array of strings, sorted, once each) is not empty, the names that mean a library in use; `null` when not known (a listing failed and the other found nothing, or `master_db` is a link) |
+| `in_use_error` | object or `null` | `{ kind, message }`: the first listing that failed (`not_found`, `unreadable`), or `refused` when `master_db` is a symlink or (on unix) has more than one hard link |
 | `opened` | bool | the private copy was made, decrypted and loaded |
 | `error` | object or `null` | `{ kind, message }`. With `opened` false, why the copy did not open: `not_found`, `unreadable` (a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails), `refused` (the installed library), `internal` (a failure inside the SDK or upstream). With `opened` true, why `quick_check` could not run |
 | `tracks` | integer or `null` | the live tracks; `null` when the copy did not open |
@@ -402,7 +403,7 @@ nothing to say is `null`. The rules behind each field are in `library.md`
 | `provenance` | object | `sdk_version`, `upstream_tag` |
 
 ```json
-{ "schema_version": 1, "source": "master-copy.db",
+{ "schema_version": 1, "source": "master-copy.db", "at_rest_and_intact": false,
   "in_use": { "in_use": true, "files": ["master.db-wal", "masterPlaylists6.xml"] },
   "in_use_error": null, "opened": true, "error": null,
   "tracks": 12, "unaddressable_tracks": 1,
@@ -410,7 +411,8 @@ nothing to say is `null`. The rules behind each field are in `library.md`
                   "Page 43: never used"],
   "intact": false,
   "provenance": { "sdk_version": "<version>", "upstream_tag": "v1.11.0" } }
-{ "schema_version": 1, "source": "gone/master.db", "in_use": null,
+{ "schema_version": 1, "source": "gone/master.db", "at_rest_and_intact": false,
+  "in_use": null,
   "in_use_error": { "kind": "not_found",
                     "message": "not found: cannot list the folder of gone/master.db: No such file or directory (os error 2)" },
   "opened": false,

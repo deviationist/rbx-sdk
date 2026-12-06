@@ -420,18 +420,29 @@ pub struct InUse {
 
 /// What [`check_library`](super::check_library) found: whether the library
 /// is in use, whether it opened, and whether SQLite finds its file
-/// consistent. In the order the check runs: the folder's listing, the open,
-/// `quick_check`.
+/// consistent, with one verdict, `at_rest_and_intact`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LibraryCheck {
     pub schema_version: u32,
     /// The `master.db` given.
     pub source: String,
-    /// The folder's listing, taken first. `None` when the folder could not
-    /// be listed (`in_use_error` says why); the check goes on.
+    /// **The field a head decides on.** True only when both listings of
+    /// the folder ran and found nothing (`in_use` is at rest, with no
+    /// `in_use_error`) and `quick_check` said `ok` (`intact`). False for
+    /// anything else: in use, a folder that could not be listed, a link,
+    /// a copy that did not open, any problem `quick_check` found or an
+    /// error that stopped it.
+    pub at_rest_and_intact: bool,
+    /// The folder's two listings together, one before the copy and one
+    /// after: in use when either found a name, with the names of both,
+    /// sorted. `None` when it is not known: a listing failed and the other
+    /// found nothing, or `master_db` is a link (`in_use_error` says why).
     pub in_use: Option<InUse>,
-    /// Why the folder could not be listed.
+    /// The first listing that failed (`not_found`, `unreadable`), or
+    /// `refused` for a `master_db` that is a symlink or (on unix) has more
+    /// than one hard link: the listing would be of the link's folder, not
+    /// the file's. The check goes on either way.
     pub in_use_error: Option<ErrorInfo>,
     /// The private copy was made, decrypted and loaded.
     pub opened: bool,

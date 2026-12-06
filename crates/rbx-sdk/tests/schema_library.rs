@@ -352,6 +352,7 @@ fn check_at_rest() -> LibraryCheck {
     LibraryCheck {
         schema_version: V,
         source: "master-copy.db".into(),
+        at_rest_and_intact: true,
         in_use: Some(InUse {
             in_use: false,
             files: vec![],
@@ -371,6 +372,7 @@ fn check_at_rest() -> LibraryCheck {
 /// not a number.
 fn check_in_use_damaged() -> LibraryCheck {
     LibraryCheck {
+        at_rest_and_intact: false,
         in_use: Some(InUse {
             in_use: true,
             files: vec!["master.db-wal".into(), "masterPlaylists6.xml".into()],
@@ -390,6 +392,7 @@ fn check_in_use_damaged() -> LibraryCheck {
 /// `quick_check` itself.
 fn check_stopped() -> LibraryCheck {
     LibraryCheck {
+        at_rest_and_intact: false,
         error: Some(ErrorInfo {
             kind: ErrorKind::Unreadable,
             message: "unreadable: cannot read the library copy: SQL logic error".into(),
@@ -400,11 +403,29 @@ fn check_stopped() -> LibraryCheck {
     }
 }
 
+/// A symlink: refused for the in-use answer, its copy checked all the
+/// same.
+fn check_link() -> LibraryCheck {
+    LibraryCheck {
+        source: "elsewhere/master.db".into(),
+        at_rest_and_intact: false,
+        in_use: None,
+        in_use_error: Some(ErrorInfo {
+            kind: ErrorKind::Refused,
+            message: "a link: pass the file itself \
+                      (the check would list the link's folder, not the file's)"
+                .into(),
+        }),
+        ..check_at_rest()
+    }
+}
+
 /// Nothing there: the folder cannot be listed and the copy cannot open.
 fn check_not_opened() -> LibraryCheck {
     LibraryCheck {
         schema_version: V,
         source: "gone/master.db".into(),
+        at_rest_and_intact: false,
         in_use: None,
         in_use_error: Some(ErrorInfo {
             kind: ErrorKind::NotFound,
@@ -514,6 +535,7 @@ fn built() -> Value {
         ("check_in_use_damaged", check_in_use_damaged()),
         ("check_stopped", check_stopped()),
         ("check_not_opened", check_not_opened()),
+        ("check_link", check_link()),
     ] {
         let value = serde_json::to_value(&check).unwrap();
         let back: LibraryCheck = serde_json::from_value(value.clone()).unwrap();
@@ -772,6 +794,7 @@ fn path_check_and_lookup_fields_are_always_present() {
 fn library_check_fields_are_always_present() {
     let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
     let all = [
+        "at_rest_and_intact",
         "error",
         "in_use",
         "in_use_error",
@@ -797,7 +820,9 @@ fn library_check_fields_are_always_present() {
     ] {
         assert!(none[key].is_null(), "{key}");
     }
+    assert_eq!(none["at_rest_and_intact"], Value::Bool(false));
     let rest = serde_json::to_value(check_at_rest()).unwrap();
+    assert_eq!(rest["at_rest_and_intact"], Value::Bool(true));
     assert!(rest["in_use_error"].is_null() && rest["error"].is_null());
     assert_eq!(rest["in_use"]["files"], Value::Array(vec![]));
 }

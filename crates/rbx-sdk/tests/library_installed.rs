@@ -51,6 +51,7 @@ fn the_installed_library_is_refused_and_a_copy_of_it_is_not() {
     // copy is never made, nothing is read from it.
     let check = check_library(&master, &options);
     assert!(!check.opened);
+    assert!(!check.at_rest_and_intact);
     let error = check.error.as_ref().unwrap();
     assert_eq!(error.kind, ErrorKind::Refused);
     assert!(

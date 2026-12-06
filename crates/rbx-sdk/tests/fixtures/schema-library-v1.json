@@ -1,5 +1,6 @@
 {
   "check_at_rest": {
+    "at_rest_and_intact": true,
     "error": null,
     "in_use": {
       "files": [],
@@ -21,6 +22,7 @@
     "unaddressable_tracks": 0
   },
   "check_in_use_damaged": {
+    "at_rest_and_intact": false,
     "error": null,
     "in_use": {
       "files": [
@@ -46,7 +48,30 @@
     "tracks": 12,
     "unaddressable_tracks": 1
   },
+  "check_link": {
+    "at_rest_and_intact": false,
+    "error": null,
+    "in_use": null,
+    "in_use_error": {
+      "kind": "refused",
+      "message": "a link: pass the file itself (the check would list the link's folder, not the file's)"
+    },
+    "intact": true,
+    "opened": true,
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "quick_check": [
+      "ok"
+    ],
+    "schema_version": 1,
+    "source": "elsewhere/master.db",
+    "tracks": 12,
+    "unaddressable_tracks": 0
+  },
   "check_not_opened": {
+    "at_rest_and_intact": false,
     "error": {
       "kind": "not_found",
       "message": "not found: gone/master.db"
@@ -69,6 +94,7 @@
     "unaddressable_tracks": null
   },
   "check_stopped": {
+    "at_rest_and_intact": false,
     "error": {
       "kind": "unreadable",
       "message": "unreadable: cannot read the library copy: SQL logic error"

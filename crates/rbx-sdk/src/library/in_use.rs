@@ -78,6 +78,12 @@ pub(super) fn in_use_names(folder: &Path) -> io::Result<Vec<String>> {
 /// the folder at the moment of the listing; a writer that starts after it
 /// is not seen.
 ///
+/// It answers for **the folder of the path as given**: for a symlink, the
+/// link's own folder, not the folder of the file it points at (and a file
+/// with other hard links has other folders too).
+/// [`check_library`](super::check_library) refuses both for its in-use
+/// answer, as the edits' guard refuses them.
+///
 /// A folder that cannot be listed is `not_found` when it is not there, else
 /// `unreadable`.
 pub fn library_in_use(master_db: &Path) -> Result<InUse, LibraryError> {

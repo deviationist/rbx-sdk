@@ -55,7 +55,8 @@ rekordbox's Remove from Collection), both through upstream's own writer
    is in use (`library_in_use`, one listing of its folder, the same code as
    the edits' `not_at_rest` refusal), whether its file is intact
    (`LibraryCopy::quick_check`, SQLite's `quick_check` on the private
-   copy), and both in one outcome (`check_library`). See `docs/library.md`.
+   copy), and both in one outcome with one verdict (`check_library`,
+   `at_rest_and_intact`). See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.

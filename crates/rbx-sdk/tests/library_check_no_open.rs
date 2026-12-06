@@ -5,7 +5,8 @@
 //! - `library_in_use` raises events on the folder itself only (its open
 //!   for the listing, its close), none on any file in it, `master.db`
 //!   included, and nothing that writes;
-//! - `check_library` raises the folder's open before `master.db`'s, opens
+//! - `check_library` raises the folder's open before `master.db`'s and
+//!   again after `master.db` is closed (the second listing), opens
 //!   `master.db` for reading only, and writes nothing in the folder (its
 //!   private copy is elsewhere).
 //!
@@ -95,7 +96,8 @@ fn the_in_use_read_only_lists_and_the_check_lists_first() {
     }
 
     // The check: the listing first, then the copy reads master.db (and the
-    // companion beside it); nothing in the folder is written.
+    // companion beside it), then the listing again; nothing in the folder
+    // is written.
     let options = LibraryOptions {
         passphrase: Some(FIXTURE_PASSPHRASE.to_string()),
         ..LibraryOptions::default()
@@ -111,6 +113,21 @@ fn the_in_use_read_only_lists_and_the_check_lists_first() {
     assert!(
         opened("") < opened("master.db"),
         "the folder was not listed before master.db was opened: {seen:?}"
+    );
+    let closed = seen
+        .iter()
+        .rposition(|(flags, name)| name == "master.db" && flags.contains(ReadFlags::CLOSE_NOWRITE))
+        .unwrap_or_else(|| panic!("master.db was not closed: {seen:?}"));
+    assert!(
+        seen[closed..]
+            .iter()
+            .any(|(flags, name)| name.is_empty()
+                && flags.contains(ReadFlags::OPEN | ReadFlags::ISDIR)),
+        "the folder was not listed again after the copy: {seen:?}"
+    );
+    assert_eq!(
+        check.in_use.as_ref().map(|u| u.files.clone()),
+        Some(vec!["master.db-shm".to_string()])
     );
     for (flags, name) in &seen {
         assert!(!flags.intersects(WRITES), "a write: {seen:?}");

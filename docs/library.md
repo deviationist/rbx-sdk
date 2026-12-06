@@ -503,8 +503,9 @@ from it.
 ## Library check
 
 Is a library intact, and is it in use? Each half is a read of its own, and
-`check_library` runs both, with the open between them, into one outcome a
-head can print or serialise. All of it is read only:
+`check_library` runs both, with the open between two listings, into one
+outcome with one verdict (`at_rest_and_intact`) a head can print or
+serialise. All of it is read only:
 no `write` feature and no `AccessMode` is involved, and nothing is written
 but the private copy's temp folder (*The copy rule*).
 
@@ -586,6 +587,11 @@ that starts after it is not seen. A folder that cannot be listed is
 library's folder: the read raises events on the folder itself only, none on
 any file in it.
 
+**The folder of the path as given.** For a symlink that is the link's own
+folder, not the folder of the file it points at; a file with other hard
+links has other folders too. The read answers for the path as given;
+`check_library` refuses both for its in-use answer (below).
+
 ### The whole check: `check_library`
 
 `check_library(master_db, &LibraryOptions)` gives a `LibraryCheck`. It never
@@ -594,13 +600,25 @@ opens the copy; the path map plays no part. It runs in this order:
 
 1. **In use**: `library_in_use`. First, so that the listing is taken before
    the open copies anything and before any stat, as the edits' guard takes
-   it: what it says is the folder as the copy began. A folder that cannot
-   be listed is reported (`in_use_error`) and the check goes on.
-2. **Open**: `LibraryCopy::open`, the private copy, decrypted and loaded,
+   it. A folder that cannot be listed is reported (`in_use_error`) and the
+   check goes on.
+2. **Not a link**: `master_db` is stat'ed without following it. A symlink,
+   or on unix a regular file with more than one hard link, is refused for
+   the in-use answer as the edits' guard refuses it as a target: `in_use`
+   is `null` and `in_use_error` is `refused` ("a link: pass the file itself
+   (the check would list the link's folder, not the file's)"). Without this,
+   a symlink in an empty folder to a library in use would read at rest. The
+   check goes on, so the copy's integrity is still reported.
+3. **Open**: `LibraryCopy::open`, the private copy, decrypted and loaded,
    which gives `tracks` and `unaddressable_tracks`. The installed library is
-   refused here, as every read refuses it (`refused`), and the check stops,
-   as it does for any open that fails.
-3. **Intact**: `quick_check` on that copy.
+   refused here, as every read refuses it (`refused`).
+4. **In use, again**: the folder is listed a second time, after the copy,
+   whether or not it opened (not for a link). `in_use` is the two listings
+   together: in use when either found a name, with the names of both,
+   sorted, once each. This narrows the window to the copy itself: a writer
+   at work before the copy or after it is seen; only one that comes and
+   goes within the copy is not.
+5. **Intact**: `quick_check` on that copy, when it opened.
 
 The open goes ahead for a library in use. Reading one is safe (the source
 is only ever read as bytes), but a copy taken while something writes may be
@@ -609,8 +627,10 @@ instead of it: a failed open, or `quick_check` problems, on a library in use
 may be the copy's, not the library's; a head says so and checks again at
 rest.
 `tests/library_check_no_open.rs` also proves the order: the folder's open
-for the listing comes before `master.db`'s, and `master.db` is opened for
-reading only.
+for the first listing comes before `master.db`'s, the second comes after
+`master.db` is closed, and `master.db` is opened for reading only. The
+second listing's catch is proved in `src/library/check.rs`'s tests, by an
+open that adds and removes files between the two listings.
 
 The outcome, field by field (the JSON types are in `json-shape.md`,
 *Library check*):
@@ -618,17 +638,21 @@ The outcome, field by field (the JSON types are in `json-shape.md`,
 | Field | What it says |
 |---|---|
 | `schema_version`, `source`, `provenance` | as in the other library outcomes |
-| `in_use` | step 1's `InUse`; `null` when the folder could not be listed |
-| `in_use_error` | why it could not be listed, else `null` |
-| `opened` | step 2 made, decrypted and loaded the copy |
+| `at_rest_and_intact` | **the field a head decides on**: true only when both listings ran and found nothing (`in_use.in_use` false, no `in_use_error`) and `quick_check` said `ok` (`intact` true); false for anything else |
+| `in_use` | the two listings together (steps 1 and 4); `null` when the answer is not known: a listing failed and the other found nothing, or `master_db` is a link |
+| `in_use_error` | the first listing that failed (`not_found`, `unreadable`), or `refused` for a link; else `null` |
+| `opened` | step 3 made, decrypted and loaded the copy |
 | `error` | `opened` false: why the copy did not open (`not_found`; `unreadable` for a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails; `refused` for the installed library; `internal` for a failure inside the SDK or upstream). `opened` true: why `quick_check` could not run. `null` when both ran |
 | `tracks`, `unaddressable_tracks` | from the open; `null` when it did not open |
-| `quick_check` | step 3's lines; `null` when it did not run or an error stopped it |
+| `quick_check` | step 5's lines; `null` when it did not run or an error stopped it |
 | `intact` | `true`: `quick_check` said `ok`. `false`: it found problems, or any SQLite error on the opened copy stopped it (a page that no longer decrypts is the usual cause). `null`: it did not run (the copy did not open), or it failed inside the SDK (`internal`) |
 
-A library at rest and intact reads `in_use.in_use: false` and
-`intact: true`; anything else is for the head to report. No exit code
-follows from the outcome in the SDK.
+A head decides on `at_rest_and_intact` and reports the rest: which files
+showed the library in use, why a listing failed, why the copy did not open,
+SQLite's lines. No exit code follows from the outcome in the SDK.
+`tests/library_check.rs` proves the verdict false for a library in use, a
+link, a folder that can be passed through but not listed (mode 0311), a copy
+that did not open and a copy with problems.
 
 ## Queries
 

@@ -119,6 +119,7 @@ fn lost_pages_are_quick_check_problems() {
     assert_eq!(check.error, None);
     assert_eq!(check.quick_check.as_deref(), Some(&lines[..]));
     assert_eq!(check.intact, Some(false));
+    assert!(!check.at_rest_and_intact, "at rest, but not intact");
     assert_eq!(check.tracks, Some(12));
     assert_eq!(check.unaddressable_tracks, Some(0));
     assert_eq!(
@@ -179,6 +180,7 @@ fn what_quick_check_does_not_see() {
     drop(copy);
     let check = check_library(&master, &options());
     assert_eq!(check.intact, Some(true));
+    assert!(check.at_rest_and_intact, "SQLite sees nothing wrong");
     assert_eq!(check.unaddressable_tracks, Some(1));
     assert_eq!(check.tracks, Some(12));
 }
@@ -350,6 +352,7 @@ fn the_check_reports_a_library_in_use_beside_its_integrity() {
     assert_eq!(check.error, None);
     assert_eq!(check.quick_check, Some(vec!["ok".to_string()]));
     assert_eq!(check.intact, Some(true));
+    assert!(!check.at_rest_and_intact, "intact, but in use");
     assert_eq!(fs::read(&master).unwrap(), before);
     assert_eq!(
         fs::read(dir.path().join("master.db-wal")).unwrap(),
@@ -375,6 +378,7 @@ fn the_check_at_rest() {
     assert_eq!(check.unaddressable_tracks, Some(0));
     assert_eq!(check.quick_check, Some(vec!["ok".to_string()]));
     assert_eq!(check.intact, Some(true));
+    assert!(check.at_rest_and_intact);
     assert_eq!(check.provenance.sdk_version, rbx_sdk::SDK_VERSION);
 }
 
@@ -392,6 +396,7 @@ fn a_check_that_cannot_open() {
     assert!(!check.opened);
     assert_eq!(check.error.as_ref().unwrap().kind, ErrorKind::Unreadable);
     assert_eq!((check.tracks, check.intact), (None, None));
+    assert!(!check.at_rest_and_intact, "at rest, but not opened");
 
     // The file is not there; its folder is.
     let check = check_library(&dir.path().join("none.db"), &options());
@@ -417,4 +422,61 @@ fn a_check_that_cannot_open() {
     let check = check_library(&dir.path().join("share"), &options());
     assert!(!check.opened);
     assert_eq!(check.error.unwrap().kind, ErrorKind::Unreadable);
+}
+
+/// A link is refused for the in-use answer, as the edits' guard refuses
+/// it: a symlink in an empty folder, pointing at a library whose own folder
+/// holds a companion, would otherwise read at rest. The copy (through the
+/// link) is still opened and checked. A hard link is refused the same way,
+/// and so is the file it shares, which now has two links.
+#[cfg(unix)]
+#[test]
+fn a_link_is_refused_for_the_in_use_answer() {
+    let refused = |check: &rbx_sdk::LibraryCheck, what: &str| {
+        assert_eq!(check.in_use, None, "{what}");
+        let error = check.in_use_error.as_ref().unwrap();
+        assert_eq!(error.kind, ErrorKind::Refused, "{what}");
+        assert_eq!(
+            error.message,
+            "a link: pass the file itself (the check would list the link's folder, not the file's)"
+        );
+        assert!(check.opened, "{what}");
+        assert_eq!(check.intact, Some(true), "{what}");
+        assert!(!check.at_rest_and_intact, "{what}");
+    };
+    let (dir, master) = fixture(&LibrarySpec::default());
+    fs::write(dir.path().join("master.db-wal"), b"").unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("master.db");
+    std::os::unix::fs::symlink(&master, &link).unwrap();
+    // The read alone answers for the folder of the path as given.
+    assert!(!library_in_use(&link).unwrap().in_use);
+    refused(&check_library(&link, &options()), "a symlink");
+
+    let hard = elsewhere.path().join("hard.db");
+    fs::hard_link(&master, &hard).unwrap();
+    refused(&check_library(&hard, &options()), "a hard link");
+    refused(&check_library(&master, &options()), "a file with two links");
+}
+
+/// A folder that can be passed through but not listed (mode 0311): the
+/// copy opens and is intact, but at rest is not known, so the verdict is
+/// false. Skipped as root, who lists any folder.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_not_at_rest() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (dir, master) = fixture(&LibrarySpec::default());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o311)).unwrap();
+    let check = check_library(&master, &options());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(check.in_use, None);
+    let error = check.in_use_error.unwrap();
+    assert_eq!(error.kind, ErrorKind::Unreadable, "{}", error.message);
+    assert!(check.opened);
+    assert_eq!(check.intact, Some(true));
+    assert!(!check.at_rest_and_intact);
 }
