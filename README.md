@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.7.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.8.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -33,6 +33,10 @@ key tag), beside `key`, the name of the library row the track went to. In
 JSON an optional field, so the edit schema stays version 1; in Rust a new
 field of `Added`, which a struct literal must name, hence the minor version
 (`docs/library-edits.md`, *Keys*).
+Since `0.8.0` a library copy can also be edited, one field of one track at a
+time (`edit_track`), and tracks removed from its collection (`delete_tracks`,
+rekordbox's Remove from Collection), both through upstream's own writer
+(`docs/library-edits.md`).
 
 ## Scope, in order
 
