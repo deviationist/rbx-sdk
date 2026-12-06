@@ -15,10 +15,11 @@
 )] // one data table
 
 use rbx_sdk::library::{
-    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, InUse, LibraryCheck,
+    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck,
     LibraryInfo, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure,
-    PairReport, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, SharedLocalPath,
-    TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix,
+    PairReport, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, RunningApp,
+    SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
+    UnmappedPrefix, WriteChecks,
 };
 use rbx_sdk::tags::AudioFormat;
 use rbx_sdk::{ErrorInfo, ErrorKind, LibraryError, LIBRARY_SCHEMA_VERSION};
@@ -358,6 +359,8 @@ fn check_at_rest() -> LibraryCheck {
             files: vec![],
         }),
         in_use_error: None,
+        apps_running: vec![],
+        holders: None,
         opened: true,
         error: None,
         tracks: Some(12),
@@ -375,7 +378,7 @@ fn check_in_use_damaged() -> LibraryCheck {
         at_rest_and_intact: false,
         in_use: Some(InUse {
             in_use: true,
-            files: vec!["master.db-wal".into(), "masterPlaylists6.xml".into()],
+            files: vec!["master.db-shm".into(), "master.db-wal".into()],
         }),
         unaddressable_tracks: Some(1),
         quick_check: Some(vec![
@@ -384,6 +387,15 @@ fn check_in_use_damaged() -> LibraryCheck {
             "Page 43: never used".into(),
         ]),
         intact: Some(false),
+        ..check_at_rest()
+    }
+}
+
+/// At rest and intact while rekordbox's agent and rbxport run: reported,
+/// the verdict unchanged.
+fn check_apps_running() -> LibraryCheck {
+    LibraryCheck {
+        apps_running: vec![RunningApp::RekordboxAgent, RunningApp::Rbxport],
         ..check_at_rest()
     }
 }
@@ -433,6 +445,8 @@ fn check_not_opened() -> LibraryCheck {
                       No such file or directory (os error 2)"
                 .into(),
         }),
+        apps_running: vec![],
+        holders: None,
         opened: false,
         error: Some(LibraryError::NotFound("gone/master.db".into()).info()),
         tracks: None,
@@ -536,6 +550,7 @@ fn built() -> Value {
         ("check_stopped", check_stopped()),
         ("check_not_opened", check_not_opened()),
         ("check_link", check_link()),
+        ("check_apps_running", check_apps_running()),
     ] {
         let value = serde_json::to_value(&check).unwrap();
         let back: LibraryCheck = serde_json::from_value(value.clone()).unwrap();
@@ -552,6 +567,44 @@ fn built() -> Value {
         in_use
     );
     out.insert("in_use".into(), value);
+    // The write checks: clear, and what a library in use with programs
+    // running gives (holders as a later version fills them).
+    for (name, checks) in [
+        ("write_checks_clear", WriteChecks::default()),
+        (
+            "write_checks_found",
+            WriteChecks {
+                sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
+                apps_running: vec![RunningApp::Rekordbox, RunningApp::Rbxport],
+                holders: Some(vec![Holder {
+                    pid: 4121,
+                    name: "sqlitebrowser".into(),
+                }]),
+            },
+        ),
+    ] {
+        let value = serde_json::to_value(&checks).unwrap();
+        assert_eq!(
+            serde_json::from_value::<WriteChecks>(value.clone()).unwrap(),
+            checks,
+            "{name} round-trips"
+        );
+        out.insert(name.into(), value);
+    }
+    let apps: Vec<Value> = [
+        RunningApp::Rekordbox,
+        RunningApp::RekordboxAgent,
+        RunningApp::Rbxport,
+    ]
+    .iter()
+    .map(|app| {
+        let json = serde_json::to_value(app).unwrap();
+        assert_eq!(json, Value::from(app.as_str()));
+        assert_eq!(app.to_string(), app.as_str());
+        json
+    })
+    .collect();
+    out.insert("running_apps".into(), Value::Array(apps));
     // The colour list: No Color, a stock name, a library's own.
     let colors = vec![
         ColorChoice { id: 0, name: None },
@@ -812,8 +865,10 @@ fn path_check_and_lookup_fields_are_always_present() {
 fn library_check_fields_are_always_present() {
     let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
     let all = [
+        "apps_running",
         "at_rest_and_intact",
         "error",
+        "holders",
         "in_use",
         "in_use_error",
         "intact",
@@ -835,14 +890,29 @@ fn library_check_fields_are_always_present() {
         "unaddressable_tracks",
         "quick_check",
         "intact",
+        "holders",
     ] {
         assert!(none[key].is_null(), "{key}");
     }
+    assert_eq!(none["apps_running"], Value::Array(vec![]));
     assert_eq!(none["at_rest_and_intact"], Value::Bool(false));
     let rest = serde_json::to_value(check_at_rest()).unwrap();
     assert_eq!(rest["at_rest_and_intact"], Value::Bool(true));
     assert!(rest["in_use_error"].is_null() && rest["error"].is_null());
     assert_eq!(rest["in_use"]["files"], Value::Array(vec![]));
+}
+
+/// `apps_running` and `holders` came after version 1 was set, as additive
+/// fields: a check written before them reads with none running and
+/// holders `None`.
+#[test]
+fn a_check_written_before_apps_running_reads_without_it() {
+    let mut value = serde_json::to_value(check_apps_running()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("apps_running").unwrap();
+    object.remove("holders").unwrap();
+    let back: LibraryCheck = serde_json::from_value(value).unwrap();
+    assert_eq!(back, check_at_rest());
 }
 
 #[test]

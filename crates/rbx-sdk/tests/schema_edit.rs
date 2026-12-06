@@ -14,7 +14,8 @@ use rbx_sdk::{
     AnalysisFilesSummary, DeleteFailure, DeleteOutcome, DeleteRefusal, DeleteRefusalReason,
     Deleted, DeletedTrack, EditFailure, EditField, EditOutcome, EditRefusal, EditRefusalReason,
     Edited, ErrorInfo, ErrorKind, FieldValue, FolderSpelling, KeyNote, KeyNoteReason,
-    LibraryPathFor, PairUsed, RowSnapshot, SpellingNote, WrittenFile, EDIT_SCHEMA_VERSION,
+    LibraryPathFor, PairUsed, RowSnapshot, RunningApp, SpellingNote, WriteChecks, WrittenFile,
+    EDIT_SCHEMA_VERSION,
 };
 use serde_json::Value;
 
@@ -71,6 +72,7 @@ fn added_full() -> Added {
         beats: Some(180),
         first_beat_ms: Some(3),
         artwork_path: Some("/PIONEER/Artwork/0ab/0ab12345-6789/artwork.png".into()),
+        overridden_checks: None,
     }
 }
 
@@ -96,6 +98,7 @@ fn added_row_only() -> Added {
         beats: None,
         first_beat_ms: None,
         artwork_path: None,
+        overridden_checks: None,
     }
 }
 
@@ -131,6 +134,21 @@ fn edited_mapped() -> Edited {
         stored_path: "/Volumes/Music/set/click 120.aiff".into(),
         local_path: "/local/music/set/click 120.aiff".into(),
         mapped: Some(true),
+        overridden_checks: None,
+    }
+}
+
+/// The same genre edit, written with the write checks overridden: the
+/// database's sidecar files beside it (another connection held them, so
+/// the read-back found them too) and rekordbox's agent running.
+fn edited_overridden() -> Edited {
+    Edited {
+        overridden_checks: Some(WriteChecks {
+            sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
+            apps_running: vec![RunningApp::RekordboxAgent],
+            holders: None,
+        }),
+        ..edited_mapped()
     }
 }
 
@@ -186,6 +204,7 @@ fn deleted_mapped() -> Deleted {
         }],
         not_found: Vec::new(),
         rows: 2,
+        overridden_checks: None,
     }
 }
 
@@ -217,6 +236,7 @@ fn deleted_unmapped() -> Deleted {
         }],
         not_found: vec!["424242".into()],
         rows: 3,
+        overridden_checks: None,
     }
 }
 
@@ -225,6 +245,7 @@ fn built() -> Value {
         AddRefusalReason::ReadOnlyMode,
         AddRefusalReason::TargetUnsafe,
         AddRefusalReason::NotAtRest,
+        AddRefusalReason::AppRunning,
         AddRefusalReason::ShareMissing,
         AddRefusalReason::NotAbsolute,
         AddRefusalReason::UnsupportedFormat,
@@ -284,6 +305,23 @@ fn built() -> Value {
         ("edited_unchanged", EditOutcome::Edited(edited_unchanged())),
         ("edited_cleared", EditOutcome::Edited(edited_cleared())),
         (
+            "edited_overridden",
+            EditOutcome::Edited(edited_overridden()),
+        ),
+        (
+            "edit_refused_app_running",
+            EditOutcome::Refused(EditRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: EditField::Genre,
+                value: "Techno".into(),
+                reason: EditRefusalReason::AppRunning,
+                message: "rekordbox's agent is running on this machine and may have this library \
+                          open: quit it, or override the write checks"
+                    .into(),
+            }),
+        ),
+        (
             "edit_refused_invalid_value",
             EditOutcome::Refused(EditRefusal {
                 schema_version: EDIT_SCHEMA_VERSION,
@@ -328,8 +366,9 @@ fn built() -> Value {
                 schema_version: EDIT_SCHEMA_VERSION,
                 ids: vec!["123456789".into(), "987654321".into()],
                 reason: DeleteRefusalReason::NotAtRest,
-                message: "the folder of /copies/a/master.db holds master.db-journal: a library \
-                          in use, not a copy at rest"
+                message: "/copies/a/master.db looks in use: its folder holds master.db-journal, \
+                          the database's SQLite sidecar files (something has it open, or stopped \
+                          without closing it): close it, or override the write checks"
                     .into(),
             }),
         ),
@@ -356,6 +395,7 @@ fn built() -> Value {
         DeleteRefusalReason::ReadOnlyMode,
         DeleteRefusalReason::TargetUnsafe,
         DeleteRefusalReason::NotAtRest,
+        DeleteRefusalReason::AppRunning,
     ]
     .iter()
     .map(|r| {
@@ -372,6 +412,7 @@ fn built() -> Value {
         EditRefusalReason::ReadOnlyMode,
         EditRefusalReason::TargetUnsafe,
         EditRefusalReason::NotAtRest,
+        EditRefusalReason::AppRunning,
         EditRefusalReason::NotFound,
         EditRefusalReason::InvalidValue,
     ]
@@ -507,6 +548,35 @@ fn an_added_written_before_analysed_key_reads_without_it() {
     assert_eq!(back, AddOutcome::Added(want));
 }
 
+/// `overridden_checks` came after version 1 was set, as an additive field:
+/// an outcome written before it reads with `None`, each of the three.
+#[test]
+fn an_outcome_written_before_overridden_checks_reads_without_it() {
+    let without = |mut value: Value| {
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("overridden_checks")
+            .unwrap();
+        value
+    };
+    let added = without(serde_json::to_value(AddOutcome::Added(added_full())).unwrap());
+    assert_eq!(
+        serde_json::from_value::<AddOutcome>(added).unwrap(),
+        AddOutcome::Added(added_full())
+    );
+    let edited = without(serde_json::to_value(EditOutcome::Edited(edited_overridden())).unwrap());
+    assert_eq!(
+        serde_json::from_value::<EditOutcome>(edited).unwrap(),
+        EditOutcome::Edited(edited_mapped())
+    );
+    let deleted = without(serde_json::to_value(DeleteOutcome::Deleted(deleted_mapped())).unwrap());
+    assert_eq!(
+        serde_json::from_value::<DeleteOutcome>(deleted).unwrap(),
+        DeleteOutcome::Deleted(deleted_mapped())
+    );
+}
+
 #[test]
 fn serialises_to_the_fixture_and_round_trips() {
     let fixture: Value =
@@ -537,9 +607,9 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 5 add outcomes, the row snapshot, the summary, 5 edit outcomes and 4
+    // 5 add outcomes, the row snapshot, the summary, 7 edit outcomes and 4
     // delete outcomes.
-    assert_eq!(found, 16);
+    assert_eq!(found, 18);
 }
 
 /// A field name that is not an edit field parses to nothing; `mapped`

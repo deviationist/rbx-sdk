@@ -9,10 +9,12 @@ mod edit_common;
 
 use std::path::{Path, PathBuf};
 
-use edit_common::{added, click_a_minor_wav, granted, key_names, library, refused, row_only, Lib};
+use edit_common::{
+    add_track, added, click_a_minor_wav, granted, key_names, library, refused, row_only, Lib,
+};
 use rbx_sdk::testing::id3_raw::{mp3_with_tag, Tag};
 use rbx_sdk::testing::LibrarySpec;
-use rbx_sdk::{add_track, AddRefusalReason, AnalysedKey, KeyNoteReason};
+use rbx_sdk::{AddRefusalReason, AnalysedKey, KeyNoteReason};
 
 /// The default library with its tracks' keys taken from `keys` in turn.
 fn keyed(keys: &[&str]) -> LibrarySpec {

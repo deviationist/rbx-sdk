@@ -15,10 +15,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rbx_sdk::testing::{fixture_library, fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
+use rbx_sdk::testing::{
+    fixture_library, fixture_sql, with_apps_running, LibrarySpec, FIXTURE_PASSPHRASE,
+};
 use rbx_sdk::{
     check_library, library_in_use, ErrorKind, InUse, LibraryCopy, LibraryError, LibraryOptions,
-    LIBRARY_SCHEMA_VERSION,
+    RunningApp, LIBRARY_SCHEMA_VERSION,
 };
 
 fn options() -> LibraryOptions {
@@ -296,10 +298,12 @@ fn a_damaged_file_stops_the_check_or_the_open() {
     assert_eq!(fs::read(&master).unwrap(), bytes);
 }
 
-/// The names the edits' `not_at_rest` refuses (their tests list the same),
-/// each alone, empty or not: the read names it, and only it. The folder at
-/// rest (the fixture's `master.db` and `share`) and a folder with nothing
-/// in it are not in use.
+/// The names the edits' `not_at_rest` refuses (their tests list the same):
+/// the database's own sidecar files, each alone, empty or not, any letter
+/// case: the read names it, and only it. Nothing else counts: rekordbox's
+/// other library files, another database's sidecar files, names that only
+/// look alike. The folder at rest (the fixture's `master.db` and `share`)
+/// and a folder with nothing in it are not in use.
 #[test]
 fn the_in_use_read_names_each_file() {
     let (dir, master) = fixture(&LibrarySpec::default());
@@ -313,13 +317,8 @@ fn the_in_use_read_names_each_file() {
         "master.db-wal",
         "master.db-shm",
         "master.db-journal",
-        "other.db-WAL",
-        "masterPlaylists6.xml",
-        "automixPlaylist6.xml",
-        "networkAnalyze6.db",
-        "networkRecommend.db",
-        "master.backup.db",
-        "master.backup2.db",
+        "Master.db-WAL",
+        "MASTER.DB-SHM",
     ] {
         for bytes in [&b""[..], b"not empty"] {
             fs::write(folder.join(name), bytes).unwrap();
@@ -334,27 +333,34 @@ fn the_in_use_read_names_each_file() {
             fs::remove_file(folder.join(name)).unwrap();
         }
     }
-    // Names that only look alike.
-    for name in ["master.db.bak", "wal", "notes.xml", "master.backup.txt"] {
+    // rekordbox's other library files, another database's sidecar files,
+    // and names that only look alike: all at once, at rest.
+    for name in [
+        "other.db-WAL",
+        "networkAnalyze6.db-journal",
+        "masterPlaylists6.xml",
+        "automixPlaylist6.xml",
+        "networkAnalyze6.db",
+        "networkRecommend.db",
+        "master.backup.db",
+        "master.backup2.db",
+        "master.db.bak",
+        "wal",
+        "notes.xml",
+        "master.backup.txt",
+        "master.db-wal.old",
+    ] {
         fs::write(folder.join(name), b"").unwrap();
     }
     assert_eq!(library_in_use(&master).unwrap(), at_rest);
 
-    // Several: sorted by name.
-    for name in [
-        "networkAnalyze6.db",
-        "master.db-wal",
-        "automixPlaylist6.xml",
-    ] {
+    // Several of its own: sorted by name.
+    for name in ["master.db-wal", "master.db-journal", "master.db-shm"] {
         fs::write(folder.join(name), b"").unwrap();
     }
     assert_eq!(
         library_in_use(&master).unwrap().files,
-        [
-            "automixPlaylist6.xml",
-            "master.db-wal",
-            "networkAnalyze6.db"
-        ]
+        ["master.db-journal", "master.db-shm", "master.db-wal"]
     );
 
     // Nothing at all in the folder, not even the file.
@@ -366,8 +372,9 @@ fn the_in_use_read_names_each_file() {
 }
 
 /// A library in use is reported beside the integrity result, not instead
-/// of it: the copy (with the companion) still opens and is checked, and
-/// the source folder is as it was.
+/// of it: the copy (with the sidecar file) still opens and is checked, and
+/// the source folder is as it was. rekordbox's playlist file beside it is
+/// not in the answer.
 #[test]
 fn the_check_reports_a_library_in_use_beside_its_integrity() {
     let (dir, master) = fixture(&LibrarySpec::default());
@@ -381,7 +388,7 @@ fn the_check_reports_a_library_in_use_beside_its_integrity() {
         check.in_use,
         Some(InUse {
             in_use: true,
-            files: vec!["master.db-wal".into(), "masterPlaylists6.xml".into()],
+            files: vec!["master.db-wal".into()],
         })
     );
     assert_eq!(check.in_use_error, None);
@@ -394,8 +401,41 @@ fn the_check_reports_a_library_in_use_beside_its_integrity() {
     assert_eq!(
         fs::read(dir.path().join("master.db-wal")).unwrap(),
         b"",
-        "the companion is only read"
+        "the sidecar file is only read"
     );
+}
+
+/// A folder laid out as rekordbox's own (its playlist files, its other
+/// databases, its backups) with no sidecar file of the database is at rest
+/// and intact. The programs running are reported beside the verdict, which
+/// does not look at them; `holders` is not looked for.
+#[test]
+fn rekordbox_files_alone_are_at_rest_and_programs_are_reported() {
+    let (dir, master) = fixture(&LibrarySpec::default());
+    for name in [
+        "masterPlaylists6.xml",
+        "automixPlaylist6.xml",
+        "networkAnalyze6.db",
+        "networkRecommend.db",
+        "master.backup.db",
+        "networkAnalyze6.db-wal",
+    ] {
+        fs::write(dir.path().join(name), b"").unwrap();
+    }
+    let check = with_apps_running(&[], || check_library(&master, &options()));
+    assert!(check.at_rest_and_intact, "{check:?}");
+    assert_eq!(check.apps_running, []);
+    assert_eq!(check.holders, None);
+    for apps in [
+        &[RunningApp::Rbxport][..],
+        &[RunningApp::RekordboxAgent, RunningApp::Rbxport][..],
+        &[RunningApp::Rekordbox][..],
+    ] {
+        let check = with_apps_running(apps, || check_library(&master, &options()));
+        assert!(check.at_rest_and_intact, "{apps:?}: {check:?}");
+        assert_eq!(check.apps_running, apps);
+        assert_eq!(check.holders, None);
+    }
 }
 
 #[test]

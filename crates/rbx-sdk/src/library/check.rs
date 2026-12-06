@@ -1,14 +1,17 @@
 //! The library check (`docs/library.md`, *Library check*): is a library
 //! in use, does it open, and is its file consistent, in one call and one
-//! serialisable outcome. Read only: it lists the folder, opens a private
-//! copy as every library read does, and lists the folder again.
+//! serialisable outcome, with the programs running that a write would be
+//! refused for. Read only: it lists the folder, opens a private copy as
+//! every library read does, lists the folder again and reads the process
+//! list.
 
 use std::fs;
 use std::path::Path;
 
+use super::apps::apps_running;
 use super::copy::LibraryCopy;
 use super::in_use::library_in_use;
-use super::model::{InUse, LibraryCheck, LibraryOptions, LibraryProvenance};
+use super::model::{InUse, LibraryCheck, LibraryOptions, LibraryProvenance, RunningApp};
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
 use crate::version::LIBRARY_SCHEMA_VERSION;
 
@@ -38,7 +41,11 @@ const LINK_MESSAGE: &str =
 ///    listings together: in use when either found a name, with the names
 ///    of both, sorted. So a writer is missed only when it comes and goes
 ///    within the copy itself.
-/// 5. **Intact**: [`LibraryCopy::quick_check`] on that copy. `intact` is
+/// 5. **Programs running**: [`apps_running`], the write checks' second
+///    tier (rekordbox, its agent or rbxport on this machine). Reported
+///    only: the verdict does not look at it, but a write is refused while
+///    it is not empty, unless the caller overrides the write checks.
+/// 6. **Intact**: [`LibraryCopy::quick_check`] on that copy. `intact` is
 ///    whether it said `ok`; any SQLite error on the copy that stops the
 ///    check itself is `intact: false` with the `error` (a page that no
 ///    longer decrypts is the usual cause).
@@ -51,20 +58,26 @@ const LINK_MESSAGE: &str =
 /// copy's, not the library's; a head says so and checks again at rest.
 ///
 /// `at_rest_and_intact` is the one verdict: both listings ran and found
-/// nothing, and `quick_check` said `ok`.
+/// nothing, and `quick_check` said `ok`. A program running does not change
+/// it. `holders` is always `None` in this version.
 ///
 /// Never fails as a call: every failure is in the outcome. Nothing is
 /// written but the private copy's temp folder, removed before it returns.
 #[must_use]
 pub fn check_library(master_db: &Path, options: &LibraryOptions) -> LibraryCheck {
-    check_with(master_db, || LibraryCopy::open(master_db, options))
+    check_with(
+        master_db,
+        || LibraryCopy::open(master_db, options),
+        apps_running,
+    )
 }
 
-/// [`check_library`] with the open given, so a test can act between the
-/// two listings.
+/// [`check_library`] with the open and the process check given, so a test
+/// can act between the two listings and name the programs running.
 fn check_with(
     master_db: &Path,
     open: impl FnOnce() -> Result<LibraryCopy, LibraryError>,
+    apps: impl FnOnce() -> Vec<RunningApp>,
 ) -> LibraryCheck {
     let first = library_in_use(master_db);
     let link = is_link(master_db);
@@ -78,12 +91,15 @@ fn check_with(
     } else {
         both_listings(first, library_in_use(master_db))
     };
+    let apps_running = apps();
     let mut check = LibraryCheck {
         schema_version: LIBRARY_SCHEMA_VERSION,
         source: master_db.display().to_string(),
         at_rest_and_intact: false,
         in_use,
         in_use_error,
+        apps_running,
+        holders: None,
         opened: false,
         error: None,
         tracks: None,
@@ -182,25 +198,33 @@ mod tests {
         }
     }
 
+    fn none() -> Vec<RunningApp> {
+        Vec::new()
+    }
+
     /// A writer that comes and goes during the copy: the first listing saw
-    /// rekordbox's playlist file, which is gone by the second; the second
-    /// sees a journal that came during the copy. Both are reported, sorted,
-    /// and the copy's integrity beside them.
+    /// the database's `-shm`, which is gone by the second; the second sees
+    /// a journal that came during the copy. Both are reported, sorted, and
+    /// the copy's integrity beside them.
     #[test]
     fn the_second_listing_sees_what_came_during_the_copy() {
         let dir = tempfile::tempdir().unwrap();
         let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
-        fs::write(dir.path().join("masterPlaylists6.xml"), b"").unwrap();
-        let check = check_with(&master, || {
-            fs::remove_file(dir.path().join("masterPlaylists6.xml")).unwrap();
-            fs::write(dir.path().join("master.db-journal"), b"").unwrap();
-            LibraryCopy::open_with(&master, &options(), &[])
-        });
+        fs::write(dir.path().join("master.db-shm"), b"").unwrap();
+        let check = check_with(
+            &master,
+            || {
+                fs::remove_file(dir.path().join("master.db-shm")).unwrap();
+                fs::write(dir.path().join("master.db-journal"), b"").unwrap();
+                LibraryCopy::open_with(&master, &options(), &[])
+            },
+            none,
+        );
         assert_eq!(
             check.in_use,
             Some(InUse {
                 in_use: true,
-                files: vec!["master.db-journal".into(), "masterPlaylists6.xml".into()],
+                files: vec!["master.db-journal".into(), "master.db-shm".into()],
             })
         );
         assert_eq!(check.in_use_error, None);
@@ -210,21 +234,51 @@ mod tests {
 
         // Nothing before the copy; a companion only after it.
         fs::remove_file(dir.path().join("master.db-journal")).unwrap();
-        let check = check_with(&master, || {
-            let copy = LibraryCopy::open_with(&master, &options(), &[]);
-            fs::write(dir.path().join("master.db-wal"), b"").unwrap();
-            copy
-        });
+        let check = check_with(
+            &master,
+            || {
+                let copy = LibraryCopy::open_with(&master, &options(), &[]);
+                fs::write(dir.path().join("master.db-wal"), b"").unwrap();
+                copy
+            },
+            none,
+        );
         assert_eq!(
             check.in_use.map(|u| u.files),
             Some(vec!["master.db-wal".to_string()])
         );
         assert!(!check.at_rest_and_intact);
 
-        // At rest both times.
+        // At rest both times, rekordbox's other files and another
+        // database's sidecar file beside it.
         fs::remove_file(dir.path().join("master.db-wal")).unwrap();
-        let check = check_with(&master, || LibraryCopy::open_with(&master, &options(), &[]));
+        for name in ["masterPlaylists6.xml", "networkAnalyze6.db-journal"] {
+            fs::write(dir.path().join(name), b"").unwrap();
+        }
+        let check = check_with(
+            &master,
+            || LibraryCopy::open_with(&master, &options(), &[]),
+            none,
+        );
         assert!(check.at_rest_and_intact, "{check:?}");
+        assert_eq!(check.apps_running, []);
+        assert_eq!(check.holders, None);
+    }
+
+    /// A program running is reported; the verdict does not look at it.
+    #[test]
+    fn programs_running_are_reported_beside_the_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        let running = || vec![RunningApp::RekordboxAgent, RunningApp::Rbxport];
+        let check = check_with(
+            &master,
+            || LibraryCopy::open_with(&master, &options(), &[]),
+            running,
+        );
+        assert!(check.at_rest_and_intact, "{check:?}");
+        assert_eq!(check.apps_running, running());
+        assert_eq!(check.holders, None);
     }
 
     #[test]

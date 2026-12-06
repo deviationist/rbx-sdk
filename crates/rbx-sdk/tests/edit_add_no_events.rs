@@ -1,13 +1,21 @@
 //! `add_track` and inotify: read-only raises no event anywhere it was
-//! pointed; with write access, no write event on the local audio file, its
-//! folder or anywhere outside the target's folder that is watched. Own
+//! pointed; a library in use (a sidecar file of the database beside the
+//! copy) or a program running is refused with no write event, and with
+//! `master.db` and the local audio file never opened; with write access, no
+//! write event on the local audio file, its folder or anywhere outside the
+//! target's folder that is watched. Own
 //! binary on purpose (see `library_paths_no_open.rs`): the claim is about
 //! everything the process does while the watch is on. Keep it the only
 //! test here.
 //!
 //! Linux only (inotify), feature `write`.
 #![cfg(all(feature = "write", target_os = "linux"))]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 mod edit_common;
 
@@ -15,9 +23,9 @@ use std::fs;
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 
-use edit_common::{added, click_wav, granted, library, row_only};
-use rbx_sdk::testing::LibrarySpec;
-use rbx_sdk::{add_track, AddOutcome, AddTrackOptions};
+use edit_common::{add_track, added, click_wav, granted, library, row_only};
+use rbx_sdk::testing::{with_apps_running, LibrarySpec};
+use rbx_sdk::{AddOutcome, AddRefusalReason, AddTrackOptions, RunningApp};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 /// Every event since the last drain, with the watch's path and the name.
@@ -120,6 +128,45 @@ fn read_only_touches_nothing_and_a_granted_add_writes_only_its_target() {
     assert!(
         after.is_empty(),
         "read-only add_track raised events: {after:?}"
+    );
+
+    // In use, then a program running (the process check stood in for):
+    // refused before `master.db` or the audio is opened, nothing written.
+    let bytes = fs::read(&lib.master).unwrap();
+    let wal = lib.folder().join("master.db-wal");
+    let refused_quietly = |out: AddOutcome, reason: AddRefusalReason, fd: &rustix::fd::OwnedFd| {
+        let AddOutcome::Refused(r) = out else {
+            panic!("not refused: {out:?}");
+        };
+        assert_eq!(r.reason, reason, "{}", r.message);
+        let events = drain(fd, &watches);
+        let wrote: Vec<_> = events
+            .iter()
+            .filter(|(e, _, _)| e.intersects(WRITES))
+            .collect();
+        assert!(wrote.is_empty(), "{reason}: writes: {wrote:?}");
+        let opened: Vec<_> = events
+            .iter()
+            .filter(|(_, at, n)| *at == lib.master || n == "master.db" || *at == local)
+            .collect();
+        assert!(opened.is_empty(), "{reason}: opened: {opened:?}");
+        assert_eq!(fs::read(&lib.master).unwrap(), bytes, "{reason}");
+    };
+    fs::write(&wal, b"").unwrap();
+    drain(&fd, &watches);
+    refused_quietly(
+        add_track(&lib.master, &local, &granted(Some(&map))),
+        AddRefusalReason::NotAtRest,
+        &fd,
+    );
+    fs::remove_file(&wal).unwrap();
+    drain(&fd, &watches);
+    refused_quietly(
+        with_apps_running(&[RunningApp::Rekordbox], || {
+            rbx_sdk::add_track(&lib.master, &local, &granted(Some(&map)))
+        }),
+        AddRefusalReason::AppRunning,
+        &fd,
     );
 
     // Granted, with the files and the row alone: the target's folder is

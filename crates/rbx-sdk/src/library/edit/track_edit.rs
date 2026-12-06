@@ -23,11 +23,12 @@ use super::model::{
     FieldEdit, FieldValue,
 };
 use super::read::{self, StoredColumn};
-use super::target::{self, folder_of, in_use_names, READ_ONLY_MESSAGE};
+use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
+use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
-use crate::library::model::{LibraryOptions, TrackDetails};
+use crate::library::model::{LibraryOptions, RunningApp, TrackDetails, WriteChecks};
 use crate::library::open::{self, guard};
 use crate::version::EDIT_SCHEMA_VERSION;
 
@@ -104,10 +105,13 @@ fn broken(message: impl Into<String>) -> Stop {
 /// through the upstream call upstream's app makes for that field, and reads
 /// it back through a fresh private copy before it answers.
 ///
-/// The target is a copy the caller owns, never the installed library or a
-/// library in use. With `options.access` read-only (the default) the
-/// answer is `refused` (`read_only_mode`) before anything is looked at.
-/// Every other refusal is made before anything is written. A track that
+/// The target is a copy the caller owns, never the installed library. With
+/// `options.access` read-only (the default) the answer is `refused`
+/// (`read_only_mode`) before anything is looked at. The write checks refuse
+/// a library whose folder holds the database's sidecar files
+/// (`not_at_rest`) and any write while rekordbox, its agent or rbxport runs
+/// on this machine (`app_running`), unless `options.override_write_checks`
+/// is set. Every refusal is made before anything is written. A track that
 /// already shows the value is not written (`changed: false`), as rekordbox
 /// leaves it. See `docs/library-edits.md`, *Editing a field*.
 #[must_use]
@@ -128,11 +132,12 @@ pub fn edit_track(
         Ok(found) => found,
         Err(e) => return outcome(id, edit, Err(fail_library(&e, false))),
     };
-    edit_with(master_db, id, edit, options, &installed)
+    edit_with(master_db, id, edit, options, &installed, &apps_running)
 }
 
 /// [`edit_track`] past the access check, with the installed library's
-/// paths given (a test names one without touching the environment).
+/// paths and the process check given (a test names them without touching
+/// the environment or the machine's processes).
 ///
 /// Every upstream call is guarded at its step, so a panic there is `failed`
 /// with what the step knows of the library. A panic anywhere else is caught
@@ -144,11 +149,17 @@ pub(crate) fn edit_with(
     edit: &FieldEdit,
     options: &EditTrackOptions,
     installed: &[PathBuf],
+    apps: &dyn Fn() -> Vec<RunningApp>,
 ) -> EditOutcome {
+    let checks = Checks {
+        installed,
+        apps,
+        overriding: options.override_write_checks,
+    };
     outcome(
         id,
         edit,
-        caught(|| run(master_db, id, edit, options, installed)),
+        caught(|| run(master_db, id, edit, options, &checks)),
     )
 }
 
@@ -183,12 +194,14 @@ fn outcome(id: &str, edit: &FieldEdit, result: Result<Edited, Stop>) -> EditOutc
     }
 }
 
-/// Step 2, the shared target guard.
-fn check_target(master_db: &Path, installed: &[PathBuf]) -> Result<(), Stop> {
-    target::check(master_db, installed).map_err(|r| {
+/// Step 2, the shared target guard and the write checks. Gives what the
+/// checks found.
+fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, Stop> {
+    target::check(master_db, checks).map_err(|r| {
         let reason = match r.problem {
             target::Problem::NotAtRest => EditRefusalReason::NotAtRest,
             target::Problem::Unsafe => EditRefusalReason::TargetUnsafe,
+            target::Problem::AppRunning => EditRefusalReason::AppRunning,
         };
         refuse(reason, r.message)
     })
@@ -544,28 +557,30 @@ fn show(value: Option<&FieldValue>) -> String {
     }
 }
 
-/// Step 9: no companion file remains, and the library still opens: a
-/// fresh private copy, `quick_check`, the details and the column as the
-/// writer's session left them. Gives the track's local path and whether
-/// the map matched.
+/// Step 9: no sidecar file of the database remains (with the override,
+/// those left are recorded instead: a program that holds the file keeps its
+/// own after the writer closes), and the library still opens: a fresh
+/// private copy, `quick_check`, the details and the column as the writer's
+/// session left them. Gives the track's local path, whether the map
+/// matched, and the sidecar files left.
 fn read_back(
     master_db: &Path,
     id: &str,
     field: EditField,
     options: &EditTrackOptions,
     written: &Written,
-) -> Result<(String, Option<bool>), Stop> {
-    let busy = in_use_names(&folder_of(master_db)).map_err(|e| {
+) -> Result<(String, Option<bool>, Vec<String>), Stop> {
+    let left = sidecar_names(master_db).map_err(|e| {
         fail(
             ErrorKind::Unreadable,
             format!("listing the library's folder: {e}"),
             true,
         )
     })?;
-    if !busy.is_empty() {
+    if !left.is_empty() && !options.override_write_checks {
         return Err(broken(format!(
             "after the edit the library's folder holds {}",
-            busy.join(", ")
+            left.join(", ")
         )));
     }
     let library_options = LibraryOptions {
@@ -609,7 +624,7 @@ fn read_back(
              changed nothing"
         )));
     }
-    Ok((details.summary.local_path, details.summary.mapped))
+    Ok((details.summary.local_path, details.summary.mapped, left))
 }
 
 /// The whole edit, steps 2 to 10.
@@ -618,12 +633,16 @@ fn run(
     id: &str,
     edit: &FieldEdit,
     options: &EditTrackOptions,
-    installed: &[PathBuf],
+    checks: &Checks<'_>,
 ) -> Result<Edited, Stop> {
-    check_target(master_db, installed)?;
+    let mut found = check_target(master_db, checks)?;
     check_id(id)?;
     let written = write(master_db, id, edit, options.passphrase.as_ref())?;
-    let (local_path, mapped) = read_back(master_db, id, edit.field, options, &written)?;
+    let (local_path, mapped, left) = read_back(master_db, id, edit.field, options, &written)?;
+    found.merge(WriteChecks {
+        sidecars: left,
+        ..WriteChecks::default()
+    });
     Ok(Edited {
         schema_version: EDIT_SCHEMA_VERSION,
         id: id.to_string(),
@@ -639,6 +658,7 @@ fn run(
         stored_path: written.stored_path,
         local_path,
         mapped,
+        overridden_checks: target::overridden(found, checks.overriding),
     })
 }
 
@@ -653,6 +673,19 @@ mod tests {
             access: AccessMode::ReadWrite,
             passphrase: Some(FIXTURE_PASSPHRASE.into()),
             ..EditTrackOptions::default()
+        }
+    }
+
+    fn none() -> Vec<RunningApp> {
+        Vec::new()
+    }
+
+    /// No installed library, nothing running, no override.
+    fn plain() -> Checks<'static> {
+        Checks {
+            installed: &[],
+            apps: &none,
+            overriding: false,
         }
     }
 
@@ -867,6 +900,7 @@ mod tests {
                 &genre("Techno"),
                 &granted(),
                 std::slice::from_ref(&master),
+                &none,
             ) {
                 EditOutcome::Refused(r) => {
                     assert_eq!(r.reason, EditRefusalReason::TargetUnsafe, "{}", r.message);
@@ -886,12 +920,19 @@ mod tests {
         let (_dir, master) = library();
         let options = granted();
         let edit = genre("Injected");
-        check_target(&master, &[]).unwrap();
+        check_target(&master, &plain()).unwrap();
         let written = write(&master, "10000", &edit, options.passphrase.as_ref()).unwrap();
         assert!(written.changed);
 
         let journal = master.with_file_name("master.db-journal");
         fs::write(&journal, b"").unwrap();
+        // With the override, the sidecar file left is recorded instead.
+        let overridden = EditTrackOptions {
+            override_write_checks: true,
+            ..granted()
+        };
+        let (_, _, left) = read_back(&master, "10000", edit.field, &overridden, &written).unwrap();
+        assert_eq!(left, ["master.db-journal"]);
         let result = read_back(&master, "10000", edit.field, &options, &written).map(|_| ());
         let Err(Stop::Failed {
             error,

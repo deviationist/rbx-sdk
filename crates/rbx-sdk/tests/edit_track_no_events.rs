@@ -1,6 +1,7 @@
-//! `edit_track` and inotify. A library in use (each companion and each of
-//! rekordbox's working files beside the copy): refused with `master.db`
-//! never opened, so never opened for writing, and its bytes as they were.
+//! `edit_track` and inotify. A library in use (each sidecar file of the
+//! database beside the copy) or a program running: refused with
+//! `master.db` never opened, so never opened for writing, and its bytes as
+//! they were.
 //! With write access: nothing written outside the target's folder that is
 //! watched (its private temp copies are elsewhere), and the audio file the
 //! map names and the share folder not even opened. Own binary on purpose
@@ -22,9 +23,9 @@ use std::fs;
 use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 
-use edit_common::{edit_granted, edit_refused, edited, library, set};
-use rbx_sdk::testing::LibrarySpec;
-use rbx_sdk::{edit_track, EditField, EditRefusalReason};
+use edit_common::{edit_granted, edit_refused, edit_track, edited, library, set};
+use rbx_sdk::testing::{with_apps_running, LibrarySpec};
+use rbx_sdk::{EditField, EditRefusalReason, RunningApp};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 /// Every event since the last drain, with the watch's path and the name.
@@ -119,16 +120,7 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
     // In use: each file kind on its own, empty and not.
     let bytes = fs::read(&lib.master).unwrap();
     let genre = set(EditField::Genre, "Techno");
-    for name in [
-        "master.db-wal",
-        "master.db-shm",
-        "master.db-journal",
-        "masterPlaylists6.xml",
-        "automixPlaylist6.xml",
-        "networkAnalyze6.db",
-        "networkRecommend.db",
-        "master.backup.db",
-    ] {
+    for name in ["master.db-wal", "master.db-shm", "master.db-journal"] {
         for content in [&b""[..], b"in use"] {
             fs::write(folder.join(name), content).unwrap();
             drain(&fd, &watches);
@@ -157,6 +149,29 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
             fs::remove_file(folder.join(name)).unwrap();
         }
     }
+    drain(&fd, &watches);
+
+    // A program running (the process check stood in for): refused
+    // `app_running` the same way, `master.db` never opened.
+    let r = edit_refused(with_apps_running(&[RunningApp::Rbxport], || {
+        rbx_sdk::edit_track(&lib.master, "10001", &genre, &options)
+    }));
+    assert_eq!(r.reason, EditRefusalReason::AppRunning, "{}", r.message);
+    let events = drain(&fd, &watches);
+    let wrote: Vec<_> = events
+        .iter()
+        .filter(|(e, _, _)| e.intersects(WRITES))
+        .collect();
+    assert!(wrote.is_empty(), "writes while rbxport runs: {wrote:?}");
+    let on_master: Vec<_> = events
+        .iter()
+        .filter(|(_, at, n)| *at == lib.master || n == "master.db")
+        .collect();
+    assert!(
+        on_master.is_empty(),
+        "master.db was opened while rbxport runs: {on_master:?}"
+    );
+    assert_eq!(fs::read(&lib.master).unwrap(), bytes);
     drain(&fd, &watches);
 
     // Granted: writes inside the target's folder only; the audio, the share

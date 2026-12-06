@@ -294,6 +294,8 @@ fn add(args: &Args, db: &Path) -> Result<u8, String> {
         passphrase: passphrase(args)?,
         analyze,
         analysis_files: !args.row_only,
+        // The dev tool never overrides the write checks.
+        override_write_checks: false,
     };
     let mut outcomes = Vec::new();
     let mut code = YES;

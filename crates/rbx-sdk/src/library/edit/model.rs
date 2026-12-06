@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::AccessMode;
 use crate::error::ErrorInfo;
-use crate::library::model::PlaylistRef;
+use crate::library::model::{PlaylistRef, WriteChecks};
 use crate::options::AnalyzeOptions;
 use crate::path_map::PathMap;
 
@@ -35,6 +35,15 @@ pub struct AddTrackOptions {
     /// `false` adds the row alone, with no analysis and no files (the
     /// control track). Default `true`.
     pub analysis_files: bool,
+    /// Writes even when the write checks find something: the database's
+    /// own SQLite sidecar files beside it (`not_at_rest`), or rekordbox,
+    /// its agent or rbxport running on this machine (`app_running`). What
+    /// they found is then in the outcome's `overridden_checks`. Lifts those
+    /// two refusals and nothing else: read-only mode, `target_unsafe` and
+    /// every other refusal stay. Default `false`. The SDK never asks: the
+    /// caller decides, or asks its user (`docs/library-edits.md`, *The
+    /// target and the write checks*, with what a write with it risks).
+    pub override_write_checks: bool,
 }
 
 impl Default for AddTrackOptions {
@@ -45,6 +54,7 @@ impl Default for AddTrackOptions {
             passphrase: None,
             analyze: AnalyzeOptions::default(),
             analysis_files: true,
+            override_write_checks: false,
         }
     }
 }
@@ -61,6 +71,7 @@ impl fmt::Debug for AddTrackOptions {
             )
             .field("analyze", &self.analyze)
             .field("analysis_files", &self.analysis_files)
+            .field("override_write_checks", &self.override_write_checks)
             .finish()
     }
 }
@@ -202,6 +213,11 @@ pub struct Added {
     /// `djmdContent.ImagePath` (share-relative): the embedded artwork the
     /// import took from the local file.
     pub artwork_path: Option<String>,
+    /// What the write checks found and the caller's override let through:
+    /// at the first check, the second (just before upstream's writer
+    /// opened the copy) and the read-back's listing, merged. `None` without
+    /// the override, and when they found nothing.
+    pub overridden_checks: Option<WriteChecks>,
 }
 
 /// Why an add was declined. Stable: it is in the JSON.
@@ -214,9 +230,13 @@ pub enum AddRefusalReason {
     /// The target is not a plain library copy: not a regular file, more
     /// than one hard link, a symlink, or the installed library.
     TargetUnsafe,
-    /// The target's folder holds a `-wal`, `-shm` or `-journal`, or
-    /// rekordbox's other library files: a library in use, not a copy.
+    /// The target's folder holds the database's own SQLite sidecar files
+    /// (`-wal`, `-shm`, `-journal`): something has it open, or stopped
+    /// without closing it. Nothing else in the folder counts.
     NotAtRest,
+    /// rekordbox, its agent or rbxport is running on this machine and may
+    /// have the library open.
+    AppRunning,
     /// `<folder of master_db>/share` is not a folder.
     ShareMissing,
     /// The local path is not absolute.
@@ -243,6 +263,7 @@ impl AddRefusalReason {
             Self::ReadOnlyMode => "read_only_mode",
             Self::TargetUnsafe => "target_unsafe",
             Self::NotAtRest => "not_at_rest",
+            Self::AppRunning => "app_running",
             Self::ShareMissing => "share_missing",
             Self::NotAbsolute => "not_absolute",
             Self::UnsupportedFormat => "unsupported_format",
@@ -357,6 +378,15 @@ pub struct EditTrackOptions {
     pub path_map: Option<PathMap>,
     /// The database passphrase. `None` is rekordbox's own.
     pub passphrase: Option<String>,
+    /// Writes even when the write checks find something: the database's
+    /// own SQLite sidecar files beside it (`not_at_rest`), or rekordbox,
+    /// its agent or rbxport running on this machine (`app_running`). What
+    /// they found is then in the outcome's `overridden_checks`. Lifts those
+    /// two refusals and nothing else: read-only mode, `target_unsafe` and
+    /// every other refusal stay. Default `false`. The SDK never asks: the
+    /// caller decides, or asks its user (`docs/library-edits.md`, *The
+    /// target and the write checks*, with what a write with it risks).
+    pub override_write_checks: bool,
 }
 
 /// `Debug` never prints the passphrase.
@@ -369,6 +399,7 @@ impl fmt::Debug for EditTrackOptions {
                 "passphrase",
                 &self.passphrase.as_ref().map(|_| "<redacted>"),
             )
+            .field("override_write_checks", &self.override_write_checks)
             .finish()
     }
 }
@@ -553,6 +584,10 @@ pub struct Edited {
     /// for a track with an empty library path, as in the library reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapped: Option<bool>,
+    /// What the write checks found and the caller's override let through,
+    /// with what the read-back's listing found. `None` without the
+    /// override, and when they found nothing.
+    pub overridden_checks: Option<WriteChecks>,
 }
 
 /// Why an edit was declined. Stable: it is in the JSON.
@@ -565,9 +600,12 @@ pub enum EditRefusalReason {
     /// The target is not a plain library copy: not there, a symlink, not a
     /// regular file, more than one hard link, or the installed library.
     TargetUnsafe,
-    /// The library is in use: its folder holds a `-wal`, `-shm` or
-    /// `-journal`, or rekordbox's other library files.
+    /// The library looks in use: its folder holds the database's own
+    /// SQLite sidecar files (`-wal`, `-shm`, `-journal`).
     NotAtRest,
+    /// rekordbox, its agent or rbxport is running on this machine and may
+    /// have the library open.
+    AppRunning,
     /// The id is not a number in its own decimal spelling (the library
     /// reads could not read the edit back), or no live track has it.
     NotFound,
@@ -585,6 +623,7 @@ impl EditRefusalReason {
             Self::ReadOnlyMode => "read_only_mode",
             Self::TargetUnsafe => "target_unsafe",
             Self::NotAtRest => "not_at_rest",
+            Self::AppRunning => "app_running",
             Self::NotFound => "not_found",
             Self::InvalidValue => "invalid_value",
         }
@@ -635,6 +674,15 @@ pub struct DeleteTracksOptions {
     pub path_map: Option<PathMap>,
     /// The database passphrase. `None` is rekordbox's own.
     pub passphrase: Option<String>,
+    /// Writes even when the write checks find something: the database's
+    /// own SQLite sidecar files beside it (`not_at_rest`), or rekordbox,
+    /// its agent or rbxport running on this machine (`app_running`). What
+    /// they found is then in the outcome's `overridden_checks`. Lifts those
+    /// two refusals and nothing else: read-only mode, `target_unsafe` and
+    /// every other refusal stay. Default `false`. The SDK never asks: the
+    /// caller decides, or asks its user (`docs/library-edits.md`, *The
+    /// target and the write checks*, with what a write with it risks).
+    pub override_write_checks: bool,
 }
 
 /// `Debug` never prints the passphrase.
@@ -647,6 +695,7 @@ impl fmt::Debug for DeleteTracksOptions {
                 "passphrase",
                 &self.passphrase.as_ref().map(|_| "<redacted>"),
             )
+            .field("override_write_checks", &self.override_write_checks)
             .finish()
     }
 }
@@ -682,6 +731,10 @@ pub struct Deleted {
     /// playlist entry it had (the renumbered entries of the same playlists
     /// are not counted, as upstream does not count them).
     pub rows: usize,
+    /// What the write checks found and the caller's override let through,
+    /// with what the read-back's listing found. `None` without the
+    /// override, and when they found nothing.
+    pub overridden_checks: Option<WriteChecks>,
 }
 
 /// One track removed from the collection. What it leaves stays, as upstream
@@ -725,9 +778,12 @@ pub enum DeleteRefusalReason {
     /// The target is not a plain library copy: not there, a symlink, not a
     /// regular file, more than one hard link, or the installed library.
     TargetUnsafe,
-    /// The library is in use: its folder holds a `-wal`, `-shm` or
-    /// `-journal`, or rekordbox's other library files.
+    /// The library looks in use: its folder holds the database's own
+    /// SQLite sidecar files (`-wal`, `-shm`, `-journal`).
     NotAtRest,
+    /// rekordbox, its agent or rbxport is running on this machine and may
+    /// have the library open.
+    AppRunning,
 }
 
 impl DeleteRefusalReason {
@@ -738,6 +794,7 @@ impl DeleteRefusalReason {
             Self::ReadOnlyMode => "read_only_mode",
             Self::TargetUnsafe => "target_unsafe",
             Self::NotAtRest => "not_at_rest",
+            Self::AppRunning => "app_running",
         }
     }
 }

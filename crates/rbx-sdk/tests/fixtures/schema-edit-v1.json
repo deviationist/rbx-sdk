@@ -33,6 +33,7 @@
       "key_note": null,
       "length_sec": 90,
       "local_path": "/local/music/Café/click 120.wav",
+      "overridden_checks": null,
       "pair": {
         "from": "/Volumes/Music",
         "index": 0,
@@ -95,6 +96,7 @@
       },
       "length_sec": 90,
       "local_path": "/local/music/Café/click 120.wav",
+      "overridden_checks": null,
       "pair": {
         "from": "/Volumes/Music",
         "index": 0,
@@ -122,6 +124,7 @@
       "key_note": null,
       "length_sec": 60,
       "local_path": "/local/music/control.wav",
+      "overridden_checks": null,
       "pair": null,
       "path_rewritten": false,
       "row_only": true,
@@ -204,20 +207,22 @@
     "delete_refusal_reasons": [
       "read_only_mode",
       "target_unsafe",
-      "not_at_rest"
+      "not_at_rest",
+      "app_running"
     ],
     "delete_refused_not_at_rest": {
       "ids": [
         "123456789",
         "987654321"
       ],
-      "message": "the folder of /copies/a/master.db holds master.db-journal: a library in use, not a copy at rest",
+      "message": "/copies/a/master.db looks in use: its folder holds master.db-journal, the database's SQLite sidecar files (something has it open, or stopped without closing it): close it, or override the write checks",
       "reason": "not_at_rest",
       "schema_version": 1,
       "status": "refused"
     },
     "deleted_mapped": {
       "not_found": [],
+      "overridden_checks": null,
       "rows": 2,
       "schema_version": 1,
       "status": "deleted",
@@ -247,6 +252,7 @@
       "not_found": [
         "424242"
       ],
+      "overridden_checks": null,
       "rows": 3,
       "schema_version": 1,
       "status": "deleted",
@@ -313,9 +319,19 @@
       "read_only_mode",
       "target_unsafe",
       "not_at_rest",
+      "app_running",
       "not_found",
       "invalid_value"
     ],
+    "edit_refused_app_running": {
+      "field": "genre",
+      "id": "123456789",
+      "message": "rekordbox's agent is running on this machine and may have this library open: quit it, or override the write checks",
+      "reason": "app_running",
+      "schema_version": 1,
+      "status": "refused",
+      "value": "Techno"
+    },
     "edit_refused_invalid_value": {
       "field": "year",
       "id": "123456789",
@@ -333,6 +349,7 @@
       "field": "key",
       "id": "123456789",
       "local_path": "/Volumes/Music/set/click 120.aiff",
+      "overridden_checks": null,
       "schema_version": 1,
       "status": "edited",
       "stored_after": null,
@@ -350,6 +367,34 @@
       "id": "123456789",
       "local_path": "/local/music/set/click 120.aiff",
       "mapped": true,
+      "overridden_checks": null,
+      "schema_version": 1,
+      "status": "edited",
+      "stored_after": "987654321",
+      "stored_before": "41",
+      "stored_path": "/Volumes/Music/set/click 120.aiff",
+      "title": "click 120",
+      "value": "Techno"
+    },
+    "edited_overridden": {
+      "after": "Techno",
+      "before": "House",
+      "changed": true,
+      "column": "GenreID",
+      "field": "genre",
+      "id": "123456789",
+      "local_path": "/local/music/set/click 120.aiff",
+      "mapped": true,
+      "overridden_checks": {
+        "apps_running": [
+          "rekordbox_agent"
+        ],
+        "holders": null,
+        "sidecars": [
+          "master.db-shm",
+          "master.db-wal"
+        ]
+      },
       "schema_version": 1,
       "status": "edited",
       "stored_after": "987654321",
@@ -366,6 +411,7 @@
       "field": "rating",
       "id": "123456789",
       "local_path": "/Volumes/Music/set/click 120.aiff",
+      "overridden_checks": null,
       "schema_version": 1,
       "status": "edited",
       "stored_after": 4,
@@ -400,6 +446,7 @@
       "read_only_mode",
       "target_unsafe",
       "not_at_rest",
+      "app_running",
       "share_missing",
       "not_absolute",
       "unsupported_format",

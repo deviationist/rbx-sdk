@@ -730,8 +730,8 @@ pub fn fixture_library(dir: &Path, spec: &LibrarySpec) -> io::Result<PathBuf> {
 /// NOT NULL column, a dropped schema row. Test support only.
 ///
 /// What keeps it off a real library, checked before anything is opened:
-/// - a library in use is refused: its folder holds a `-wal`, `-shm` or
-///   `-journal` file or rekordbox's working files (the listing of
+/// - a library in use is refused: its folder holds the database's own
+///   `-wal`, `-shm` or `-journal` file (the listing of
 ///   [`crate::library_in_use`]), or cannot be listed. SQLite replays a hot
 ///   journal when it first locks a file, before any page is decrypted, so
 ///   this check comes before the open;

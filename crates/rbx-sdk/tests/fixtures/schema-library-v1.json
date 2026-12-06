@@ -1,7 +1,36 @@
 {
-  "check_at_rest": {
+  "check_apps_running": {
+    "apps_running": [
+      "rekordbox_agent",
+      "rbxport"
+    ],
     "at_rest_and_intact": true,
     "error": null,
+    "holders": null,
+    "in_use": {
+      "files": [],
+      "in_use": false
+    },
+    "in_use_error": null,
+    "intact": true,
+    "opened": true,
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "quick_check": [
+      "ok"
+    ],
+    "schema_version": 1,
+    "source": "master-copy.db",
+    "tracks": 12,
+    "unaddressable_tracks": 0
+  },
+  "check_at_rest": {
+    "apps_running": [],
+    "at_rest_and_intact": true,
+    "error": null,
+    "holders": null,
     "in_use": {
       "files": [],
       "in_use": false
@@ -22,12 +51,14 @@
     "unaddressable_tracks": 0
   },
   "check_in_use_damaged": {
+    "apps_running": [],
     "at_rest_and_intact": false,
     "error": null,
+    "holders": null,
     "in_use": {
       "files": [
-        "master.db-wal",
-        "masterPlaylists6.xml"
+        "master.db-shm",
+        "master.db-wal"
       ],
       "in_use": true
     },
@@ -49,8 +80,10 @@
     "unaddressable_tracks": 1
   },
   "check_link": {
+    "apps_running": [],
     "at_rest_and_intact": false,
     "error": null,
+    "holders": null,
     "in_use": null,
     "in_use_error": {
       "kind": "refused",
@@ -71,11 +104,13 @@
     "unaddressable_tracks": 0
   },
   "check_not_opened": {
+    "apps_running": [],
     "at_rest_and_intact": false,
     "error": {
       "kind": "not_found",
       "message": "not found: gone/master.db"
     },
+    "holders": null,
     "in_use": null,
     "in_use_error": {
       "kind": "not_found",
@@ -94,11 +129,13 @@
     "unaddressable_tracks": null
   },
   "check_stopped": {
+    "apps_running": [],
     "at_rest_and_intact": false,
     "error": {
       "kind": "unreadable",
       "message": "unreadable: cannot read the library copy: SQL logic error"
     },
+    "holders": null,
     "in_use": {
       "files": [],
       "in_use": false
@@ -591,6 +628,11 @@
     "unmapped_prefixes": [],
     "without_path": 0
   },
+  "running_apps": [
+    "rekordbox",
+    "rekordbox_agent",
+    "rbxport"
+  ],
   "summary": {
     "album": "Album",
     "analysis": {
@@ -851,5 +893,26 @@
     "title": "Unmapped",
     "track_number": null,
     "year": null
+  },
+  "write_checks_clear": {
+    "apps_running": [],
+    "holders": null,
+    "sidecars": []
+  },
+  "write_checks_found": {
+    "apps_running": [
+      "rekordbox",
+      "rbxport"
+    ],
+    "holders": [
+      {
+        "name": "sqlitebrowser",
+        "pid": 4121
+      }
+    ],
+    "sidecars": [
+      "master.db-shm",
+      "master.db-wal"
+    ]
   }
 }
