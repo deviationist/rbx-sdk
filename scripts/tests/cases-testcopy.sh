@@ -22,11 +22,14 @@ def flag(name):
     return args[args.index(name) + 1] if name in args else None
 def on(name):
     return os.path.exists(os.path.join(ctl, name))
-# The sandbox lets the stub write inside the root only: its own log goes to
-# the run's TMPDIR there.
-log = os.path.join(os.environ["TMPDIR"], "stub-calls.log")
+# The sandbox lets the stub write inside the root only: one log per run in
+# the run's TMPDIR (source-check counts its calls there), and every call of
+# every run in the root's stub-calls.log, which a case reads afterwards.
+log = os.path.join(os.environ["TMPDIR"], "stub-run-calls.log")
 with open(log, "a") as f:
     f.write(cmd + "\n")
+with open("$TCR/stub-calls.log", "a") as f:
+    f.write(" ".join([cmd] + args) + "\n")
 db = flag("--db")
 # A command that opens a library: with ctl/want_pass, only with the fixture's
 # passphrase file (as the fixture command writes it).
@@ -37,6 +40,7 @@ if cmd in ("keys", "diff") and on("want_pass"):
         sys.exit(2)
 if cmd == "fixture":
     d = flag("--dir")
+    shape = flag("--shape") or "empty"
     if os.listdir(d):
         print(json.dumps({"error": "not empty"}))
         sys.exit(2)
@@ -45,9 +49,13 @@ if cmd == "fixture":
     os.makedirs(os.path.join(d, "share", "PIONEER", "USBANLZ"))
     with open(os.path.join(d, "fixture.passphrase"), "w") as f:
         f.write("stub-fixture-pass\n")
+    tracks = 40 if shape == "default" else 0
+    if on("fixture_wrong_shape"):
+        shape = "other"
     with open(os.path.join(d, "fixture.json"), "w") as f:
         json.dump({"made_by": "stub", "passphrase": "stub-name", "passphrase_file": "fixture.passphrase",
-                   "counts": {"tracks": 0}}, f)
+                   "shape": {"name": shape}, "counts": {"tracks": tracks},
+                   "track_ids": [str(10000 + i) for i in range(tracks)]}, f)
     if on("fixture_extra"):
         open(os.path.join(d, "master.db-wal"), "w").close()
     print(json.dumps({"ok": True}))
@@ -67,14 +75,66 @@ if cmd == "quick-check":
         os.mkdir(os.path.join(os.path.dirname(db), "unreadable"), 0)
     if on("link_on_quick"):
         os.link(db, os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "a-second-link"))
-    tracks = 0 if os.path.exists(os.path.join(os.path.dirname(db), "fixture.passphrase")) else 3
+    record = os.path.join(os.path.dirname(db), "fixture.json")
+    if os.path.exists(record):
+        tracks = json.load(open(record))["counts"]["tracks"]
+    else:
+        tracks = 0 if os.path.exists(os.path.join(os.path.dirname(db), "fixture.passphrase")) else 3
     print(json.dumps({"ok": not on("quick_fail"), "quick_check": ["ok"], "tracks": tracks}))
     sys.exit(1 if on("quick_fail") else 0)
 if cmd == "keys":
     keys = [{"pitch": p, "minor": m, "rows": 0, "classic": "Am", "camelot": "8A", "name": "Am",
              "holding": None, "analysed": None} for p in range(12) for m in (True, False)]
-    print(json.dumps({"notation": "classic", "rows": [], "keys": keys}))
+    rows = [{"id": "1", "name": "Am", "tracks": 1}, {"id": "2", "name": "Cm", "tracks": 1}] if on("key_rows") else []
+    print(json.dumps({"notation": "classic", "rows": rows, "keys": keys}))
     sys.exit(0)
+# edit and delete: with ctl/write_mode ignore_journal, a library in use is
+# not refused; refuse_and_change refuses and still changes master.db.
+# Otherwise a -journal beside the copy is refused (not_at_rest), and
+# anything else is answered without a write: edited unchanged, or every id
+# not found. With ctl/edit_answers, diff says identical and readback finds
+# every id, as edit.sh and delete.sh read them.
+if cmd == "diff" and on("edit_answers"):
+    print(json.dumps({"identical": True, "tables": [], "analysis": [],
+                      "tables_only_in_db": [], "tables_only_in_against": []}))
+    sys.exit(0)
+if cmd == "readback" and on("edit_answers"):
+    # Every id is a track, but the ones edit.sh takes as unknown (9...).
+    ids = args[args.index("--") + 1:]
+    print(json.dumps({"tracks": [{"id": i, "details": {"title": "stub"}, "row": {}} if not i.startswith("99999")
+                                 else {"id": i, "error": "no such track"} for i in ids]}))
+    sys.exit(0)
+if cmd in ("edit", "delete"):
+    mode = open(os.path.join(ctl, "write_mode")).read().strip() if on("write_mode") else "honest"
+    in_use = os.path.exists(db + "-journal") and mode != "ignore_journal"
+    if os.path.exists(db + "-journal") and on("kill_in_use"):
+        # The script is stopped while its in-use file is there.
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM)
+    if mode == "refuse_and_change":
+        with open(db, "ab") as f:
+            f.write(b"x")
+    ids = [a for a in args[args.index("--") + 1:]] if "--" in args else []
+    if cmd == "edit":
+        sets = [args[i + 1] for i, a in enumerate(args) if a == "--set"]
+        if in_use or mode == "refuse_and_change":
+            out = [{"status": "refused", "id": flag("--id"), "field": s.split("=")[0], "value": s.split("=", 1)[1],
+                    "reason": "not_at_rest", "message": "stub"} for s in sets[:1]]
+            print(json.dumps({"outcomes": out}))
+            sys.exit(1)
+        # With ctl/key_local_path, a key edit changed the track, whose file
+        # is the path that file holds.
+        key_path = open(os.path.join(ctl, "key_local_path")).read().strip() if on("key_local_path") else None
+        out = [{"status": "edited", "id": flag("--id"), "field": s.split("=")[0], "value": s.split("=", 1)[1],
+                "changed": bool(key_path) and s.startswith("key="), "local_path": key_path or "/nowhere"}
+               for s in sets]
+        print(json.dumps({"outcomes": out}))
+        sys.exit(0)
+    if in_use or mode == "refuse_and_change":
+        print(json.dumps({"outcome": {"status": "refused", "ids": ids, "reason": "not_at_rest", "message": "stub"}}))
+        sys.exit(1)
+    print(json.dumps({"outcome": {"status": "deleted", "tracks": [], "not_found": ids, "rows": 0}}))
+    sys.exit(1)
 if cmd == "add":
     mode = open(os.path.join(ctl, "add_mode")).read().strip() if on("add_mode") else "refuse"
     local = args[-1]
@@ -710,4 +770,415 @@ case_tc_discard_work() {
   eq "$RC" 0 "--older-than runs"
   if [ ! -e "$second" ] && [ -d "$TCR/work/no-marker" ]; then pass; else fail "only the older working copy goes"; fi
   if [ -d "$TCR/bases/b1" ]; then pass; else fail "bases are never discarded"; fi
+}
+
+case_tc_make_fixture_base_shapes() {
+  tc_world
+  tcrun make-fixture-base.sh --name pop --tool "$TC/tool" --shape default
+  eq "$RC" 0 "a fixture base of the default shape ($OUT)"
+  has "$OUT" "shape default, 40 tracks" "it names its shape and track count"
+  has "$(cat "$TCR/bases/pop/base.json")" '"shape": "default"' "base.json names the shape"
+  has "$(cat "$TCR/bases/pop/base.json")" '"tracks": 40' "and the track count"
+  tcrun make-fixture-base.sh --name e --tool "$TC/tool"
+  eq "$RC" 0 "no --shape is the empty shape"
+  has "$(cat "$TCR/bases/e/base.json")" '"shape": "empty"' "named empty"
+  tcrun make-fixture-base.sh --name x --tool "$TC/tool" --shape big
+  eq "$RC" 2 "an unknown shape is a usage error"
+  : >"$TC/ctl/fixture_wrong_shape"
+  tcrun make-fixture-base.sh --name w --tool "$TC/tool" --shape default
+  rm "$TC/ctl/fixture_wrong_shape"
+  eq "$RC" 1 "a record of another shape is refused"
+  has "$OUT" "not 'default'" "it says why"
+  if [ ! -e "$TCR/bases/w" ]; then pass; else fail "no base is made"; fi
+}
+
+# tc_accepted: a working copy of base b1 (W) with a passing add report.
+tc_accepted() {
+  tc_work
+  tc_report
+}
+
+# tc_report: a passing add report in W, as edit.sh reads it, and key rows in
+# the stub's library.
+tc_report() {
+  cat >"$W/reports/accept-report.json" <<JSON
+{"ok": true, "library_prefix": "/Volumes/T", "tracks": [
+ {"label": "clicks/a.wav", "id": "101", "stored_path": "/Volumes/T/clicks/a.wav", "local_path": "$W/audio/clicks/a.wav", "row_only": false, "key": "Am"},
+ {"label": "keys/k.aiff", "id": "102", "stored_path": "/Volumes/T/keys/k.aiff", "local_path": "$W/audio/keys/k.aiff", "row_only": false, "key": "Cm"},
+ {"label": "control/c.wav", "id": "103", "stored_path": "/Volumes/T/control/c.wav", "local_path": "$W/audio/control/c.wav", "row_only": true, "key": null}]}
+JSON
+  : >"$TC/ctl/key_rows"
+  : >"$TC/ctl/edit_answers"
+}
+
+case_tc_new_work_counts_edits_and_deletes() {
+  tc_world
+  tc_work
+  eq "$(marker edits)" 0 "no edits yet"
+  eq "$(marker deletes)" 0 "no deletes yet"
+}
+
+case_tc_edit_runs_its_steps_with_snapshots_and_marks() {
+  tc_world
+  tc_work
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "edit.sh needs add.sh's report"; has "$OUT" "run add.sh first" "it says why"
+  echo '{"ok": false}' >"$W/reports/accept-report.json"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "and a passing one"; has "$OUT" "did not pass" "it says why"
+  tc_report
+  local before
+  before=$(marker master_sha256)
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  # The stub edits nothing and diffs nothing: every step after the in-use
+  # case is a mismatch, and the run goes on to the end.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "in-use (1 of 1): ok" "the in-use case is refused and checked first"
+  has "$OUT" "key-tag-wav" "every step runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker master_sha256)" "$before" "the digest as it was"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'edit-*' | wc -l)" 9 "one snapshot per step (no base track in a copy base)"
+  eq "$(stat -c %a "$W/snapshots" "$W/snapshots/edit-00-in-use")" $'700\n700' "snapshot folders are 0700"
+  eq "$(stat -c %a "$W/snapshots/edit-00-in-use/master.db")" 600 "and their files 0600"
+  if cmp -s "$W/snapshots/edit-00-in-use/master.db" "$W/library/master.db"; then pass; else fail "the snapshot is the library"; fi
+  if [ -f "$W/reports/edit-report.json" ] && [ -f "$W/reports/edit-report.txt" ]; then pass; else fail "the report is written"; fi
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the edit acceptance" "it says why"
+}
+
+case_tc_edit_in_use_not_refused_or_a_refusal_that_writes() {
+  tc_world
+  tc_accepted
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" editing "the working copy stays marked editing"
+  rm "$TC/ctl/write_mode"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a working copy marked editing is refused"; has "$OUT" "marked 'editing'" "it says why"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "a refused edit changed library/master.db" "it says why"
+  eq "$(marker state)" editing "and leaves editing"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  # A journal already beside the copy: refused before anything.
+  tcrun new-work.sh --base b1 --label j
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  : >"$W/library/master.db-journal"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a library already in use is refused"; has "$OUT" "the library is in use" "it says why"
+  eq "$(marker state)" ready "nothing was marked"
+}
+
+case_tc_delete_runs_its_steps_and_marks() {
+  tc_world
+  tc_work
+  : >"$TC/ctl/edit_answers"
+  tcrun delete.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 2 "no ids is a usage error"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001 x-1
+  eq "$RC" 2 "an id that is not a number is a usage error"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001 10001
+  eq "$RC" 2 "an id given twice is a usage error"
+  local before
+  before=$(marker master_sha256)
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001 10002
+  # The stub finds no track: the delete step is a mismatch.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "in_use: ok" "the in-use case is refused and checked first"
+  has "$OUT" "again: ok" "the second delete runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker master_sha256)" "$before" "the digest as it was"
+  eq "$(marker deletes)" 0 "nothing removed"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'delete-*' | wc -l)" 3 "one snapshot per step"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the delete acceptance" "it says why"
+  # In use and not refused.
+  tcrun new-work.sh --base b1 --label u
+  W=$(tail -n1 <<<"$OUT")
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" deleting "the working copy stays marked deleting"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a working copy marked deleting is refused"; has "$OUT" "marked 'deleting'" "it says why"
+  tcrun add.sh --work "$W" --tool "$TC/tool" --library-prefix /Volumes/T
+  eq "$RC" 1 "and add.sh refuses it too"; has "$OUT" "marked 'deleting'" "named"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "removed nothing changed library/master.db" "it says why"
+  eq "$(marker state)" deleting "and leaves deleting"
+}
+
+case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
+  tc_world
+  tc_work
+  echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
+  local mark
+  # Each mark on its own refuses, before anything is packed.
+  for mark in edits=1 deletes=2 snapshots reports/edit-plan.json reports/delete-ids.txt; do
+    case $mark in
+      *=*) tc_marker_set_here "${mark%%=*}" "${mark#*=}" ;;
+      snapshots) mkdir "$W/snapshots" ;;
+      *) : >"$W/$mark" ;;
+    esac
+    tcrun pack.sh --work "$W"
+    eq "$RC" 1 "pack.sh refuses a working copy with $mark"
+    has "$OUT" "was edited or had tracks deleted" "it says why ($mark)"
+    if [ ! -e "$W/outbox" ]; then pass; else fail "no outbox ($mark)"; fi
+    case $mark in
+      *=*) tc_marker_set_here "${mark%%=*}" 0 ;;
+      snapshots) rmdir "$W/snapshots" ;;
+      *) rm "$W/$mark" ;;
+    esac
+  done
+  # A count that is not a number is refused as such.
+  tc_marker_set_here edits x
+  tcrun pack.sh --work "$W"
+  eq "$RC" 1 "a count that is not a number is refused"; has "$OUT" "edits=x, which is not a count" "named"
+  # An older marker with no counts is 0: past the edit marks.
+  sed -i '/^edits=/d; /^deletes=/d' "$W/.rbx-work"
+  tcrun pack.sh --work "$W"
+  hasnt "$OUT" "was edited" "a marker without counts is not refused as edited"
+  hasnt "$OUT" "not a count" "nor as malformed"
+}
+
+# tc_marker_set_here <key> <value>: sets a marker line of W, as the scripts do.
+tc_marker_set_here() {
+  local body
+  body=$(grep -v "^$1=" "$W/.rbx-work"; printf '%s=%s\n' "$1" "$2")
+  printf '%s\n' "$body" >"$W/.rbx-work"
+}
+
+case_tc_edit_older_marker_without_counts() {
+  tc_world
+  tc_accepted
+  sed -i '/^edits=/d; /^deletes=/d' "$W/.rbx-work"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  hasnt "$OUT" "already ran" "a marker without an edits= line is not taken for a run"
+  has "$OUT" "in-use (1 of 1): ok" "the set runs"
+  eq "$(marker state)" ready "and marks ready"
+  tcrun new-work.sh --base b1 --label d
+  W=$(tail -n1 <<<"$OUT")
+  sed -i '/^deletes=/d' "$W/.rbx-work"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  hasnt "$OUT" "already ran" "nor a marker without a deletes= line"
+  has "$OUT" "in_use: ok" "the delete runs"
+}
+
+case_tc_edit_key_tag_file_must_be_under_audio() {
+  tc_world
+  tc_work
+  mkdir -p "$TC/music"
+  printf 'not audio\n' >"$TC/music/x.aiff"
+  local target label sum want
+  for label in library link outside; do
+    tcrun new-work.sh --base b1 --label "k-$label"
+    W=$(tail -n1 <<<"$OUT")
+    tc_report
+    case $label in
+      library) target="$W/library/master.db"; want="not under the working copy's audio/" ;;
+      link) ln -s "$TC/music/x.aiff" "$W/audio/link.aiff"; target="$W/audio/link.aiff"; want="is outside the test-copy root" ;;
+      outside) target="$TC/music/x.aiff"; want="is outside the test-copy root" ;;
+    esac
+    sum=$(sha256sum <"$(realpath "$target")")
+    printf '%s\n' "$target" >"$TC/ctl/key_local_path"
+    : >"$TCR/stub-calls.log"
+    tcrun edit.sh --work "$W" --tool "$TC/tool"
+    eq "$RC" 1 "a key tag file $label is refused"
+    has "$OUT" "$want" "it says why ($label)"
+    eq "$(sha256sum <"$(realpath "$target")")" "$sum" "the file is unchanged ($label)"
+    eq "$(grep -c '^write-key' "$TCR/stub-calls.log")" 0 "write-key is never called ($label)"
+    has "$(cat "$TCR/stub-calls.log")" "^edit .*--set key=" "a key edit ran first ($label)"
+  done
+  rm "$TC/ctl/key_local_path"
+}
+
+# tc_checker_files <kind> <dir> [mutation]: a step's reports as edit.sh
+# (kind edit) or delete.sh (kind delete) leaves them, each within what the
+# call may change, then the mutation named.
+tc_checker_files() {
+  python3 -I -B - "$@" <<'PY'
+import json, os, sys
+kind, d = sys.argv[1], sys.argv[2]
+mutation = sys.argv[3] if len(sys.argv) > 3 else ""
+os.makedirs(d, exist_ok=True)
+def w(name, value):
+    with open(os.path.join(d, name), "w") as f:
+        json.dump(value, f)
+def table(name, **parts):
+    t = {"name": name, "columns_added": [], "columns_removed": [], "rows_added": [], "rows_removed": [], "rows_changed": []}
+    t.update(parts)
+    return t
+moved = {"db": "2", "against": "1"}
+counter = table("agentRegistry", rows_changed=[{"key": "localUpdateCount", "columns": {"int_1": moved, "updated_at": moved}}])
+share = {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"}
+if kind == "edit":
+    w("plan.json", {"steps": [{"index": 0, "name": "genre", "kind": "edit", "id": "10", "about": "a genre",
+        "sets": [{"field": "genre", "value": "G", "expect": {"status": "edited", "changed": True}}],
+        "new_rows": {"djmdGenre": 1}, "identical": False}]})
+    w("edit-0.json", {"outcomes": [{"status": "edited", "id": "10", "field": "genre", "value": "G", "column": "GenreID",
+        "changed": True, "before": None, "after": "G", "stored_before": None, "stored_after": "77", "local_path": "/x"}]})
+    w("edit-0-quick.json", {"ok": True, "quick_check": ["ok"]})
+    w("edit-0-readback.json", {"tracks": [{"id": "10", "details": {"genre": "G"}}]})
+    content = table("djmdContent", rows_changed=[{"key": "10", "row": {}, "columns": {
+        "GenreID": {"db": "77", "against": None}, "rb_local_usn": moved, "updated_at": moved}}])
+    genre = table("djmdGenre", rows_added=[{"ID": "77", "Name": "G"}])
+    diff = {"identical": False, "tables_only_in_db": [], "tables_only_in_against": [], "tables": [counter, content, genre],
+            "analysis": [{"id": "10", "path": {"db": "/p", "against": "/p"}, "files": [{"extension": "DAT", "same": True}]}]}
+    after = dict(share)
+    row = content["rows_changed"][0]["columns"]
+    if mutation == "other-table":
+        diff["tables"].append(table("djmdCue", rows_changed=[{"key": "c1", "row": {}, "columns": {"InMsec": moved}}]))
+    elif mutation == "other-row":
+        content["rows_changed"].append({"key": "11", "row": {}, "columns": {"Title": moved}})
+    elif mutation == "unedited-column":
+        row["Title"] = moved
+    elif mutation == "usn-still":
+        del row["rb_local_usn"]
+    elif mutation == "updated-at-still":
+        del row["updated_at"]
+    elif mutation == "extra-lookup-row":
+        genre["rows_added"].append({"ID": "78", "Name": "G"})
+    elif mutation == "unnamed-lookup-row":
+        genre["rows_added"] = [{"ID": "78", "Name": "H"}]
+    elif mutation == "other-counter-row":
+        counter["rows_changed"].append({"key": "other", "columns": {"int_1": moved}})
+    elif mutation == "analysis-files":
+        diff["analysis"][0]["files"][0]["same"] = False
+    elif mutation == "share":
+        after["PIONEER/USBANLZ/a/ANLZ0000.DAT"] = "12"
+    w("edit-0-diff.json", diff)
+    w("edit-0-share-before.json", share)
+    w("edit-0-share-after.json", after)
+else:
+    with open(os.path.join(d, "ids.txt"), "w") as f:
+        f.write("10\n20\n")
+    tracks = [{"id": "10", "title": "t10", "stored_path": "/s10", "local_path": "/s10", "analysis_path": None,
+               "artwork_path": None, "playlists": [{"id": "P1", "name": "P1", "path": ["P1"]}]},
+              {"id": "20", "title": "t20", "stored_path": "/s20", "local_path": "/s20", "analysis_path": None,
+               "artwork_path": None, "playlists": []}]
+    outcome = {"status": "deleted", "tracks": tracks, "not_found": [], "rows": 3}
+    w("delete-0-before.json", {"tracks": [
+        {"id": t["id"], "details": {"title": t["title"], "playlists": t["playlists"]},
+         "row": {"folder_path": t["stored_path"], "analysis_data_path": None}} for t in tracks]})
+    w("delete-0-readback.json", {"tracks": [{"id": "10", "error": "no such track"}, {"id": "20", "error": "no such track"}]})
+    w("delete-0-quick.json", {"ok": True, "quick_check": ["ok"]})
+    tomb = lambda: {"rb_local_deleted": {"db": "1", "against": "0"}, "rb_local_usn": moved, "updated_at": moved}
+    content = table("djmdContent", rows_changed=[{"key": i, "row": {}, "columns": tomb()} for i in ("10", "20")])
+    e1 = {"key": "e1", "columns": tomb(), "row": {"PlaylistID": "P1", "ContentID": "10", "TrackNo": "2"}}
+    e2 = {"key": "e2", "columns": {"TrackNo": {"db": "2", "against": "3"}, "rb_local_usn": moved, "updated_at": moved},
+          "row": {"PlaylistID": "P1", "ContentID": "30", "TrackNo": "2"}}
+    e3 = {"key": "e3", "columns": {"TrackNo": {"db": "3", "against": "4"}, "rb_local_usn": moved, "updated_at": moved},
+          "row": {"PlaylistID": "P1", "ContentID": "31", "TrackNo": "3"}}
+    entries = table("djmdSongPlaylist", rows_changed=[e1, e2, e3])
+    diff = {"identical": False, "tables_only_in_db": [], "tables_only_in_against": [], "analysis": [],
+            "tables": [counter, content, entries]}
+    after = dict(share)
+    if mutation == "history-row":
+        diff["tables"].append(table("djmdSongHistory", rows_changed=[{"key": "h1", "row": {}, "columns": {"rb_local_deleted": moved}}]))
+    elif mutation == "other-playlist":
+        entries["rows_changed"].append({"key": "e4", "columns": dict(e2["columns"]),
+                                        "row": {"PlaylistID": "P2", "ContentID": "40", "TrackNo": "2"}})
+    elif mutation == "other-columns":
+        e2["columns"]["UUID"] = moved
+    elif mutation == "not-tombstoned":
+        e1["columns"]["rb_local_deleted"] = {"db": "0", "against": "0"}
+    elif mutation == "entry-missing":
+        entries["rows_changed"].remove(e1)
+    elif mutation == "rows":
+        outcome["rows"] = 4
+    elif mutation == "share":
+        after["PIONEER/USBANLZ/a/ANLZ0000.DAT"] = "12"
+    elif mutation == "renumbered-wrong":
+        e3["columns"]["TrackNo"] = {"db": "4", "against": "4"}
+        e3["row"]["TrackNo"] = "4"
+    elif mutation == "renumbered-twice":
+        e2["columns"]["TrackNo"] = {"db": "1", "against": "3"}
+        e2["row"]["TrackNo"] = "1"
+    w("delete-0.json", {"outcome": outcome})
+    w("delete-0-diff.json", diff)
+    w("delete-0-share-before.json", share)
+    w("delete-0-share-after.json", after)
+PY
+}
+
+case_tc_check_edit_catches_what_an_edit_may_not_change() {
+  local d="$T/chk" m out rc
+  tc_checker_files edit "$d/ok"
+  out=$(python3 -I -B "$TCS/lib/tc.py" check-edit "$d/ok/plan.json" 0 "$d/ok" "$d/ok/r.jsonl" 2>&1); rc=$?
+  eq "$rc" 0 "the step within what an edit may change passes ($out)"
+  local case why
+  # <mutation>:<what check-edit must say>
+  for case in "other-table:djmdCue changed: an edit may not change it" \
+    "other-row:row 11 changed, not the edited track" \
+    "unedited-column:Title changed, which the step did not edit" \
+    "usn-still:rb_local_usn did not move" "updated-at-still:updated_at did not move" \
+    "extra-lookup-row:2 rows made, expected 1" "unnamed-lookup-row:a row no edit names: 78 'H'" \
+    "other-counter-row:more than its localUpdateCount row changed" \
+    "analysis-files:the analysis files of track 10 changed" "share:the share folder changed"; do
+    m=${case%%:*} why=${case#*:}
+    tc_checker_files edit "$d/$m" "$m"
+    out=$(python3 -I -B "$TCS/lib/tc.py" check-edit "$d/$m/plan.json" 0 "$d/$m" "$d/$m/r.jsonl" 2>&1); rc=$?
+    eq "$rc" 1 "check-edit catches $m ($out)"
+    has "$out" "$why" "and says why ($m)"
+  done
+}
+
+case_tc_check_delete_catches_what_a_delete_may_not_change() {
+  local d="$T/chk" m out rc
+  tc_checker_files delete "$d/ok"
+  out=$(python3 -I -B "$TCS/lib/tc.py" check-delete "$d/ok" 0 delete "$d/ok/ids.txt" 2>&1); rc=$?
+  eq "$rc" 0 "the delete within what a delete may change passes ($out)"
+  local case why
+  # <mutation>:<what check-delete must say>
+  for case in "history-row:djmdSongHistory changed: a delete may not change it" \
+    "other-playlist:an entry of playlist P2, which held no removed track, changed" \
+    "other-columns:changed, not a renumbering" "not-tombstoned:e1: .* not tombstoned" \
+    "entry-missing:playlist entries not tombstoned" "rows:rows 4, expected 2 tracks + 1 entries" \
+    "share:the share folder changed" "renumbered-wrong:e3: TrackNo 4 -> 4, expected 3" \
+    "renumbered-twice:e2: TrackNo 3 -> 1, expected 2"; do
+    m=${case%%:*} why=${case#*:}
+    tc_checker_files delete "$d/$m" "$m"
+    out=$(python3 -I -B "$TCS/lib/tc.py" check-delete "$d/$m" 0 delete "$d/$m/ids.txt" 2>&1); rc=$?
+    eq "$rc" 1 "check-delete catches $m ($out)"
+    has "$out" "$why" "and says why ($m)"
+  done
+}
+
+case_tc_in_use_file_removed_when_the_run_is_stopped() {
+  tc_world
+  tc_accepted
+  : >"$TC/ctl/kill_in_use"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 143 "edit.sh stopped by a signal during its in-use case"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "edit.sh removes the in-use file on the way out"; fi
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder is gone"
+  tcrun new-work.sh --base b1 --label k
+  W=$(tail -n1 <<<"$OUT")
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 143 "delete.sh stopped by a signal during its in-use case"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "delete.sh removes the in-use file on the way out"; fi
+  rm "$TC/ctl/kill_in_use"
 }

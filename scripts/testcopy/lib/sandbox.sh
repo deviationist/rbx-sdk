@@ -24,6 +24,8 @@ TC_PASS=()
 TC_MADE=()
 # Set to 1 once a script's work is complete: nothing is removed on exit.
 TC_DONE=0
+# Files removed whenever the script exits, however it exits (tc_drop_on_exit).
+TC_DROP=()
 
 # Every write right setpriv's Landlock knows.
 TC_RIGHTS=write-file,remove-file,remove-dir,make-reg,make-dir,make-sym,make-char,make-block,make-sock,make-fifo,refer,truncate
@@ -275,11 +277,22 @@ tc_mkdir_tree() {
   TC_MADE+=("r:$1")
 }
 
-# On a failed run, remove only what it made, newest first: files with rm,
-# folders with rmdir (a folder something else wrote into stays), and a tree
-# made with tc_mkdir_tree whole.
+# tc_drop_on_exit <path>: removes the file <path> when the script exits, on
+# success, failure or a signal alike (bash runs the EXIT trap on TERM and
+# INT), until tc_keep_on_exit. For a file a script makes for a moment, such
+# as the in-use case's master.db-journal.
+tc_drop_on_exit() { TC_DROP+=("$1"); }
+
+# tc_keep_on_exit: forget the files tc_drop_on_exit named.
+tc_keep_on_exit() { TC_DROP=(); }
+
+# On any exit, remove the files tc_drop_on_exit named. On a failed run, also
+# remove only what it made, newest first: files with rm, folders with rmdir
+# (a folder something else wrote into stays), and a tree made with
+# tc_mkdir_tree whole.
 _tc_on_exit() {
   local rc=$? i item
+  for item in "${TC_DROP[@]}"; do rm -f -- "$item"; done
   [ "$rc" -ne 0 ] && [ "$TC_DONE" -eq 0 ] || return 0
   for ((i = ${#TC_MADE[@]} - 1; i >= 0; i--)); do
     item=${TC_MADE[$i]}
@@ -368,6 +381,17 @@ tc_py() { python3 -I -B "$TC_PY" "$@"; }
 # Marker files (.rbx-work): key=value lines.
 tc_marker_get() { # <file> <key>
   sed -n "s/^$2=//p" "$1" | head -n1
+}
+
+# tc_marker_count <file> <key>: a count in the marker (adds, edits,
+# deletes); a working copy made before the key existed has none, which is 0.
+# Exits 1 on a value that is not a whole number.
+tc_marker_count() {
+  local v
+  v=$(tc_marker_get "$1" "$2")
+  v=${v:-0}
+  [[ $v =~ ^[0-9]+$ ]] || tc_die 1 "$1 holds $2=$v, which is not a count; discard the working copy"
+  printf '%s\n' "$v"
 }
 
 tc_marker_set() { # <file> <key> <value>: rewrites the file in place (no rename)

@@ -555,11 +555,12 @@ the guard sees each write.
 ## Test copies
 
 Whether rekordbox accepts a track added this way is proved on test copies
-only. **Nothing here reads or writes the live library or its share folder.**
-The only library read is the golden tests' frozen copy (the file
-`RBX_GOLDEN_MASTER_DB` names), and only to take a base; every add writes a
-working copy. The empty fixture base (below) reads no library at all. The
-plan is `plans/add-track.md`.
+only, and the edits and deletes are proved on them too. **Nothing here reads
+or writes the live library or its share folder.** The only library read is
+the golden tests' frozen copy (the file `RBX_GOLDEN_MASTER_DB` names), and
+only to take a base; every add, edit and delete writes a working copy. The
+fixture bases (below) read no library at all. The plans are
+`plans/add-track.md` and `plans/edit-delete-tracks.md`.
 
 ### The dev tool: `tools/rbx-addtrack`
 
@@ -577,10 +578,13 @@ yes, 1 no (a refusal, a check that failed), 2 an error, 30 usage.
 | `source-check --db <file> --settle-secs N --partial-suffixes <a:b or none>` | whether a file may be a base's source: the folder listed before any stat; a `-journal` or a non-empty `-wal` refused, an empty `-wal` and a `-shm` reported; rekordbox's other library files, a `share` folder, another database's companions and partial files (by suffix) refused; the file's and the folder's ctime older than the settle time; the installed library refused; a stat snapshot (size, mtime, ctime, inode, device, links) of the file, the folder and the companions; the SHA-256 | nothing |
 | `quick-check --db <file>` | `LibraryCopy::quick_check` and the track count | its private temp copy |
 | `add --db <file> [--path-map <pairs>] [--row-only] [--preset ...] <local path>...` | `add_track` per path, with `AccessMode::ReadWrite`; stops at a failure that changed the library | the target |
+| `edit --db <file> --id <id> --set <field=value>... [--path-map <pairs>]` | `edit_track` per `--set`, in order, on the track `--id`, with `AccessMode::ReadWrite`. A `--set` names a field by its `snake_case` name (any other name is a usage error) and its value is everything after the first `=`, which may be empty. As *Several edits on one copy* says: a refusal about the track or the value (`not_found`, `invalid_value`) lets the next be tried; a refusal about the copy and any failure stop it. Exit 0 every edit done (changed or not), 1 one refused, 2 one failed | the target |
+| `delete --db <file> [--path-map <pairs>] <id>...` | one `delete_tracks` call with every id, with `AccessMode::ReadWrite`. Exit 0 every id removed, 1 an id not found or a refusal, 2 a failure | the target |
+| `write-key --work <dir> --file <audio> --key <key>`, `read-key --file <audio>` | the SDK's `write_key` (with `AccessMode::ReadWrite`; `--key` may be empty) and `read_key`, so `edit.sh` writes the key tag as rb does. `write-key` writes only a file under a working copy's `audio/`: unless `<dir>` holds a `.rbx-work` file and the file's canonical path (every symlink resolved) is under `<dir>/audio/` (a plain folder), it refuses (exit 1) before the SDK is called. Then exit 0 written or passed over (`unsupported`, `read_only`), 1 refused, 2 failed. `read-key` reads any file | the audio file given (`write-key` only; upstream's new file renamed over it) |
 | `keys --db <file>` | the `djmdKey` rows, the live tracks on each, the library's notation, and for each of the 24 keys the name it gets in this library and the row that holds it | its private temp copy |
 | `readback --db <file> <id>...` | the track's details, `row_snapshot`, `summarize_analysis` | its private temp copy |
-| `diff --db <a> --against <b>` | every table, rows matched by `ID` (or the first column) and compared over the columns both sides have (a column only one side has is listed, not compared), and the analysis files (`.DAT`, `.EXT`, `.2EX`, `.3EX`, byte for byte and parsed) of every track whose `.DAT` is in either share folder | its private temp copies |
-| `fixture --dir <empty folder>` | an empty fixture library (*The empty fixture base*): upstream's fixture builder with no tracks, then `quick_check` and the counts through a private copy; the folder must exist, be a plain folder (not a link) and be empty | in that folder only: `master.db`, `share/PIONEER/USBANLZ/` (empty), `fixture.passphrase`, `fixture.json`, each new; and its private temp copy |
+| `diff --db <a> --against <b>` | every table, rows matched by `ID` (or the first column) and compared over the columns both sides have (a column only one side has is listed, not compared; a changed row is listed with the columns that differ and the whole row as `--db` holds it), and the analysis files (`.DAT`, `.EXT`, `.2EX`, `.3EX`, byte for byte and parsed) of every live track whose `.DAT` is in either share folder | its private temp copies |
+| `fixture --dir <empty folder> [--shape empty\|default]` | a fixture library (*The fixture bases*): upstream's fixture builder with no tracks (`empty`, the default) or its default shape (`default`), then `quick_check`, the counts and the track ids through a private copy; the folder must exist, be a plain folder (not a link) and be empty | in that folder only: `master.db`, `share/PIONEER/USBANLZ/` (empty), `fixture.passphrase`, `fixture.json`, each new; and its private temp copy |
 
 `--passphrase-file <file>` (the commands that open a library) gives a
 passphrase other than rekordbox's own: the fixture libraries' in the tests,
@@ -624,8 +628,9 @@ the sandbox (`lib/sandbox.sh`):
    the parents comparing (device, inode) with the root's, so a symlink out
    of the root fails; then the protected list, the same way. A working
    copy's parts (`library/`, its `master.db` and `share/`, `audio/`,
-   `reports/`, `returned/`, `outbox/`) must also resolve to themselves, so
-   none of them can be a link to another library, even inside the root.
+   `reports/`, `returned/`, `outbox/`, `snapshots/`) must also resolve to
+   themselves, so none of them can be a link to another library, even
+   inside the root.
 6. A folder a script makes is one that did not exist; on failure it removes
    only what it made, newest first. Only `discard-work.sh` removes a folder
    it did not make in the same run.
@@ -646,14 +651,16 @@ and every path is a flag.
   bases/<name>/                  read-only (chmod a-w), never written after it is taken
     master.db                    no -wal, -shm or -journal, ever
     base.json                    the source as given, its stat snapshot, SHA-256, time (UTC), commit, track count
-                                 (a fixture base: "fixture": true, no source, the tool's record as made_by)
+                                 (a fixture base: "fixture": true, its shape, no source, the tool's record as made_by)
     SHA256SUMS
     fixture.json, fixture.passphrase, share/PIONEER/USBANLZ/   a fixture base only
   work/<base>-<UTC stamp>[-<label>]/
-    .rbx-work                    the marker: base, base digest, fixture (0 | 1), state (ready | adding), master.db SHA-256, adds
+    .rbx-work                    the marker: base, base digest, fixture (0 | 1), state (ready | adding | editing | deleting),
+                                 master.db SHA-256, adds, edits, deletes
     fixture.passphrase           a fixture base's working copy only
     library/master.db            a copy of the base
     library/share/               new analysis and artwork files only
+    snapshots/edit-<step>/, snapshots/delete-<step>/   library/ (master.db and share/) before each edit.sh or delete.sh step
     audio/  outbox/  returned/  reports/
   tmp/<run>/                     each run's private TMPDIR and empty config folder
 ```
@@ -666,16 +673,21 @@ done.
 | Script | Does |
 |---|---|
 | `take-base.sh --db <copy> --name <name> --tool <path> [--settle-secs N]` | From the frozen copy only, on purpose. The source must not be inside a protected folder; `source-check` before, `cp --reflink=auto` of `master.db` alone (plain `cp` where GNU cp lacks it; an empty `-wal` and a `-shm` beside the source are reported and never copied), `source-check` after: the stat snapshots and SHA-256 equal, and the copy's SHA-256 the source's. `quick-check` of the copy alone. One hard link per file (before the `chmod`), then `base.json`, `SHA256SUMS`, `chmod -R a-w`. Prints the base's path. Needs `RBX_TESTCOPY_PARTIAL_SUFFIXES`. |
-| `make-fixture-base.sh --name <name> --tool <path>` | The empty fixture base (below): the tool's `fixture` in a staging folder in the run's temp folder; the folder must hold exactly the tool's files; they are copied into the new base, `quick-check` of the copy (no tracks), then frozen as `take-base.sh` freezes. Refuses a name that exists. Prints the base's path. |
-| `new-work.sh --base <name> [--label <label>]` | Verifies the base (`sha256sum -c`, read-only, one link per file), makes the working copy, copies `master.db`, makes `library/share/PIONEER/USBANLZ`, writes `.rbx-work` (`ready`). From a fixture base (its `base.json` says so, and its `SHA256SUMS` must cover `fixture.passphrase`) it also copies `fixture.passphrase` and marks `fixture=1`. Prints only the working copy's path. |
+| `make-fixture-base.sh --name <name> --tool <path> [--shape empty\|default]` | A fixture base (below), of the shape given (`empty` by default): the tool's `fixture` in a staging folder in the run's temp folder; the folder must hold exactly the tool's files, and its record the shape asked for; they are copied into the new base, `quick-check` of the copy (the track count the record gives; none for `empty`), then frozen as `take-base.sh` freezes. Refuses a name that exists. Prints the base's path. |
+| `new-work.sh --base <name> [--label <label>]` | Verifies the base (`sha256sum -c`, read-only, one link per file), makes the working copy, copies `master.db`, makes `library/share/PIONEER/USBANLZ`, writes `.rbx-work` (`ready`, no adds, edits or deletes). From a fixture base (its `base.json` says so, and its `SHA256SUMS` must cover `fixture.passphrase`) it also copies `fixture.passphrase` and marks `fixture=1`. Prints only the working copy's path. |
 | `add.sh --work <dir> --tool <path> --library-prefix <prefix> [--audio <file>]...` | Once per working copy, which must be `ready` with its recorded SHA-256. Generates the audio into `audio/` (below); maps `<prefix>=<work>/audio`, so each stored path is under a test folder on the rekordbox machine, never the music folders; marks `adding` before each add and `ready` after it (a refusal must leave the SHA-256 unchanged; anything else leaves `adding`, and the next run refuses: discard and start again); checks every outcome; reads every added track back; writes `reports/accept-report.json` and `reports/accept-summary.txt`. Exit 1 on any mismatch. |
-| `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base, and never from a fixture base's working copy: `fixture=1` in `.rbx-work`, a base whose `base.json` says `fixture`, or a `fixture.passphrase` in the working copy is refused, exit 1): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only") and `SHA256SUMS`. Nothing renames over a `master.db`. |
+| `edit.sh --work <dir> --tool <path>` | Once per working copy, after a passing `add.sh`; it must be `ready` with its recorded SHA-256. The edit set (below), one step at a time: before each, `library/` is copied to `snapshots/edit-<step>/`; the step's `edit` runs with the copy marked `editing`, then `ready` with the new SHA-256 (a refusal must leave the SHA-256 unchanged; anything else leaves `editing`, and the next run of any script refuses); then the tool's `quick-check` (the copy reopened and decrypted), its `diff` against the snapshot, which must show only what *What an edit may change* allows and every change the outcomes report, the SHA-256 of every file under `library/share/` before and after (unchanged), and the `readback` of the track, which must show each edited field as the outcome's `after`. The id it takes as unknown is read back first and must be no track. The in-use case's `master.db-journal` is removed however the run ends. Writes `reports/edit-report.json` and `reports/edit-report.txt`. Exit 1 on any mismatch. |
+| `delete.sh --work <dir> --tool <path> <id>...` | Once per working copy; it must be `ready` with its recorded SHA-256. Three steps, each with `library/` copied to `snapshots/delete-<step>/` first and the copy marked `deleting` during the call: the in-use case (below); the delete of the ids given, which must remove each, tombstone every playlist entry of it and renumber only the other entries of its playlists, each one number up for every removed entry before it (the diff against the snapshot shows only what *What a delete may change* allows; `rows` is the tracks plus their entries; no id reads back; the share folder is unchanged byte for byte); then the same ids again, every one `not_found` with the SHA-256 unchanged. After each, `quick-check`, the diff and the read-back. The audio under `audio/` must not change. Writes `reports/delete-report.json` and `reports/delete-report.txt`. Exit 1 on any mismatch. |
+| `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base, and never from a fixture base's working copy: `fixture=1` in `.rbx-work`, a base whose `base.json` says `fixture`, or a `fixture.passphrase` in the working copy is refused, exit 1): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only") and `SHA256SUMS`. Nothing renames over a `master.db`. An edited or deleted working copy is refused too (exit 1): `edits` or `deletes` in `.rbx-work` above 0 (a marker without them counts 0), or `snapshots/`, `reports/edit-plan.json` or `reports/delete-ids.txt` in it. |
 | `compare-returned.sh --work <dir> --tool <path>` | Diffs `returned/` (the library folder copied back) against the working copy: what rekordbox kept (the grid `PQTZ`, `BPM`, `KeyID`, `Analysed`), what it changed or added (expected: `.EXT` rewritten, `.2EX`, `.3EX`, `AnalysisUpdated`, `TrackInfoUpdated`; to learn: the control track), the `djmdKey` diff (the add's key row kept, none added by rekordbox), and everything else, table by table. "Kept" is said only of what was compared: a track the returned library lacks is "missing from the returned library", a column only one side has "not compared (columns differ)". Writes `reports/returned-<UTC stamp>.json` and `.txt`. |
 | `discard-work.sh --work <dir>` or `--older-than <days>` | Removes working copies: only folders directly under `<root>/work/` that hold `.rbx-work` and have no mount point under them. Only folders are made writable first, never files. |
 
 The scripts that open a library take `--passphrase-file` too, passed to the
-tool. In a working copy of a fixture base, `add.sh` and `compare-returned.sh`
-use its `fixture.passphrase` when none is given.
+tool. In a working copy of a fixture base, `add.sh`, `edit.sh`, `delete.sh`
+and `compare-returned.sh` use its `fixture.passphrase` when none is given.
+`pack.sh` and `compare-returned.sh` are for adds: `pack.sh` refuses an
+edited or deleted working copy (exit 1), as edits and deletes are not
+packed for the rekordbox machine in this round.
 
 **The acceptance set** (`add.sh`): click tracks of 90 s at 44.1 kHz (120
 and 128.5 BPM among them); a folder whose name has an accent, in NFC and
@@ -690,6 +702,39 @@ it). When the base has a row for every key, the tag spells a key it has in
 the other notation, and the track ends on the existing row with no row made.
 Each `--audio` file is copied in, read only, to see real tags and artwork.
 
+**The edit set** (`edit.sh`), on the tracks `add.sh` added and, in a working
+copy of a fixture base, the base's first track (its record lists the track
+ids). Each value is chosen so its outcome is known in advance:
+
+1. **In use**: an empty `master.db-journal` the script makes beside the copy;
+   an edit must be refused `not_at_rest` with the SHA-256 unchanged. The
+   script removes the file whatever the answer, and however the run ends
+   (a signal too); any other answer stops the run, leaving `editing`.
+2. **Every field** on an analysed added track, each read back: four new
+   artist names (artist, original artist, composer, remixer) and one album,
+   genre and label name, each one new row of its table; a key the library
+   has (another row than the track's).
+3. **Every field** on the base's first track, with the same names: no new
+   row.
+4. **The same values again**: `changed: false`, and the library identical.
+5. **Each empty value** upstream defines: a reference to `""`, a number to 0,
+   no key (NULL), No Color (`"0"`).
+6. **A new artist name** on the row-only track: one `djmdArtist` row more.
+7. **Refusals** that change nothing: `year=abc`, `year=10000`, `rating=6`,
+   `color=9`, a key name the library has no row for; then an id no live
+   track has (`not_found`), read back first to make sure.
+8. **The key tag**: the key track's key edited to another row; then, as rb
+   writes it, `write-key` of the edited name into its AIFF under `audio/`
+   and `read-key` back: the tag holds the name, and the AIFF's chunks but
+   its ID3 tag are unchanged. The file is the edit's `local_path`; the
+   script refuses (exit 1) one whose canonical path is outside the root or
+   not under the working copy's `audio/` before the tool is called, and the
+   tool's `write-key --work` checks the same again.
+9. **A WAV's key tag**: a key edit on the analysed WAV track; `write-key`
+   passes the file over (`unsupported`), and it is unchanged.
+
+No file under `audio/` but the key track's AIFF may change.
+
 **The end-to-end test**, `tools/rbx-addtrack/tests/acceptance.rs`, runs
 every script on fixture libraries: a live stand-in (with rekordbox's other
 files and a share folder) and a music folder stand-in as the protected list,
@@ -703,8 +748,8 @@ base (make-fixture-base, new-work, the tool's `add` of one analysed click
 track and one row-only track, `readback`, `diff` against the base, each tool
 run confined as the scripts confine it, `env -i`, `umask 077` and Landlock
 write access to the root only; then discard-work), and `add.sh` and
-`compare-returned.sh` on a fixture base with no `--passphrase-file`. It needs
-Landlock and fails without it.
+`compare-returned.sh` on a fixture base with no `--passphrase-file`, and the
+end-to-end fixture flow (below). It needs Landlock and fails without it.
 
 ### Running it
 
@@ -726,31 +771,44 @@ Then the check below, with `outbox/`; then
 `scripts/testcopy/compare-returned.sh --work "$work" --tool target/release/rbx-addtrack`
 and, once compared, `scripts/testcopy/discard-work.sh --work "$work"`.
 
-### The empty fixture base
+### The fixture bases
 
-`make-fixture-base.sh` makes a base with no tracks and no personal data: the
-fixed reference point for local end-to-end and integration tests, and for
-the later rounds (edit, delete). The tool's `fixture` command builds it with
-upstream's fixture builder (`rbl_db::fixture::build`, with zero tracks,
-playlists and history sessions) in a staging folder in the run's temp
-folder; the script then freezes it as `bases/<name>/` the way `take-base.sh`
+`make-fixture-base.sh` makes a base with no personal data: the fixed
+reference point for local end-to-end and integration tests, and for the
+edit and delete rounds. Two shapes (`--shape`):
+
+- **`empty`** (the default): no tracks, playlists or history sessions.
+- **`default`** (the populated base): upstream's fixture builder's own
+  default shape, `rbl_db::fixture::Shape::default()`: 40 tracks (ids from
+  `10000`), 3 playlists of 5 tracks under the root (each track in one
+  playlist at most), and 2 history sessions of 5 plays each, so the first
+  ten tracks are each in a playlist and a session. The tracks name files
+  that do not exist, have no key, artist or genre, and no cues (the
+  default shape makes none). It gives an edit tracks it did not add, and a
+  delete what an empty base cannot: a track in a playlist, with plays.
+
+The tool's `fixture` command builds it with upstream's fixture builder
+(`rbl_db::fixture::build`) in a staging folder in the run's temp folder;
+the script then freezes it as `bases/<name>/` the way `take-base.sh`
 freezes a copy, and refuses a name that exists. There is no source, so no
 protected-folder, settle or source check applies (and
 `RBX_TESTCOPY_PARTIAL_SUFFIXES` is not needed); the sandbox does.
 
-It holds the real schema and only the rows the builder always writes:
-`djmdProperty`, the `agentRegistry` update counter, the eight stock colours,
-and one My Tag category with two tags. Its `djmdKey` is empty, so the first
-analysed add that finds a key makes that key's row, named as the analysis
-names it (*Keys*); `add.sh` expects that row. `fixture.json`, kept in
-`base.json` as `made_by`, records how it was made: the tool's and the SDK's
-version, the upstream tag, the builder and its shape, the passphrase by name
-(`rbl_db::fixture::FIXTURE_PASSPHRASE`), and the counts (tracks, playlists,
-histories, the rows of every table).
+Besides its tracks, it holds the real schema and only the rows the builder
+always writes: `djmdProperty`, the `agentRegistry` update counter, the eight
+stock colours, and one My Tag category with two tags. Its `djmdKey` is
+empty, so the first analysed add that finds a key makes that key's row,
+named as the analysis names it (*Keys*); `add.sh` expects that row.
+`fixture.json`, kept in `base.json` as `made_by`, records how it was made:
+the tool's and the SDK's version, the upstream tag, the builder and its
+shape (by name and by number), the passphrase by name
+(`rbl_db::fixture::FIXTURE_PASSPHRASE`), the counts (tracks, playlists,
+histories, the rows of every table) and the track ids, in order.
 
 It is encrypted with that fixture passphrase, upstream's fixed one, which is
 not a secret. The base keeps it in `fixture.passphrase`; `new-work.sh` copies
-it into the working copy, where `add.sh` and `compare-returned.sh` find it.
+it into the working copy, where `add.sh`, `edit.sh`, `delete.sh` and
+`compare-returned.sh` find it.
 The tool reads only what it is given: pass `--passphrase-file` for
 `readback`, `diff`, `keys` or `add` run by hand.
 
@@ -778,10 +836,45 @@ scripts/testcopy/discard-work.sh --work "$work"
 
 The ids are in `reports/accept-report.json`. Instead of `add.sh`, the tool's
 `add` takes any file (`--path-map`, `--row-only`, `--passphrase-file`); the
-working copy's recorded SHA-256 then no longer matches, so `add.sh` and
-`pack.sh` refuse it afterwards. Run by hand, the tool is outside the
-sandbox: `readback` and `diff` only read (through private copies), and `add`
-writes only the `--db` it is given, its share folder and its private copies.
+working copy's recorded SHA-256 then no longer matches, so `add.sh`,
+`edit.sh`, `delete.sh` and `pack.sh` refuse it afterwards. Run by hand, the
+tool is outside the sandbox: `readback` and `diff` only read (through
+private copies), `add`, `edit` and `delete` write only the `--db` they are
+given (and, for `add`, its share folder) and their private copies, and
+`write-key` only a file under the `audio/` of the working copy `--work`
+names.
+
+### The end-to-end fixture flow: add, analyse, edit, delete
+
+On the populated base, all inside the sandbox, no real library anywhere:
+
+```
+export RBX_TESTCOPY_PROTECTED=<folders never to write>
+scripts/testcopy/make-fixture-base.sh --name populated --shape default \
+  --tool target/release/rbx-addtrack
+work=$(scripts/testcopy/new-work.sh --base populated --label flow)
+scripts/testcopy/add.sh --work "$work" --tool target/release/rbx-addtrack \
+  --library-prefix /Volumes/Test
+scripts/testcopy/edit.sh --work "$work" --tool target/release/rbx-addtrack
+scripts/testcopy/delete.sh --work "$work" --tool target/release/rbx-addtrack \
+  <an added track's id> 10001
+scripts/testcopy/discard-work.sh --work "$work"
+```
+
+`add.sh` adds and analyses the click tracks (their analysis files and the
+key rows the analysis makes), the AIFF whose `TKEY` names a key the base
+lacks, and the row-only control; `edit.sh` runs the edit set, the key tag
+and its in-use case; `delete.sh` removes an added track (with analysis
+files) and a base track (`10001`, in a playlist and a history session, which
+`edit.sh` does not touch), then the same ids again, with its in-use case.
+After each of the three, the tool's `quick-check` and `readback` of the
+tracks the step touched; at the end `readback` of every live track and
+`diff` against the base: the base's tracks and the added ones, less the two
+removed, and every other row as the base had it but for the rows the steps
+may change (the added tracks and their key rows, the edited base track, the
+new artist, album, genre and label rows, the removed base track, its
+playlist's entries, the update counter). The end-to-end test runs this flow
+under its watch.
 
 ## The operator's check on the rekordbox machine
 
