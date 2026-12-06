@@ -20,7 +20,7 @@ use std::fs;
 use edit_common::{
     edit_granted, edit_refused, edited, library, lookup_id, rows_by_id, set, tables_but, Lib,
 };
-use rbx_sdk::testing::LibrarySpec;
+use rbx_sdk::testing::{fixture_sql, LibrarySpec};
 use rbx_sdk::{
     edit_track, EditField, EditRefusalReason, FieldValue, LibraryCopy, EDIT_SCHEMA_VERSION,
 };
@@ -68,6 +68,14 @@ fn still_opens(lib: &Lib) -> LibraryCopy {
 /// row of that name.
 fn reference(copy: &LibraryCopy, table: &str, name: &str) -> FieldValue {
     FieldValue::Text(lookup_id(copy, table, "Name", name).unwrap())
+}
+
+/// The track's details as JSON: the object a field's name is a key of.
+fn details_json(copy: &LibraryCopy) -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::to_value(copy.track(TRACK).unwrap()).unwrap() {
+        serde_json::Value::Object(map) => map,
+        other => panic!("the details are not an object: {other}"),
+    }
 }
 
 fn live_rows(copy: &LibraryCopy, table: &str) -> usize {
@@ -181,9 +189,22 @@ fn every_field_is_written_and_read_back() {
     let mut seen = Vec::new();
     for (field, value, before, after, stored) in cases {
         let prior = row(&lib.copy(), TRACK);
+        let details_before = details_json(&lib.copy());
         let e = edited(edit_track(&lib.master, TRACK, &set(field, value), &options));
         let copy = still_opens(&lib);
         let now = row(&copy, TRACK);
+        // The field's name is a key of the track details, holding what
+        // `before` and `after` show (`docs/json-shape.md`, *Edit outcome*).
+        assert_eq!(
+            details_before.get(field.as_str()),
+            Some(&serde_json::to_value(&e.before).unwrap()),
+            "{field}: details before"
+        );
+        assert_eq!(
+            details_json(&copy).get(field.as_str()),
+            Some(&serde_json::to_value(&e.after).unwrap()),
+            "{field}: details after"
+        );
         assert_eq!(e.schema_version, EDIT_SCHEMA_VERSION);
         assert_eq!(
             (e.id.as_str(), e.field, e.value.as_str()),
@@ -666,6 +687,102 @@ fn no_color_is_zero_as_upstreams_app_sends_it() {
         );
         still_opens(&lib);
     }
+}
+
+/// The form's key list is what a key edit accepts: every name
+/// `LibraryCopy::key_names` gives is taken, as the track's key after; the
+/// rows it leaves out (deleted, padded) are refused; and a refused key edit
+/// names exactly that list.
+#[test]
+fn every_listed_key_name_is_accepted() {
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "INSERT INTO djmdKey (ID, ScaleName, rb_local_deleted, created_at, updated_at) VALUES \
+           ('50', 'Ebm', 1, '2026-01-01', '2026-01-01'), \
+           ('51', NULL, 0, '2026-01-01', '2026-01-01'), \
+           ('52', '', 0, '2026-01-01', '2026-01-01'), \
+           ('53', ' Fm', 0, '2026-01-01', '2026-01-01'), \
+           ('54', 'Am', 0, '2026-01-01', '2026-01-01'), \
+           ('55', 'abm', 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    let options = edit_granted(None);
+    let names = lib.copy().key_names().unwrap();
+    assert_eq!(
+        names,
+        ["5B", "8A", "abm", "Am", "Bm", "Cm", "Dm", "Em", "F#m", "Gm"]
+    );
+    for name in &names {
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Key, name),
+            &options,
+        ));
+        assert_eq!(e.after, text(name), "{name}");
+    }
+    still_opens(&lib);
+    let before = lib.state();
+    for left_out in ["Ebm", " Fm", "Fm"] {
+        let r = edit_refused(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Key, left_out),
+            &options,
+        ));
+        assert_eq!(r.reason, EditRefusalReason::InvalidValue, "{left_out:?}");
+        assert!(
+            r.message
+                .ends_with(&format!("; the library's keys: {}", names.join(", "))),
+            "{}",
+            r.message
+        );
+    }
+    assert_eq!(lib.state(), before, "the library is untouched");
+}
+
+/// The form's colour list is what a colour edit accepts: every id
+/// `LibraryCopy::colors` gives is taken, as its decimal text, and the track
+/// then shows the list's name for it (the library's own where it has one);
+/// an id past the list is refused.
+#[test]
+fn every_listed_colour_is_accepted() {
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdColor SET Commnt = 'Lime' WHERE ID = '5';",
+    )
+    .unwrap();
+    let options = edit_granted(None);
+    let colors = lib.copy().colors();
+    let ids: Vec<u8> = colors.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(colors[5].name.as_deref(), Some("Lime"));
+    for choice in &colors {
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Color, &choice.id.to_string()),
+            &options,
+        ));
+        assert_eq!(e.stored_after, text(&choice.id.to_string()));
+        assert_eq!(e.after, choice.name.clone().map(FieldValue::Text));
+        assert_eq!(
+            lib.copy().track(TRACK).unwrap().summary.color,
+            choice.name,
+            "{}",
+            choice.id
+        );
+    }
+    still_opens(&lib);
+    let r = edit_refused(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Color, "9"),
+        &options,
+    ));
+    assert_eq!(r.reason, EditRefusalReason::InvalidValue, "{}", r.message);
 }
 
 /// A track whose id is not a number cannot be read back through the library

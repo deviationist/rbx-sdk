@@ -3,8 +3,11 @@
 Reading a `master.db`: list, search and sort tracks, list playlists, folders
 and histories with their tracks, and give one track's details; with a path
 map, also find a track from a local file and check which paths the map
-covers; and check a library: whether it is in use and whether its file is
-intact (*Library check*). Read only.
+covers; check a library: whether it is in use and whether its file is
+intact (*Library check*); and give the lists an edit form and a file picker
+offer, which are what the edits accept: the key names, the colours, and
+whether a file's format is one an add imports (*Lists for an edit form*).
+Read only.
 Feature `rekordbox`; the code is `crates/rbx-sdk/src/library/`, the JSON shape
 is in `json-shape.md` (*Library*). Phase 2 plan:
 `plans/phase-2-tags-library.md`.
@@ -20,6 +23,9 @@ and `tests/library_lookup.rs`; the path check's in `tests/library_paths.rs`,
 check's are in `tests/library_check.rs`, `tests/library_check_no_open.rs`,
 `tests/library_installed.rs` and `src/library/in_use.rs`, and the shared
 listing's agreement with the edits' refusal in `src/library/edit/target.rs`.
+The lists' are in `tests/library_lists.rs` and `src/library/importable.rs`,
+and their agreement with the edits in `tests/edit_track.rs` and
+`tests/edit_add.rs` (feature `write`).
 
 The library edits, adding a track to a library copy (`add_track`),
 editing one field of a track (`edit_track`) and removing tracks from the
@@ -687,6 +693,61 @@ never stops at an unknown one.
 `playlists(with_tracks)` and `histories(with_tracks)` give the trees, depth
 first, siblings by position; `track_ids` is only there when asked for.
 
+## Lists for an edit form
+
+Three reads give a head the choices its edit form and file picker offer,
+each agreeing with the edit it feeds, so a choice offered is never refused
+for being one the edit does not know: the key names and the format rule are
+the edits' own code, and every colour id is one the colour edit accepts
+(`tests/edit_track.rs` and `tests/edit_add.rs` pin all three). None needs
+the feature `write` or an `AccessMode`; the two on a `LibraryCopy` read the
+private copy (*The copy rule*), so they refuse the installed library as
+every read does.
+
+**Key names: `LibraryCopy::key_names()`**, a list of names
+(`Result<Vec<String>, LibraryError>`). They are the names an edit of the
+field `key` accepts (`library-edits.md`, *Editing a field*), each once, and
+no other: the edit's own read, the list a refused key edit names. Upstream's
+writer takes the live `djmdKey` row whose `ScaleName` is exactly the name
+given, trimmed, so a NULL, empty or padded name (spaces around it) can never
+be named and is left out, as is a deleted row's. The order is upstream's
+app's key list: by each name's lowercase (`str::to_lowercase`), a tie (`Am`
+and `am`) by the name itself. Upstream's own list also holds deleted rows'
+names and repeats a name held by two rows; this one does neither. The names
+are as the library spells them, in whatever notation (classic, Camelot, Open
+Key): no name is made, and a key the library has no row for is not there. A
+library with no key rows gives an empty list.
+
+**Colours: `LibraryCopy::colors()`**, a list of colour choices
+(`Vec<ColorChoice>`, `{ id, name }`, `json-shape.md`, *Library*): No Color
+(id 0, `name` `null`) first, then the eight colours in id order, 1 to 8,
+the ids upstream's app's colour picker offers, in its order. An edit of the
+field `color` takes each id as its decimal text (`"5"`). Each name is the
+one the reads give a track of that colour (`color` in a track summary,
+through the same function): upstream's index's name
+(`rbl_index::Library::color_name`), read by upstream from the library's
+`djmdColor` at open (`rbl_index::read_color_names`). So it is the library's
+own name for the colour where it has one, and rekordbox's stock one
+(upstream's `rbl_db::COLOR_NAMES`, `Pink` for 1) where its row is missing,
+deleted, empty or NULL, or the table is not there. Nothing is read when it
+is called.
+
+**Importable files: `is_importable(path)`**, a `bool`, on no library.
+Whether `add_track` imports a file of this format: upstream's own rule
+(`rbl_db::import::is_audio`, over its list
+`rbl_db::import::AUDIO_EXTENSIONS`, the formats rekordbox plays; the SDK
+keeps no list of its own). The add's step 4 calls the same function and
+refuses a file it says no to as `unsupported_format` (`library-edits.md`,
+*Adding a track*). It reads the path's extension only, ASCII case ignored
+(`a.MP3` is importable; a name with no extension is not, nor a hidden file
+named only by one, `.mp3`), and opens, reads and stats nothing, so it
+answers for a path that does not exist too. A yes says the add will not
+refuse the file for its format; the add can still refuse it for anything
+else, each with its own reason: a path that is not a regular file (also
+`unsupported_format`, so a picker offers regular files only), a path that is
+not absolute or not UTF-8, unreadable tags, a key tag that is not a key, a
+track already in the library.
+
 ## Analysis state
 
 `analysis.analyzed`, `locked` and `has_analysis_file` follow upstream's
@@ -720,7 +781,7 @@ caller's configuration, never in this repository.
   shows, after sort and search, from 1). In `track(id)` it is the track's place
   in the collection.
 - `color` is the library's name for the colour (its own, else rekordbox's
-  stock one); `null` for none. `file_type`: 1 `mp3`, 4 and 6 `m4a`, 5
+  stock one), as `colors()` names its id; `null` for none. `file_type`: 1 `mp3`, 4 and 6 `m4a`, 5
   `flac`, 11 `wav`, 12 `aiff`; any other code is `null`.
 - Empty text columns are `null`; so are a year, track number or disc number
   of 0.

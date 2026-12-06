@@ -305,7 +305,9 @@ fn check_local(local_path: &Path) -> Result<Option<Key>, Stop> {
             ))
         }
     }
-    if !rbl_db::import::is_audio(local_path) {
+    // The rule `is_importable` gives a head's file picker: one function, so
+    // a file it offers is never refused here for its format.
+    if !crate::library::is_importable(local_path) {
         return Err(refuse(
             AddRefusalReason::UnsupportedFormat,
             format!("{shown} is not a format rekordbox imports"),

@@ -166,6 +166,22 @@ pub struct PlaylistRef {
     pub path: Vec<String>,
 }
 
+/// One entry of the library's colour list
+/// ([`LibraryCopy::colors`](super::LibraryCopy::colors)): a colour a track
+/// can have, for an edit form's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ColorChoice {
+    /// The colour's id, as `djmdContent.ColorID` stores it and as an edit
+    /// of the field `color` takes it (its decimal text): 0 is No Color, 1
+    /// to 8 the eight colours.
+    pub id: u8,
+    /// The name the library reads give a track of this colour
+    /// ([`TrackSummary::color`]): the library's own, else rekordbox's stock
+    /// one. `None` for 0, as a track with no colour shows none.
+    pub name: Option<String>,
+}
+
 /// What a playlist-tree node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

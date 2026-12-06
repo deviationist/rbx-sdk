@@ -115,8 +115,10 @@ refusal is made before it. From step 8 on, a failure is `failed` with
    (the library and the path map read it as a folder separator, so the
    path would be stored as another than the file's): both `unreadable`.
 4. The local file: a regular file of a format upstream imports
-   (`unsupported_format`), its tags readable (`unreadable`), and its key tag,
-   if any, a key (`unreadable_tag_key`; *Keys*).
+   (`unsupported_format`; the format is `is_importable`, upstream's rule by
+   extension, the one function a file picker asks: `library.md`, *Lists for
+   an edit form*), its tags readable (`unreadable`), and its key tag, if
+   any, a key (`unreadable_tag_key`; *Keys*).
 5. The library, through a private copy (`LibraryCopy`): drive substitution
    as stored (`BaseDBDrive` and `CurrentDBDrive` both set and different) is
    refused (`drive_substitution`); a live row at the stored path
@@ -261,9 +263,9 @@ upstream's:
 | `year`, `track_number` | `set_field_with_undo` | `ReleaseYear`, `TrackNo` | a whole number 0 to 9999; empty is 0 |
 | `disc_number` | `set_field_with_undo` | `DiscNo` | 0 to 999; empty is 0 |
 | `play_count` | `set_field_with_undo` | `DJPlayCount` | 0 to 999,999; empty is 0 (rekordbox's Reset DJ Play Count is `0`) |
-| `key` | `set_field_with_undo` | `KeyID` | the exact name of a `djmdKey` row the library has, trimmed; empty clears to NULL. No row is made |
+| `key` | `set_field_with_undo` | `KeyID` | the exact name of a `djmdKey` row the library has, trimmed; empty clears to NULL. No row is made. `LibraryCopy::key_names` lists the names it accepts |
 | `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 stars |
-| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written |
+| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written. `LibraryCopy::colors` lists the ids, 0 first, with their names |
 | `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
 
 `EditField::column` names the column, `EditField::parse` and `as_str` the
@@ -278,7 +280,9 @@ and its refusal of a value is passed through with its message
 (`"abc" is not a whole number`, `10000 is outside 0 to 9999`,
 `6 is not a rating between 0 and 5`). A key name the library does not have,
 in any spelling (`gm` for `Gm`, `9A`, `A minor`), is refused as upstream
-refuses it, and the message lists the library's key names.
+refuses it, and the message lists the library's key names: those
+`LibraryCopy::key_names` gives, in its order (`library.md`, *Lists for an
+edit form*).
 
 Upstream gives one error for every refusal (`WriteRefused`), so the SDK
 tells a refusal of the value from any other by its message: only these, and

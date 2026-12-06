@@ -7,7 +7,10 @@
 //! With the cargo feature `rekordbox` (off by default; it builds `SQLCipher`),
 //! the `tags` module reads audio-file tags (and the musical key in a file's
 //! tag, `read_key`) and the `library` module reads a copy of a `master.db`
-//! and checks a library (`check_library`: in use, and intact).
+//! and checks a library (`check_library`: in use, and intact). For an edit
+//! form and a file picker it lists what the edits accept: the key names and
+//! colours of a library copy, and whether an add imports a file's format
+//! (`is_importable`).
 //! Everything that can write sits behind a second feature, `write` (off by
 //! default, not implied by `rekordbox`), and every write call also needs
 //! [`AccessMode::ReadWrite`] in its options: see `docs/access.md`.
@@ -57,11 +60,11 @@ pub use error::{LibraryError, TagError};
 pub use library::{add_track, delete_tracks, edit_track};
 #[cfg(feature = "rekordbox")]
 pub use library::{
-    check_library, library_in_use, FileCounts, FileExample, InUse, LibraryCheck, LibraryCopy,
-    LibraryInfo, LibraryOptions, LocalLookupFailure, LocalTrackOutcome, PairReport,
-    PathCheckOptions, PathReport, PathState, PlaylistNode, SearchField, SharedLocalPath, SortKey,
-    TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackQuery, TrackSource, TrackSummary,
-    UnmappedPrefix,
+    check_library, is_importable, library_in_use, ColorChoice, FileCounts, FileExample, InUse,
+    LibraryCheck, LibraryCopy, LibraryInfo, LibraryOptions, LocalLookupFailure, LocalTrackOutcome,
+    PairReport, PathCheckOptions, PathReport, PathState, PlaylistNode, SearchField,
+    SharedLocalPath, SortKey, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackQuery,
+    TrackSource, TrackSummary, UnmappedPrefix,
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{

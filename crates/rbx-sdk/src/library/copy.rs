@@ -15,12 +15,13 @@ use tempfile::TempDir;
 
 use super::edit::{RowSnapshot, TableDump};
 use super::model::{
-    LibraryInfo, LibraryOptions, LibraryProvenance, LocalTrackOutcome, LookupFailure,
+    ColorChoice, LibraryInfo, LibraryOptions, LibraryProvenance, LocalTrackOutcome, LookupFailure,
     PathCheckOptions, PathReport, PlaylistNode, TrackDetails, TrackOutcome, TrackPage,
 };
 use super::open::{self, guard};
 use super::query::TrackQuery;
-use super::{lookup, paths, playlists};
+use super::tracks::color_shown;
+use super::{edit, lookup, paths, playlists};
 use crate::error::LibraryError;
 use crate::path_map::normalize;
 use crate::version::LIBRARY_SCHEMA_VERSION;
@@ -293,6 +294,44 @@ impl LibraryCopy {
     #[must_use]
     pub fn histories(&self, with_tracks: bool) -> Vec<PlaylistNode> {
         playlists::present(self.history_nodes(), with_tracks)
+    }
+
+    /// The library's key names, for an edit form's key list: the names an
+    /// edit of the field `key` accepts (`edit_track`), each once, and no
+    /// other.
+    ///
+    /// They are the edit's own read, the list a refused key edit names: the
+    /// live `djmdKey` rows' names that upstream's writer can find, which
+    /// takes the row named exactly as given, trimmed. So a NULL, empty or
+    /// padded name is left out, and so is a deleted row's. In upstream's
+    /// order, that of its app's key list: by each name's lowercase, a tie
+    /// by the name itself. An empty table gives an empty list.
+    pub fn key_names(&self) -> Result<Vec<String>, LibraryError> {
+        edit::read::key_names(&self.db)
+    }
+
+    /// The colours a track can have, for an edit form's colour list: No
+    /// Color (id 0, `name` `None`) first, then the eight colours in id
+    /// order, 1 to 8. Upstream's app offers the same ids in the same order
+    /// (its colour picker's `"0"` to `"8"`), and an edit of the field
+    /// `color` accepts each id as its decimal text (`edit_track`).
+    ///
+    /// Each name is the one the library reads give a track of that colour
+    /// (`TrackSummary::color`, through the same function): upstream's
+    /// index's (`rbl_index::Library::color_name`), which upstream read from
+    /// the library's `djmdColor` at open (`rbl_index::read_color_names`),
+    /// so the library's own name where it has one, else rekordbox's stock
+    /// one. Nothing is read here.
+    #[must_use]
+    pub fn colors(&self) -> Vec<ColorChoice> {
+        let eight = self.index.color_names().len();
+        (0..=eight)
+            .filter_map(|id| u8::try_from(id).ok())
+            .map(|id| ColorChoice {
+                id,
+                name: color_shown(&self.index, id),
+            })
+            .collect()
     }
 
     /// One live track's raw columns that its details do not show

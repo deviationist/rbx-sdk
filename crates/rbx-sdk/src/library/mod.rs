@@ -11,6 +11,11 @@
 //! a track from its local path, and checks which library prefixes the map
 //! covers and whether the mapped files are there.
 //!
+//! For an edit form and a file picker it gives the lists the edits accept:
+//! the library's key names (`LibraryCopy::key_names`) and colours
+//! (`LibraryCopy::colors`), and whether `add_track` imports a file's format
+//! (`is_importable`).
+//!
 //! Feature `rekordbox`. The JSON shape is `docs/json-shape.md` (*Library*),
 //! the rules are `docs/library.md`. The module tree and the re-exports below
 //! are frozen by the contract release (path mapping, C0): slice F owns
@@ -25,6 +30,7 @@ mod check;
 mod copy;
 mod details;
 mod edit;
+mod importable;
 mod in_use;
 mod lookup;
 mod model;
@@ -48,12 +54,13 @@ pub use edit::{
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     TableDump, WrittenFile,
 };
+pub use importable::is_importable;
 pub use in_use::library_in_use;
 pub use model::{
-    AnalysisState, CueSummary, FileCounts, FileExample, InUse, LibraryCheck, LibraryInfo,
-    LibraryOptions, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure,
-    PairReport, PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef,
-    SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
+    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, InUse, LibraryCheck,
+    LibraryInfo, LibraryOptions, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome,
+    LookupFailure, PairReport, PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode,
+    PlaylistRef, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
     UnmappedPrefix,
 };
 pub use query::{SearchField, SortKey, TrackQuery, TrackSource};

@@ -60,7 +60,11 @@ consumers' tests (`testing::fixture_sql`).
    the edits' `not_at_rest` refusal), whether its file is intact
    (`LibraryCopy::quick_check`, SQLite's `quick_check` on the private
    copy), and both in one outcome with one verdict (`check_library`,
-   `at_rest_and_intact`). See `docs/library.md`.
+   `at_rest_and_intact`). And the lists an edit form and a file picker
+   offer, each the edits' own rule: the library's key names
+   (`LibraryCopy::key_names`) and colours (`LibraryCopy::colors`), and
+   whether `add_track` imports a file's format (`is_importable`). See
+   `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.
@@ -219,7 +223,8 @@ read a dependency's `.cargo/config.toml`.
   precheck and the tag probe were retired
 - `docs/library.md`: library reads, the copy rule, queries, the path map
   (both directions, the `mapped` flag), lookup by local path, the path
-  check, the library check (in use, intact)
+  check, the library check (in use, intact), the lists for an edit form
+  (key names, colours, importable files)
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`),
   editing one field of a track (`edit_track`) and removing tracks from the
   collection (`delete_tracks`): the target, the stored path, the steps,

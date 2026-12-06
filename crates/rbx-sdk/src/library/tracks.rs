@@ -105,6 +105,15 @@ pub(super) fn some(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// A colour id as the library reads name it, in a track's `color` and in
+/// the colour list (`LibraryCopy::colors`): upstream's index's name
+/// (`rbl_index::Library::color_name`: the library's own, else the stock
+/// one). `None` for 0 (No Color) and any id outside the eight, which the
+/// index names with nothing.
+pub(super) fn color_shown(index: &rbl_index::Library, id: u8) -> Option<String> {
+    some(index.color_name(u32::from(id)))
+}
+
 impl LibraryCopy {
     fn resolve_source(&self, source: &TrackSource) -> Result<IndexSource, LibraryError> {
         let (id, history) = match source {
@@ -152,10 +161,7 @@ impl LibraryCopy {
         let at = row as usize;
         let id = index.ids[at];
         let bpm_x100 = Some(index.bpm_x100[at]).filter(|&b| b > 0);
-        let color = match index.color[at] {
-            0 => None,
-            n => some(index.color_name(u32::from(n))),
-        };
+        let color = color_shown(index, index.color[at]);
         let raw = self.analysed_raw.get(&id).copied().unwrap_or(0);
         let library_path = index.folder_path.get(at).to_string();
         let (local_path, mapped) = local_path_of(&self.options.path_map, &library_path);
