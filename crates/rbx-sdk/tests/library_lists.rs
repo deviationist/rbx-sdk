@@ -79,6 +79,25 @@ fn key_names_leave_out_what_an_edit_cannot_name_and_sort_by_lowercase() {
     );
 }
 
+/// Rows only a hand-edited library has: a BLOB name (it never equals the
+/// text an edit gives) and a NULL `ID` (upstream reads the row's id as
+/// text). Each is named so that a cast or a missing check would list it.
+#[test]
+fn key_names_leave_out_a_blob_name_and_a_row_with_no_id() {
+    let (_dir, master) = fixture(&LibrarySpec::default());
+    fixture_sql(
+        &master,
+        "INSERT INTO djmdKey (ID, ScaleName, rb_local_deleted, created_at, updated_at) VALUES \
+           ('60', X'45626D', 0, '2026-01-01', '2026-01-01'), \
+           (NULL, 'Fm', 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    assert_eq!(
+        open(&master).key_names().unwrap(),
+        ["5B", "8A", "Am", "Bm", "Cm", "Dm", "Em", "F#m", "Gm"]
+    );
+}
+
 #[test]
 fn an_empty_key_table_gives_no_names() {
     let mut spec = LibrarySpec::default();
@@ -184,11 +203,13 @@ fn colors_take_the_librarys_own_names() {
 
 #[test]
 fn a_library_without_a_colour_table_has_the_stock_names() {
-    let (_dir, master) = fixture(&LibrarySpec::default());
+    let spec = LibrarySpec::default();
+    let (_dir, master) = fixture(&spec);
     fixture_sql(&master, "DROP TABLE djmdColor;").unwrap();
     let copy = open(&master);
     assert_eq!(copy.colors(), choices(rbl_db::COLOR_NAMES));
     assert_eq!(names_of(&copy.colors()), upstreams_names(&master));
+    assert_tracks_agree(&copy, &spec);
 }
 
 #[test]

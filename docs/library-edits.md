@@ -282,7 +282,7 @@ and its refusal of a value is passed through with its message
 in any spelling (`gm` for `Gm`, `9A`, `A minor`), is refused as upstream
 refuses it, and the message lists the library's key names: those
 `LibraryCopy::key_names` gives, in its order (`library.md`, *Lists for an
-edit form*).
+edit form*), or says the library has no key name an edit can use.
 
 Upstream gives one error for every refusal (`WriteRefused`), so the SDK
 tells a refusal of the value from any other by its message: only these, and
