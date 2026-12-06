@@ -59,9 +59,11 @@ Branch `chore/release-<version>`. It holds:
 5. when the cycle changed code with a macOS branch, the on-demand macOS run
    on the branch (below), with its result in the PR.
 
-The PR changes `Cargo.toml` and `Cargo.lock`, so the helper workflow
-(`.github/workflows/helper.yml`, no secret) runs on it and proves the helper
-builds for its targets at the version about to be tagged. A person merges it.
+The helper workflow (`.github/workflows/helper.yml`, no secret) runs on
+version PRs only (their branch is `chore/release-<version>`) and on demand;
+on every other PR its job is skipped. The version PR changes `Cargo.toml` and
+`Cargo.lock`, so the workflow runs on it and proves the helper builds for its
+targets at the version about to be tagged. A person merges it.
 
 ### The on-demand macOS run
 

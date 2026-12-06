@@ -96,9 +96,13 @@ covers the script's argument errors (not a full build).
 ## The CI job
 
 `.github/workflows/helper.yml`: one matrix job per target (`macos-15` for both
-Mac targets, `windows-2025` for Windows, `ubuntu-24.04` for Linux), on
-`workflow_dispatch` and on pull requests that touch the helper, the SDK, the
-lockfile, the toolchain pin or the workflow. Each leg installs the toolchain
+Mac targets, `windows-2025` for Windows, `ubuntu-24.04` for Linux). It runs
+on demand (`workflow_dispatch`) and on release version PRs (branch
+`chore/release-<version>`, `docs/releasing.md`) that touch the helper, the
+SDK, the lockfile, the toolchain pin or the workflow. On any other PR the job
+is skipped (a job-level `if:`), so it uses no minutes; start it by hand
+(`gh workflow run helper.yml -R deviationist/rbx-sdk --ref <branch>`) when a
+PR needs the helper built before its release. Each leg installs the toolchain
 from `rust-toolchain.toml`, runs
 `scripts/build-helper.sh --target <target> --out dist` in bash and uploads
 `dist/` as the artifact `rbx-analyze-<target>`. The Intel Mac leg first adds
