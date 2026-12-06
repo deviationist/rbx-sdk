@@ -1,0 +1,112 @@
+# The tests whose code has a macOS branch, on a macOS runner: the holders
+# through /usr/sbin/lsof, the process check (rekordbox, its agent, rbxport)
+# and the macOS halves of the write-check tests. On demand only (no pull
+# request, push or schedule starts it): macOS minutes are dear, so it is run
+# before a release, and it runs a chosen set of tests, not the whole suite.
+# When to run it, how, its cost and what it covers: docs/releasing.md,
+# *The on-demand macOS run*. The job needs no secret.
+name: macos-tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: macOS tests (Apple Silicon)
+    runs-on: macos-15 # Apple Silicon
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      RBXPORT_TEST: "1"
+      GIT_TERMINAL_PROMPT: "0"
+      CARGO_INCREMENTAL: "0"
+      # A smaller target/ (so a smaller cache) and shorter links; a panic
+      # still names its file and line.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # The same selection for the build and the run, so the run builds
+      # nothing. Linux-only, so left out: write_checks_apps (its stand-in is
+      # a renamed /bin/sh, which Linux names by its file name),
+      # library_check_no_open and the *_no_events tests (inotify).
+      TESTS: >-
+        -p rbx-sdk
+        --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write
+        --lib
+        --test write_checks
+        --test library_check
+        --test edit_track
+        --test edit_delete
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: The machine, for the record
+        run: |
+          sw_vers
+          uname -m
+          # lsof prints its version on stderr and may exit non-zero.
+          /usr/sbin/lsof -v 2>&1 || true
+
+      # The operator's manual check from rbx-sdk PR #61: lsof on a file that
+      # is there and one that is not. Expected: exit 1, nothing on stdout,
+      # an error on stderr (the SDK reads that as "not known", never as "no
+      # holder"). Printed only; the tests below assert the SDK's reading.
+      - name: lsof on a missing file, by hand
+        run: |
+          set +e
+          /usr/sbin/lsof -w -F pc -- /etc/hosts /nonexistent \
+            > "$RUNNER_TEMP/lsof.out" 2> "$RUNNER_TEMP/lsof.err"
+          echo "exit $?"
+          echo "--- stdout"
+          cat "$RUNNER_TEMP/lsof.out"
+          echo "--- stderr"
+          cat "$RUNNER_TEMP/lsof.err"
+
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc -vV
+
+      - name: Restore the build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            macos-tests-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build the tests
+        run: |
+          # shellcheck disable=SC2086 # TESTS is a list of arguments
+          cargo test --locked $TESTS --no-run
+
+      # Saved after the build and before the run, also when the build
+      # failed, so a failing test (or a macOS compile error in the SDK's own
+      # code) does not throw the compiled dependencies away.
+      - name: Save the build cache
+        if: ${{ !cancelled() && steps.cache.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Run the tests
+        run: |
+          # shellcheck disable=SC2086 # TESTS is a list of arguments
+          cargo test --locked $TESTS --no-fail-fast

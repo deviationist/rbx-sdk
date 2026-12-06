@@ -851,8 +851,8 @@ The `lsof` half is tested in the Linux gate as far as it can be: the parser
 on recorded `-F` output (`src/library/holders/lsof.rs`), and the run, its
 exit codes, its stderr, a file that changes during the run, and its time
 limit with stand-in programs. The call itself runs
-on a Mac only, and is checked there by hand (`plans/write-checks.md`,
-*Testing the macOS half*).
+on a Mac only: the on-demand macOS run checks it (`releasing.md`, *The
+on-demand macOS run*).
 
 ## Queries
 
