@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.8.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.9.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -37,6 +37,10 @@ Since `0.8.0` a library copy can also be edited, one field of one track at a
 time (`edit_track`), and tracks removed from its collection (`delete_tracks`,
 rekordbox's Remove from Collection), both through upstream's own writer
 (`docs/library-edits.md`).
+Since `0.9.0` a public, read-only library check says whether a library is in
+use and whether it is intact (`check_library`, `library_in_use`,
+`LibraryCopy::quick_check`), and the testing module runs SQL on a fixture for
+consumers' tests (`testing::fixture_sql`).
 
 ## Scope, in order
 
