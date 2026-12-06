@@ -470,9 +470,20 @@ impl RunningApp {
         }
     }
 
-    /// The program in words, as the refusal messages name it.
-    #[cfg(any(test, feature = "write"))]
-    pub(crate) fn label(self) -> &'static str {
+    /// The program in words: the name the SDK's messages use for it (the
+    /// `app_running` refusal's, `docs/library-edits.md`), so a consumer's
+    /// own messages can name it the same way. Not the JSON's name
+    /// ([`as_str`](Self::as_str)).
+    ///
+    /// ```
+    /// use rbx_sdk::RunningApp;
+    ///
+    /// assert_eq!(RunningApp::Rekordbox.label(), "rekordbox");
+    /// assert_eq!(RunningApp::RekordboxAgent.label(), "rekordbox's agent");
+    /// assert_eq!(RunningApp::Rbxport.label(), "rbxport");
+    /// ```
+    #[must_use]
+    pub fn label(self) -> &'static str {
         match self {
             Self::Rekordbox => "rekordbox",
             Self::RekordboxAgent => "rekordbox's agent",
