@@ -220,6 +220,11 @@ by SDK `0.2.0`, which has no such key, compare clean against a newer SDK's
 read of the same copy; the baseline file stays `version: 1`. A mapped
 `local_path` is compared as always.
 
+**`color_id` is not compared** either, for the same reason: a baseline
+written before the SDK gave a track's colour id reads it as 0, so every
+coloured track of an unchanged library would be CHANGED. A track's colour is
+still compared, as `color`, the name the same stored id gives.
+
 `--results-out` and `--baseline-file` work for this set in this file format
 (the canary's cause detection uses them). `--results-out` is written when the
 exit code is 0 or 10, not when it is 30 (nothing was read).

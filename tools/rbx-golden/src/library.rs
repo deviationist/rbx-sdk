@@ -400,12 +400,16 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     // the fingerprint rule pins (another map is exit 30). And a baseline
     // written by SDK 0.2.0 has no such key, so comparing it would report
     // every track of an unchanged library as CHANGED.
+    // `color_id` is left out on both sides too: a baseline written before it
+    // reads it as 0, which would report every coloured track as CHANGED, and
+    // `color` (compared) names the colour from the same stored id.
     let tracks = |m: &BTreeMap<String, TrackDetails>| -> BTreeMap<String, (String, Value)> {
         m.iter()
             .map(|(id, d)| {
                 let mut v = to_value(d);
                 if let Some(o) = v.as_object_mut() {
                     o.remove("mapped");
+                    o.remove("color_id");
                 }
                 (id.clone(), (d.summary.title.clone(), v))
             })
@@ -785,6 +789,45 @@ mod tests {
                 ("track b (b)", "track.bpm_x100")
             ]
         );
+    }
+
+    /// A baseline written before `color_id` reads it as 0; the same library
+    /// read now has each colour's id. That is no change, and a change of the
+    /// colour beside it still is, as `color`.
+    #[test]
+    fn color_id_is_not_compared_and_a_colour_change_still_is() {
+        let coloured = || {
+            let mut now = day(&[]);
+            for d in now.tracks.values_mut() {
+                d.summary.color = Some("Orange".into());
+                d.summary.color_id = 3;
+            }
+            now
+        };
+        // The baseline comes from JSON without the key, as an old file does.
+        let mut value =
+            serde_json::to_value(document(coloured(), src(), &PathMap::default())).unwrap();
+        for d in value["tracks"].as_object_mut().unwrap().values_mut() {
+            d.as_object_mut().unwrap().remove("color_id").unwrap();
+        }
+        let base: LibraryBaseline = serde_json::from_value(value).unwrap();
+        assert!(base.tracks.values().all(|d| d.summary.color_id == 0));
+        assert!(
+            diff(&base, &coloured()).is_empty(),
+            "{:?}",
+            diff(&base, &coloured())
+        );
+
+        let mut recoloured = coloured();
+        let b = recoloured.tracks.get_mut("b").unwrap();
+        b.summary.color = Some("Green".into());
+        b.summary.color_id = 5;
+        let changes = diff(&base, &recoloured);
+        let fields: Vec<(&str, &str)> = changes
+            .iter()
+            .flat_map(|c| c.diffs.iter().map(|d| (c.path.as_str(), d.field.as_str())))
+            .collect();
+        assert_eq!(fields, [("track b (b)", "track.color")]);
     }
 
     #[test]

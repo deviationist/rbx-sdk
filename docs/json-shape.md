@@ -171,7 +171,10 @@ so the library version stays 1. The edit
 surface gained `overridden_checks` on `added`, `edited` and `deleted` (an
 optional field: an outcome written before it reads with it `null`) and the
 reason `app_running`; `not_at_rest` keeps its name and narrows with the
-listing. The edit version stays 1.
+listing. The edit version stays 1. The library surface then gained
+`color_id` on the track summary, and so on the track details: an additive
+field that a summary written before it reads as 0. The library version
+stays 1.
 
 ## Tags
 
@@ -270,7 +273,7 @@ are in `library.md`.
 |---|---|
 | library info | `schema_version`, `source` (the path given), `tracks`, `playlists`, `folders`, `smart_playlists`, `histories`, `provenance` |
 | track page | `total` (before offset and limit), `tracks` (track summaries) |
-| track summary | `schema_version`, `id`, `position` (the list's `#` column), `title`, `artist`, `album`, `genre`, `label`, `key`, `bpm`, `bpm_x100`, `duration_sec`, `rating`, `color` (name), `date_added`, `file_type` (a tag `format`), `file_size`, `file_name` (as stored), `library_path` (as the library resolves it on this machine), `local_path` (`library_path` through the path map), `mapped` (boolean, **absent** unless a path map is set: whether a pair matched `library_path`; also absent for a track whose library path is empty), `analysis` |
+| track summary | `schema_version`, `id`, `position` (the list's `#` column), `title`, `artist`, `album`, `genre`, `label`, `key`, `bpm`, `bpm_x100`, `duration_sec`, `rating`, `color` (name), `color_id` (an integer, 0 to 8: the id of the colour `color` names, the value an edit of `color` takes; 0 for none), `date_added`, `file_type` (a tag `format`), `file_size`, `file_name` (as stored), `library_path` (as the library resolves it on this machine), `local_path` (`library_path` through the path map), `mapped` (boolean, **absent** unless a path map is set: whether a pair matched `library_path`; also absent for a track whose library path is empty), `analysis` |
 | `analysis` | `analyzed`, `locked`, `has_analysis_file` (booleans) |
 | track details | every summary field, flattened in, then `album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`, `mix_name`, `comment`, `message`, `year`, `release_date`, `track_number`, `disc_number`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `play_count`, `date_created`, `cues`, `playlists` |
 | `cues` | `hot_cues`, `hot_letters` (`ABD`), `memory_cues`, `loops`, `active_loop` |
@@ -282,14 +285,15 @@ are in `library.md`.
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
 absent, with two exceptions: `track_ids` (there only when asked for) and
 `mapped` (there only when a path map is set, and the track has a path).
-`mapped` is absent rather than `null` so that output without a path map is
-exactly what SDK `0.2.0` wrote. Both are optional fields, so the version
-stays 1. Smart-playlist members depend on today's date.
+`mapped` is absent rather than `null` so that output without a path map
+has the keys SDK `0.2.0` wrote, plus `color_id` (added since). Both are
+optional fields, so the version stays 1. Smart-playlist members depend on
+today's date.
 
 ```json
 { "status": "found", "schema_version": 1, "id": "10000", "position": 1,
   "title": "Sunrise Groove", "artist": "Alpha", "key": "Am", "bpm": 128.0,
-  "bpm_x100": 12800, "file_type": "mp3",
+  "bpm_x100": 12800, "color": "Pink", "color_id": 1, "file_type": "mp3",
   "library_path": "/library-prefix/music/a.mp3", "local_path": "/music/a.mp3",
   "mapped": true,
   "analysis": { "analyzed": true, "locked": false, "has_analysis_file": true },

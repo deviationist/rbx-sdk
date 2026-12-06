@@ -437,7 +437,7 @@ upstream's:
 | `play_count` | `set_field_with_undo` | `DJPlayCount` | 0 to 999,999; empty is 0 (rekordbox's Reset DJ Play Count is `0`) |
 | `key` | `set_field_with_undo` | `KeyID` | the exact name of a `djmdKey` row the library has, trimmed; empty clears to NULL. No row is made. `LibraryCopy::key_names` lists the names it accepts |
 | `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 stars |
-| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written. `LibraryCopy::colors` lists the ids, 0 first, with their names |
+| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written. `LibraryCopy::colors` lists the ids, 0 first, with their names. A track's `color_id` in the reads is its id here: `--set color=<color_id>` (its decimal text) leaves the track as it is (`changed: false`), unless it stores an id outside 0 to 8, which reads as 0 and is then written as `"0"` |
 | `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
 
 `EditField::column` names the column, `EditField::parse` and `as_str` the

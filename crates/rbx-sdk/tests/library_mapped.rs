@@ -26,15 +26,17 @@ fn flags(copy: &LibraryCopy) -> Vec<Option<bool>> {
         .collect()
 }
 
-/// A track summary's keys as SDK 0.2.0 wrote them: the summary row of
+/// A track summary's keys without a path map: SDK 0.2.0's, plus
+/// `color_id` (added since, an additive field). The summary row of
 /// `docs/json-shape.md` (*Library*) without `mapped`. Sorted.
-const SUMMARY_KEYS_0_2_0: [&str; 21] = [
+const SUMMARY_KEYS: [&str; 22] = [
     "album",
     "analysis",
     "artist",
     "bpm",
     "bpm_x100",
     "color",
+    "color_id",
     "date_added",
     "duration_sec",
     "file_name",
@@ -89,21 +91,17 @@ fn keys(value: &serde_json::Value) -> Vec<&str> {
 }
 
 #[test]
-fn no_map_means_no_flag_and_the_0_2_0_key_set() {
+fn no_map_means_no_flag_and_the_0_2_0_keys_and_color_id() {
     // Every row, the odd paths (empty, bare name, cloud) included.
     let (_d, copy) = open_with(&LibrarySpec::odd_paths(), "");
     assert!(flags(&copy).iter().all(Option::is_none));
-    let mut details_keys: Vec<&str> = SUMMARY_KEYS_0_2_0
-        .iter()
-        .chain(&DETAILS_KEYS)
-        .copied()
-        .collect();
+    let mut details_keys: Vec<&str> = SUMMARY_KEYS.iter().chain(&DETAILS_KEYS).copied().collect();
     details_keys.sort_unstable();
     let page = copy.tracks(&TrackQuery::default()).unwrap();
     assert_eq!(page.tracks.len(), 17);
     for summary in &page.tracks {
         let json = serde_json::to_value(summary).unwrap();
-        assert_eq!(keys(&json), SUMMARY_KEYS_0_2_0, "summary {}", summary.id);
+        assert_eq!(keys(&json), SUMMARY_KEYS, "summary {}", summary.id);
         let details = serde_json::to_value(copy.track(&summary.id).unwrap()).unwrap();
         assert_eq!(keys(&details), details_keys, "details {}", summary.id);
     }

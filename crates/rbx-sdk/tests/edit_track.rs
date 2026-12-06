@@ -22,7 +22,10 @@ use edit_common::{
     tables_but, Lib,
 };
 use rbx_sdk::testing::{fixture_sql, LibrarySpec};
-use rbx_sdk::{EditField, EditRefusalReason, FieldValue, LibraryCopy, EDIT_SCHEMA_VERSION};
+use rbx_sdk::{
+    EditField, EditRefusalReason, FieldValue, LibraryCopy, TrackQuery, TrackSummary,
+    EDIT_SCHEMA_VERSION,
+};
 
 /// "Deep Current": Alpha, Dawn, House, Lab One, 8A, one star, Pink, track 2,
 /// disc 1, 2002, played once, no comment.
@@ -802,6 +805,7 @@ fn every_listed_colour_is_accepted() {
             "{}",
             choice.id
         );
+        assert_eq!(lib.copy().track(TRACK).unwrap().summary.color_id, choice.id);
     }
     still_opens(&lib);
     let r = edit_refused(edit_track(
@@ -811,6 +815,114 @@ fn every_listed_colour_is_accepted() {
         &options,
     ));
     assert_eq!(r.reason, EditRefusalReason::InvalidValue, "{}", r.message);
+}
+
+/// A track's `color_id` is the colour edit's value for the colour it
+/// shows: an edit to it (its decimal text) is `changed: false` and leaves
+/// the library's tables as they were, for every stock colour, a colour the
+/// library names itself, NULL, `"0"`, empty and other text upstream reads
+/// as one of those ids. A stored id outside 0 to 8 reads as 0 (the track
+/// shows no colour); an edit to 0 then writes `"0"` (`changed: true`), as
+/// the stored value is not 0, and the track shows no colour before and
+/// after.
+#[test]
+fn an_edit_to_the_tracks_color_id_changes_nothing() {
+    let spec = LibrarySpec::default();
+    let options = edit_granted(None);
+    // Each track's colour edited to its own `color_id`, but the tracks at
+    // `skip`: nothing written. Gives the tracks as read before.
+    let each_unchanged = |lib: &Lib, skip: &[&str]| {
+        let tracks = lib.copy().tracks(&TrackQuery::default()).unwrap().tracks;
+        let before = tables_but(&lib.copy(), &[]);
+        for t in tracks.iter().filter(|t| !skip.contains(&t.id.as_str())) {
+            let value = t.color_id.to_string();
+            let e = edited(edit_track(
+                &lib.master,
+                &t.id,
+                &set(EditField::Color, &value),
+                &options,
+            ));
+            assert!(!e.changed, "{} at {value}", t.id);
+            assert_eq!(e.before, t.color.clone().map(FieldValue::Text), "{}", t.id);
+            assert_eq!(e.before, e.after, "{}", t.id);
+            assert_eq!(e.stored_before, e.stored_after, "{}", t.id);
+        }
+        assert_eq!(tables_but(&still_opens(lib), &[]), before);
+        tracks
+    };
+    let ids_of = |tracks: &[TrackSummary]| {
+        let mut ids: Vec<u8> = tracks.iter().map(|t| t.color_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+
+    // The fixture's NULL and its eight stock ids, one renamed.
+    let lib = library(&spec);
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdColor SET Commnt = 'Lime' WHERE ID = '5';",
+    )
+    .unwrap();
+    let tracks = each_unchanged(&lib, &[]);
+    assert_eq!(ids_of(&tracks), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert!(tracks
+        .iter()
+        .any(|t| t.color_id == 5 && t.color.as_deref() == Some("Lime")));
+
+    // Other stored values, on a fresh library.
+    let lib = library(&spec);
+    let read_as_ids = [
+        (9, "'0'"),
+        (10, "''"),
+        (11, "' 3 '"),
+        (2, "'abc'"),
+        (3, "'05'"),
+    ];
+    let outside = [(4, "'9'"), (6, "'300'"), (7, "'-1'")];
+    let sql = read_as_ids
+        .iter()
+        .chain(&outside)
+        .map(|(at, value)| {
+            format!(
+                "UPDATE djmdContent SET ColorID = {value} WHERE ID = '{}';",
+                spec.tracks[*at].id
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    fixture_sql(&lib.master, &sql).unwrap();
+    let outside_ids: Vec<&str> = outside
+        .iter()
+        .map(|(at, _)| spec.tracks[*at].id.as_str())
+        .collect();
+    let tracks = each_unchanged(&lib, &outside_ids);
+    assert_eq!(ids_of(&tracks), [0, 1, 3, 5, 8]);
+
+    assert_eq!(
+        tracks
+            .iter()
+            .filter(|t| outside_ids.contains(&t.id.as_str()))
+            .count(),
+        outside.len()
+    );
+    for t in tracks
+        .iter()
+        .filter(|t| outside_ids.contains(&t.id.as_str()))
+    {
+        assert_eq!((t.color_id, t.color.clone()), (0, None), "{}", t.id);
+        let e = edited(edit_track(
+            &lib.master,
+            &t.id,
+            &set(EditField::Color, "0"),
+            &options,
+        ));
+        assert!(e.changed, "{}", t.id);
+        assert_eq!((e.before, e.after), (None, None), "{}", t.id);
+        assert_eq!(e.stored_after, text("0"), "{}", t.id);
+        let now = still_opens(&lib).track(&t.id).unwrap().summary;
+        assert_eq!((now.color_id, now.color), (0, None), "{}", t.id);
+    }
 }
 
 /// A track whose id is not a number cannot be read back through the library
