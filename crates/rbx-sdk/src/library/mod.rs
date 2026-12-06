@@ -2,6 +2,11 @@
 //! tracks, list playlists, folders and histories, and give one track's
 //! details.
 //!
+//! The library check says whether a library is in use (`in_use`: one
+//! listing of its folder, the same code as the edits' `not_at_rest`
+//! refusal) and whether its file is intact (`LibraryCopy::quick_check`),
+//! and `check` does both, with the open, in one outcome.
+//!
 //! With a path map it also says whether each track's path was mapped, finds
 //! a track from its local path, and checks which library prefixes the map
 //! covers and whether the mapped files are there.
@@ -16,9 +21,11 @@
 //! tracks from the collection (`delete_tracks`), each feature `write`, and
 //! their read-only read-back. The contract is `docs/library-edits.md`.
 
+mod check;
 mod copy;
 mod details;
 mod edit;
+mod in_use;
 mod lookup;
 mod model;
 mod open;
@@ -27,6 +34,7 @@ mod playlists;
 mod query;
 mod tracks;
 
+pub use check::check_library;
 pub use copy::LibraryCopy;
 #[cfg(feature = "write")]
 pub use edit::{add_track, delete_tracks, edit_track};
@@ -38,10 +46,11 @@ pub use edit::{
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     TableDump, WrittenFile,
 };
+pub use in_use::library_in_use;
 pub use model::{
-    AnalysisState, CueSummary, FileCounts, FileExample, LibraryInfo, LibraryOptions,
-    LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, PairReport,
-    PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef,
+    AnalysisState, CueSummary, FileCounts, FileExample, InUse, LibraryCheck, LibraryInfo,
+    LibraryOptions, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure,
+    PairReport, PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef,
     SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
     UnmappedPrefix,
 };

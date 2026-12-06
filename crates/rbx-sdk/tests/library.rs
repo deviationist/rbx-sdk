@@ -1321,7 +1321,7 @@ fn analysed_is_read_the_way_upstream_reads_a_number() {
         )
         .unwrap();
     let copy = open(&f);
-    assert_eq!(copy.unparsed_ids(), 0);
+    assert_eq!(copy.unaddressable_tracks(), 0);
     let state = |i: usize| copy.track(&id_of(i)).unwrap().summary.analysis;
     assert_eq!(
         state(0),
@@ -1358,7 +1358,7 @@ fn a_track_with_a_non_numeric_id_is_counted() {
         .execute_batch("UPDATE djmdContent SET ID = 'x-1' WHERE ID = '10011';")
         .unwrap();
     let copy = open(&f);
-    assert_eq!(copy.unparsed_ids(), 1);
+    assert_eq!(copy.unaddressable_tracks(), 1);
     assert_eq!(copy.info().tracks, 12);
 }
 

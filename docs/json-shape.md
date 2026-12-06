@@ -155,7 +155,9 @@ The add outcome's `added` gained `analysed_key` (an optional field, so the
 edit version stays 1; an outcome written before it reads with the field
 `null`). The edit surface gained the edit outcome (`edit_track`) and the
 delete outcome (`delete_tracks`): new types, so additive, and the edit
-version stays 1.
+version stays 1. The library surface gained the library check
+(`check_library`'s outcome and the in-use read's `InUse`): new types, so
+additive, and the library version stays 1.
 
 ## Tags
 
@@ -247,8 +249,8 @@ is `#[non_exhaustive]`). What each means: `tags.md`, *Outcomes*.
 ## Library
 
 Feature `rekordbox`. `schema_version` is `LIBRARY_SCHEMA_VERSION`. The rules
-(copy, queries, path map, lookup by local path, path check) are in
-`library.md`.
+(copy, queries, path map, lookup by local path, path check, library check)
+are in `library.md`.
 
 | Type | Fields |
 |---|---|
@@ -377,6 +379,48 @@ means it exists and is not a folder; its tracks then count `missing`.
 ```
 
 (Abridged: only one example is shown for the pair.)
+
+### Library check
+
+`check_library` gives one library check; `library_in_use` gives its `in_use`
+object alone. Every field of the check is always present; one that has
+nothing to say is `null`. The rules behind each field are in `library.md`
+(*Library check*).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `source` | string | the `master.db` given |
+| `at_rest_and_intact` | bool | the verdict a head decides on: both listings of the folder ran and found nothing, and `quick_check` said `ok`. `false` for anything else |
+| `in_use` | object or `null` | `{ in_use, files }`, the two listings (before and after the copy) together: `in_use` (bool) is whether `files` (array of strings, sorted, once each) is not empty, the names that mean a library in use; `null` when not known (a listing failed and the other found nothing, or `master_db` is a link) |
+| `in_use_error` | object or `null` | `{ kind, message }`: the first listing that failed (`not_found`, `unreadable`), or `refused` when `master_db` is a symlink or (on unix) has more than one hard link |
+| `opened` | bool | the private copy was made, decrypted and loaded |
+| `error` | object or `null` | `{ kind, message }`. With `opened` false, why the copy did not open: `not_found`, `unreadable` (a wrong passphrase, a file too damaged to decrypt or load, a source that cannot be read or is not a file, or a temp copy that fails), `refused` (the installed library), `internal` (a failure inside the SDK or upstream). With `opened` true, why `quick_check` could not run |
+| `tracks` | integer or `null` | the live tracks; `null` when the copy did not open |
+| `unaddressable_tracks` | integer or `null` | live tracks whose id is not a number; `null` when the copy did not open |
+| `quick_check` | array of strings or `null` | SQLite's `quick_check`, one line per entry: `["ok"]` when it finds nothing wrong; `null` when it did not run or an error stopped it |
+| `intact` | bool or `null` | `true` when `quick_check` said `ok`; `false` when it found problems or any SQLite error on the opened copy stopped it; `null` when it did not run, or failed inside the SDK |
+| `provenance` | object | `sdk_version`, `upstream_tag` |
+
+```json
+{ "schema_version": 1, "source": "master-copy.db", "at_rest_and_intact": false,
+  "in_use": { "in_use": true, "files": ["master.db-wal", "masterPlaylists6.xml"] },
+  "in_use_error": null, "opened": true, "error": null,
+  "tracks": 12, "unaddressable_tracks": 1,
+  "quick_check": ["*** in database main ***", "Page 42: never used",
+                  "Page 43: never used"],
+  "intact": false,
+  "provenance": { "sdk_version": "<version>", "upstream_tag": "v1.11.0" } }
+{ "schema_version": 1, "source": "gone/master.db", "at_rest_and_intact": false,
+  "in_use": null,
+  "in_use_error": { "kind": "not_found",
+                    "message": "not found: cannot list the folder of gone/master.db: No such file or directory (os error 2)" },
+  "opened": false,
+  "error": { "kind": "not_found", "message": "not found: gone/master.db" },
+  "tracks": null, "unaddressable_tracks": null, "quick_check": null,
+  "intact": null,
+  "provenance": { "sdk_version": "<version>", "upstream_tag": "v1.11.0" } }
+```
 
 ## Edits
 

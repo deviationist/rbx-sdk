@@ -11,7 +11,7 @@
 //!    (normalised library path to rows). The distinct rows decide:
 //!    - none: `UnknownLocalPath`, `covered` being
 //!      `map.is_empty() || map.covers_local(path)`;
-//!    - one whose index id is 0 while `unparsed_ids() > 0`:
+//!    - one whose index id is 0 while `unaddressable_tracks() > 0`:
 //!      `UnaddressableTrack`;
 //!    - one: its details, then the check that the details' normalised
 //!      `library_path` is the key that matched (`Internal` otherwise);
@@ -81,7 +81,7 @@ fn lookup(copy: &LibraryCopy, local_path: &Path) -> Result<TrackDetails, Failure
         })),
         &[(row, key)] => {
             let id = copy.index.ids[row as usize];
-            if id == 0 && copy.unparsed_ids() > 0 {
+            if id == 0 && copy.unaddressable_tracks() > 0 {
                 return Err(Failure {
                     error: LibraryError::UnaddressableTrack { path: given },
                     candidates: candidates.clone(),

@@ -154,7 +154,10 @@ impl LibraryCopy {
         Ok(out)
     }
 
-    /// [`LibraryCopy::quick_check`].
+    /// [`LibraryCopy::quick_check`]. SQLite gives the problems of one
+    /// b-tree pass as one row of several lines (under a `*** in database
+    /// main ***` heading), and each other problem as a row: the rows are
+    /// split into lines, in order, empty lines dropped.
     pub(in crate::library) fn read_quick_check(&self) -> Result<Vec<String>, LibraryError> {
         let found = text_rows!(
             self.db.connection(),
@@ -162,7 +165,16 @@ impl LibraryCopy {
             (),
             1
         )?;
-        Ok(found.into_iter().filter_map(|row| text(&row, 0)).collect())
+        Ok(found
+            .into_iter()
+            .filter_map(|row| text(&row, 0))
+            .flat_map(|row| {
+                row.lines()
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect())
     }
 
     /// Every live row's id and `FolderPath` (NULL as empty), in collection

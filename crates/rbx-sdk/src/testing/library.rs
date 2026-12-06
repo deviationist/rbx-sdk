@@ -852,7 +852,7 @@ mod tests {
         };
         let copy = LibraryCopy::open(&master, &options).unwrap();
         assert_eq!(copy.info().tracks, 17);
-        assert_eq!(copy.unparsed_ids(), 0);
+        assert_eq!(copy.unaddressable_tracks(), 0);
         let page = copy.tracks(&TrackQuery::default()).unwrap();
         assert_eq!(page.total, 17);
         let listed: Vec<(&str, &str)> = page
