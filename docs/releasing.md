@@ -55,11 +55,63 @@ Branch `chore/release-<version>`. It holds:
 2. `cargo update --workspace`, so `Cargo.lock` carries the version;
 3. the status line in `README.md` and `TODO.md`, in prose a person writes;
 4. `make check`, with its result in the PR: the cycle's one full gate
-   (*Development cycles*).
+   (*Development cycles*);
+5. when the cycle changed code with a macOS branch, the on-demand macOS run
+   on the branch (below), with its result in the PR.
 
-The PR changes `Cargo.toml` and `Cargo.lock`, so the helper workflow
-(`.github/workflows/helper.yml`, no secret) runs on it and proves the helper
-builds for its targets at the version about to be tagged. A person merges it.
+The helper workflow (`.github/workflows/helper.yml`, no secret) runs on
+version PRs only (their branch is `chore/release-<version>`) and on demand;
+on every other PR its job is skipped. The version PR changes `Cargo.toml` and
+`Cargo.lock`, so the workflow runs on it and proves the helper builds for its
+targets at the version about to be tagged. A person merges it.
+
+### The on-demand macOS run
+
+Some of the SDK's code has a macOS branch that the Linux gate never compiles
+or runs: the holders through `/usr/sbin/lsof`, the process check (rekordbox,
+its agent, rbxport) as macOS answers it, and the macOS halves of the
+write-check tests. `.github/workflows/macos-tests.yml` runs them on a macOS
+runner (`macos-15`, Apple Silicon). Only a person starts it: no pull request,
+push or schedule does. It needs no secret.
+
+**When.** Before a release, on the version PR's branch, when the cycle
+changed the holders, the process check, the write checks or the target
+guards. Any other branch can run it too, once it has the workflow file.
+
+**How.**
+
+```
+gh workflow run macos-tests.yml -R deviationist/rbx-sdk --ref chore/release-<version>
+gh run watch -R deviationist/rbx-sdk
+```
+
+or the Actions tab: *macos-tests*, *Run workflow*, the branch.
+
+**What it runs**, under `RBXPORT_TEST=1` with the features `rekordbox`,
+`test-support` and `write` (the list is the workflow's `TESTS`):
+
+- `--lib`: the library's own tests, among them the holders' `lsof` run and
+  parser (the real `/usr/sbin/lsof` on macOS) and the process check's units;
+- `write_checks`: the write checks end to end, among them a child process
+  holding the copy open, named with its pid through `lsof`;
+- `library_check`: the in-use read and the check, with the holders;
+- `edit_track` and `edit_delete`: the write calls, which meet the real
+  process check and the target guards.
+
+It also prints `sw_vers`, `uname -m` and `lsof -v`, and runs the manual check
+from PR #61, `/usr/sbin/lsof -w -F pc -- /etc/hosts /nonexistent`, printing
+its exit code, stdout and stderr (expected: exit 1, nothing on stdout, an
+error on stderr). Left out because they are Linux-only: `write_checks_apps`
+(its stand-in is a renamed `/bin/sh`, named by its file name on Linux only),
+`library_check_no_open` and the `*_no_events` tests (inotify).
+
+**Cost.** A macOS minute counts as 10 of the account's included minutes, and
+each run is rounded up to whole minutes. Estimates: about 70 billed minutes
+for a run without the cache (the first one, or after `Cargo.lock` or the
+toolchain changes), about 40 with it. The cache (`~/.cargo/registry`,
+`~/.cargo/git`, `target/`, keyed on `Cargo.lock`, `rust-toolchain.toml` and
+the runner) is saved after the build, before the tests run, so a failing test
+keeps it. The job's 30-minute timeout caps a run at 300 billed minutes.
 
 ### The tag
 
@@ -311,7 +363,8 @@ a new call fails the tests until the fake learns it.
 On a machine with an SDK checkout, SSH access to the consumer repos, and a
 logged-in `gh`:
 
-1. The version PR, by hand (above). Merge it.
+1. The version PR, by hand (above), with the on-demand macOS run on its
+   branch when the cycle needs one. Merge it.
 2. `make release-tag VERSION=<x.y.z>`.
 3. `make bump-consumers TAG=v<x.y.z>` (or with `ARGS="--dry-run"` first).
 4. Review and merge each consumer PR from the table. A draft means its gate
