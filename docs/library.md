@@ -551,7 +551,7 @@ cannot address it: `track(id)` cannot fetch it, and a lookup by local path
 that lands on one is refused (`UnaddressableTrack`, *Lookup by local path*).
 It still counts in `info()`. SQLite does not mind such an id, so
 `quick_check` does not see it. Normally 0. Its old name, `unparsed_ids`,
-still works (doc-hidden).
+still works (doc-hidden and deprecated).
 
 ### In use: `library_in_use`
 

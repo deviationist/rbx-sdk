@@ -181,7 +181,7 @@ fn a_row_with_an_id_that_is_not_a_number_is_refused_never_another_row() {
         .execute_batch("UPDATE djmdContent SET ID = 'x-1' WHERE ID = '10011';")
         .unwrap();
     let copy = open(&f, "");
-    assert_eq!(copy.unparsed_ids(), 1);
+    assert_eq!(copy.unaddressable_tracks(), 1);
     let win = "C:\\Music\\Juliet\\windows-track.wav";
     assert!(matches!(
         copy.track_by_local_path(Path::new(win)).unwrap_err(),

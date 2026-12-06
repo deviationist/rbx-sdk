@@ -41,7 +41,7 @@ pub struct LibraryCopy {
     pub(super) analysed_raw: HashMap<u64, i64>,
     /// Live rows whose id is not a number (upstream's index reads each as
     /// 0): `unaddressable_tracks`.
-    unparsed_ids: usize,
+    unaddressable: usize,
     /// Built on first use: opening and listing tracks evaluates no smart
     /// playlist.
     playlist_tree: OnceLock<Vec<PlaylistNode>>,
@@ -92,14 +92,14 @@ impl LibraryCopy {
         opened: open::Opened,
     ) -> Result<Self, LibraryError> {
         let open::Opened { db, index, dir } = opened;
-        let (analysed_raw, unparsed_ids) = read_analysed(&db)?;
+        let (analysed_raw, unaddressable) = read_analysed(&db)?;
         Ok(Self {
             db,
             index,
             options: options.clone(),
             source: source.display().to_string(),
             analysed_raw,
-            unparsed_ids,
+            unaddressable,
             playlist_tree: OnceLock::new(),
             history_tree: OnceLock::new(),
             outline: OnceLock::new(),
@@ -117,12 +117,13 @@ impl LibraryCopy {
     /// not mind such an id: [`Self::quick_check`] does not see it.
     #[must_use]
     pub fn unaddressable_tracks(&self) -> usize {
-        self.unparsed_ids
+        self.unaddressable
     }
 
     /// The old name of [`Self::unaddressable_tracks`], kept so callers of
     /// it still build.
     #[doc(hidden)]
+    #[deprecated(note = "use `unaddressable_tracks`")]
     #[must_use]
     pub fn unparsed_ids(&self) -> usize {
         self.unaddressable_tracks()

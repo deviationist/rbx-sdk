@@ -172,8 +172,10 @@ fn what_quick_check_does_not_see() {
     let copy = LibraryCopy::open(&master, &options()).unwrap();
     assert_eq!(copy.quick_check().unwrap(), ["ok"]);
     assert_eq!(copy.unaddressable_tracks(), 1);
-    // The old name still answers.
-    assert_eq!(copy.unparsed_ids(), 1);
+    // The old name still answers (deprecated).
+    #[allow(deprecated)]
+    let old = copy.unparsed_ids();
+    assert_eq!(old, 1);
     drop(copy);
     let check = check_library(&master, &options());
     assert_eq!(check.intact, Some(true));
