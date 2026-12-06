@@ -88,6 +88,13 @@ jobs:
           restore-keys: |
             macos-tests-${{ runner.os }}-${{ runner.arch }}-
 
+      # Every package of the lock, for every platform: the tests that pin
+      # upstream's messages find upstream's source with `cargo metadata
+      # --offline`, which resolves the whole graph (an Android-only crate
+      # included), not only what this build compiles. Cached with the rest.
+      - name: Fetch every dependency
+        run: cargo fetch --locked
+
       - name: Build the tests
         run: |
           # shellcheck disable=SC2086 # TESTS is a list of arguments
