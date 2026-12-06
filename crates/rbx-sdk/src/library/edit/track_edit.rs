@@ -30,6 +30,7 @@ use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
 use crate::library::model::{LibraryOptions, RunningApp, TrackDetails, WriteChecks};
 use crate::library::open::{self, guard};
+use crate::library::tracks::{color_id_stored, color_shown};
 use crate::version::EDIT_SCHEMA_VERSION;
 
 // Upstream's refusals of a value (`crates/rbl-db/src/write.rs`), the only
@@ -399,7 +400,8 @@ fn shown(field: EditField, d: &TrackDetails) -> Option<FieldValue> {
 
 /// The field as the SDK's track details would show it, from upstream's own
 /// details in the writer's session (the details are upstream's for these
-/// fields; the colour is named as the library reads name it).
+/// fields; the colour's stored id is read and named as the library reads
+/// do).
 fn shown_in_session(
     lib: &rbl_db::Library,
     field: EditField,
@@ -425,17 +427,18 @@ fn shown_in_session(
         EditField::Key => some_text(&d.key),
         EditField::Rating => Some(FieldValue::Integer(i64::from(d.rating))),
         EditField::Color => {
-            // Upstream writes the id as its decimal text, `0` for none; the
-            // name is the index's (`color_name`: the library's own, else the
-            // stock one; empty for 0 and anything outside the eight).
-            let id = d.color.trim().parse::<u32>().unwrap_or(0);
+            // Upstream writes the id as its decimal text, `0` for none, but
+            // the column holds any text. The stored id is the index's
+            // (`color_id_stored`: `"3.7"` is 3), and so is the name
+            // (`color_shown`: the library's own, else the stock one; none
+            // for 0 and anything outside the eight).
             let names = guard("reading the colour names", || {
                 rbl_index::read_color_names(lib)
             })?
             .map_err(read::unreadable)?;
             let mut index = rbl_index::Library::default();
             index.set_color_names(names);
-            some_text(index.color_name(id))
+            color_shown(&index, color_id_stored(&d.color)).map(FieldValue::Text)
         }
         EditField::Comment => some_text(&d.comment),
     })

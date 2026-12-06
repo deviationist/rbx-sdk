@@ -117,11 +117,36 @@ pub(super) fn color_shown(index: &rbl_index::Library, id: u8) -> Option<String> 
     some(index.color_name(u32::from(id)))
 }
 
+/// A stored `ColorID` as upstream's index reads it into
+/// `rbl_index::Library::color`, the id the library reads give: the text
+/// trimmed and read as a real number, its whole part (`"3.7"` is 3),
+/// clamped to 0 to 255; empty, NaN and text that is not a number are 0.
+/// Upstream's rule (`num`, then `clamp_u8`, in `rbl-index`'s `load.rs`) is
+/// not public, so it is written here once: the colour edit reads the
+/// stored id with it, and `stored_color_ids_read_as_the_index_reads_them`
+/// pins it against the reads.
+#[cfg(any(test, feature = "write"))]
+pub(super) fn color_id_stored(stored: &str) -> u8 {
+    // `num`'s text case, then `real_to_i64`: NaN is 0, anything else
+    // saturates to the `i64` range and loses its fraction.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let whole = stored.trim().parse::<f64>().map_or(0, |real| {
+        if real.is_nan() {
+            0
+        } else {
+            real.clamp(i64::MIN as f64, i64::MAX as f64).trunc() as i64
+        }
+    });
+    // `clamp_u8(.., u8::MAX)`.
+    u8::try_from(whole.clamp(0, i64::from(u8::MAX))).unwrap_or(0)
+}
+
 /// A colour id as the library reads give it in a track's `color_id`: the
 /// id itself when it is one of the eight (1 to 8), the one [`color_shown`]
 /// names; else 0, as the track shows no colour. The id is upstream's
-/// index's (`rbl_index::Library::color`): NULL, empty and text that is not
-/// a number read as 0, and any other value is clamped to 0 to 255.
+/// index's (`rbl_index::Library::color`, `color_id_stored`'s rule): NULL,
+/// empty and text that is not a number read as 0, a real number as its
+/// whole part, and any other value is clamped to 0 to 255.
 pub(super) fn color_id_shown(id: u8) -> u8 {
     if (1..=8).contains(&id) {
         id
@@ -264,6 +289,85 @@ mod tests {
                 color_shown(&index, id).is_some(),
                 "{id}"
             );
+        }
+    }
+
+    /// `color_id_stored` reads a stored `ColorID` as upstream's index does.
+    /// On a fixture library, each value stored in a track's `ColorID`
+    /// (`None` is NULL) gives, from the text upstream's details hold (the
+    /// colour edit's input), the id the index holds for the track, and so
+    /// the `color_id` and `color` the reads give.
+    #[test]
+    fn stored_color_ids_read_as_the_index_reads_them() {
+        use crate::library::model::LibraryOptions;
+        use crate::testing::{fixture_library, fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
+
+        let stored: &[(Option<&str>, u8)] = &[
+            (None, 0),
+            (Some(""), 0),
+            (Some("0"), 0),
+            (Some("3"), 3),
+            (Some(" 3 "), 3),
+            (Some("\t2\n"), 2),
+            (Some("05"), 5),
+            (Some("+3"), 3),
+            (Some("3.7"), 3),
+            (Some("8.9"), 8),
+            (Some(" 8.99 "), 8),
+            (Some("2."), 2),
+            (Some("0.5"), 0),
+            (Some("3e0"), 3),
+            (Some(".5e1"), 5),
+            (Some("1e1"), 10),
+            (Some("9"), 9),
+            (Some("300"), 255),
+            (Some("1e400"), 255),
+            (Some("inf"), 255),
+            (Some("-1"), 0),
+            (Some("-3.7"), 0),
+            (Some("-inf"), 0),
+            (Some("NaN"), 0),
+            (Some("abc"), 0),
+            (Some("7x"), 0),
+            (Some("0x3"), 0),
+        ];
+        let spec = LibrarySpec::default();
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        for chunk in stored.chunks(spec.tracks.len()) {
+            let dir = tempfile::tempdir().unwrap();
+            let master = fixture_library(dir.path(), &spec).unwrap();
+            let sql = chunk
+                .iter()
+                .zip(&spec.tracks)
+                .map(|((value, _), t)| {
+                    let value = value
+                        .map_or_else(|| "NULL".into(), |v| format!("'{}'", v.replace('\'', "''")));
+                    format!(
+                        "UPDATE djmdContent SET ColorID = {value} WHERE ID = '{}';",
+                        t.id
+                    )
+                })
+                .collect::<Vec<_>>()
+                .concat();
+            fixture_sql(&master, &sql).unwrap();
+            let copy = LibraryCopy::open(&master, &options).unwrap();
+            for ((value, want), t) in chunk.iter().zip(&spec.tracks) {
+                let details = copy.db.track_details(&t.id).unwrap().unwrap();
+                assert_eq!(details.color, value.unwrap_or_default(), "{value:?}");
+                let id = color_id_stored(&details.color);
+                assert_eq!(id, *want, "{value:?}");
+                let row = copy.index.row_of(&t.id).unwrap() as usize;
+                assert_eq!(id, copy.index.color[row], "{value:?}");
+                let read = copy.track(&t.id).unwrap().summary;
+                assert_eq!(
+                    (read.color_id, read.color),
+                    (color_id_shown(id), color_shown(&copy.index, id)),
+                    "{value:?}"
+                );
+            }
         }
     }
 }

@@ -437,7 +437,7 @@ upstream's:
 | `play_count` | `set_field_with_undo` | `DJPlayCount` | 0 to 999,999; empty is 0 (rekordbox's Reset DJ Play Count is `0`) |
 | `key` | `set_field_with_undo` | `KeyID` | the exact name of a `djmdKey` row the library has, trimmed; empty clears to NULL. No row is made. `LibraryCopy::key_names` lists the names it accepts |
 | `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 stars |
-| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written. `LibraryCopy::colors` lists the ids, 0 first, with their names. A track's `color_id` in the reads is its id here: `--set color=<color_id>` (its decimal text) leaves the track as it is (`changed: false`), unless it stores an id outside 0 to 8, which reads as 0 and is then written as `"0"` |
+| `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written. `LibraryCopy::colors` lists the ids, 0 first, with their names. A track's `color_id` in the reads is its id here: `--set color=<color_id>` (its decimal text) leaves the track as it is (`changed: false`). Two stored values are not that decimal text. An id outside 0 to 8 (only a hand-edited library stores one) reads as 0, so it is then written as `"0"` (`changed: true`; the track shows no colour before and after). A real number reads as its whole part, as upstream's index reads it (`"3.7"` is 3), in the reads and in the edit alike, so an edit to that id leaves it as stored (`changed: false`, `"3.7"` kept); a whole part outside 0 to 8 (`"9.5"`, `"-1.5"`) is the case before |
 | `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
 
 `EditField::column` names the column, `EditField::parse` and `as_str` the
@@ -515,7 +515,8 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    before any write. Upstream's app passes such an id over; the SDK says so.
 5. Before, in the writer's own session: the track's title and stored path,
    the field as the track details show it (from upstream's details, the
-   colour named by upstream's index, `rbl_index::Library::color_name`), and
+   colour's stored id read and named as upstream's index reads and names
+   it: `"3.7"` is 3, `rbl_index::Library::color_name`), and
    the column as stored with the row's `rb_local_usn` and `updated_at`.
 6. The upstream call (the table above). Its refusal of the value (the pinned
    messages, above) is `refused`, `invalid_value`, with upstream's message;
