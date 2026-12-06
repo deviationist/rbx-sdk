@@ -29,6 +29,8 @@ mod in_use;
 mod lookup;
 mod model;
 mod open;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use open::{detect_installed, refuse_installed};
 mod paths;
 mod playlists;
 mod query;

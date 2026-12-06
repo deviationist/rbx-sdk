@@ -7,7 +7,9 @@
 
 use std::fs;
 
-use rbx_sdk::testing::{fixture_library, installed_options_json, LibrarySpec, FIXTURE_PASSPHRASE};
+use rbx_sdk::testing::{
+    fixture_library, fixture_sql, installed_options_json, LibrarySpec, FIXTURE_PASSPHRASE,
+};
 use rbx_sdk::{
     check_library, library_in_use, ErrorKind, LibraryCopy, LibraryError, LibraryOptions,
 };
@@ -63,6 +65,10 @@ fn the_installed_library_is_refused_and_a_copy_of_it_is_not() {
         (check.tracks, check.quick_check, check.intact),
         (None, None, None)
     );
+    // The testing helper refuses it too, before it opens anything.
+    let err = fixture_sql(&master, "CREATE TABLE never(x);").unwrap_err();
+    assert!(err.to_string().contains("installed library"), "{err}");
+    assert_eq!(fs::read(&master).unwrap(), before);
     assert_eq!(check.in_use, Some(library_in_use(&master).unwrap()));
     assert_eq!(
         fs::read(&master).unwrap(),

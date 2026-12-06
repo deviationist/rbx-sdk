@@ -43,7 +43,7 @@ pub(super) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, LibraryEr
 /// folder, which is the live path even when `options.json` is malformed) and
 /// what `rbl_db::detect()` resolves. Empty when this machine has no home to
 /// look in, which is the normal case on a machine without Rekordbox.
-pub(super) fn detect_installed() -> Result<Vec<PathBuf>, LibraryError> {
+pub(crate) fn detect_installed() -> Result<Vec<PathBuf>, LibraryError> {
     guard("library detection", || {
         let mut found = Vec::new();
         if let Ok(sources) = rbl_db::locate::Sources::installed() {
@@ -126,7 +126,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// ([`detect_installed`]; empty when it found nothing). Both paths are
 /// canonicalised, so a symlink or a `./` spelling of the live file is still
 /// the live file, and on unix so is a hard link to it.
-pub(super) fn refuse_installed(source: &Path, installed: &[PathBuf]) -> Result<(), LibraryError> {
+pub(crate) fn refuse_installed(source: &Path, installed: &[PathBuf]) -> Result<(), LibraryError> {
     if installed.iter().any(|live| same_file(source, live)) {
         return Err(LibraryError::InstalledLibrary(format!(
             "{} is the installed library: pass a copy of master.db, never the live file",
