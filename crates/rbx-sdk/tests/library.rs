@@ -995,6 +995,7 @@ fn expected_details(index: usize, t: &TrackSpec, map: &PathMap) -> TrackDetails 
             duration_sec: t.length_sec,
             rating: t.rating,
             color: t.color.and_then(color_name),
+            color_id: t.color.unwrap_or(0),
             date_added: Some(t.date_added.clone()),
             file_type: Some(format_of(t.file_type)),
             file_size: t.file_size,
@@ -1089,10 +1090,12 @@ fn the_filled_details_columns_are_not_swapped_or_dropped() {
     // A track with no comment, disc number or colour.
     let t0 = d(0);
     assert_eq!(t0.summary.color, None);
+    assert_eq!(t0.summary.color_id, 0);
     assert_eq!(t0.disc_number, None);
     assert_eq!(d(1).comment, None);
     assert_eq!(t0.comment.as_deref(), Some("Comment 0"));
     assert_eq!(d(1).summary.color.as_deref(), Some(rbl_db::COLOR_NAMES[0]));
+    assert_eq!(d(1).summary.color_id, 1);
     assert_eq!(d(1).disc_number, Some(1));
     assert_eq!(d(11).summary.file_type, Some(AudioFormat::Wav));
     assert_eq!(d(11).summary.file_name, "windows-track.wav");

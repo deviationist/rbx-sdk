@@ -117,6 +117,19 @@ pub(super) fn color_shown(index: &rbl_index::Library, id: u8) -> Option<String> 
     some(index.color_name(u32::from(id)))
 }
 
+/// A colour id as the library reads give it in a track's `color_id`: the
+/// id itself when it is one of the eight (1 to 8), the one [`color_shown`]
+/// names; else 0, as the track shows no colour. The id is upstream's
+/// index's (`rbl_index::Library::color`): NULL, empty and text that is not
+/// a number read as 0, and any other value is clamped to 0 to 255.
+pub(super) fn color_id_shown(id: u8) -> u8 {
+    if (1..=8).contains(&id) {
+        id
+    } else {
+        0
+    }
+}
+
 impl LibraryCopy {
     fn resolve_source(&self, source: &TrackSource) -> Result<IndexSource, LibraryError> {
         let (id, history) = match source {
@@ -164,7 +177,8 @@ impl LibraryCopy {
         let at = row as usize;
         let id = index.ids[at];
         let bpm_x100 = Some(index.bpm_x100[at]).filter(|&b| b > 0);
-        let color = color_shown(index, index.color[at]);
+        let stored_color = index.color[at];
+        let color = color_shown(index, stored_color);
         let raw = self.analysed_raw.get(&id).copied().unwrap_or(0);
         let library_path = index.folder_path.get(at).to_string();
         let (local_path, mapped) = local_path_of(&self.options.path_map, &library_path);
@@ -183,6 +197,7 @@ impl LibraryCopy {
             duration_sec: index.length_sec[at],
             rating: index.rating[at],
             color,
+            color_id: color_id_shown(stored_color),
             date_added: some(index.date_added.get(at)),
             file_type: audio_format(index.file_type[at]),
             file_size: index.file_size[at],
@@ -230,5 +245,25 @@ mod tests {
         assert_eq!(audio_format(12), Some(AudioFormat::Aiff));
         assert_eq!(audio_format(0), None);
         assert_eq!(audio_format(2), None);
+    }
+
+    /// Every id the index can hold: 1 to 8 are kept, everything else is 0;
+    /// and `color_id` is not 0 exactly when `color` names a colour.
+    #[test]
+    fn color_ids_as_the_reads_give_them() {
+        for id in 1..=8 {
+            assert_eq!(color_id_shown(id), id);
+        }
+        for id in [0, 9, 10, 100, 255] {
+            assert_eq!(color_id_shown(id), 0, "{id}");
+        }
+        let index = rbl_index::Library::default();
+        for id in 0..=u8::MAX {
+            assert_eq!(
+                color_id_shown(id) != 0,
+                color_shown(&index, id).is_some(),
+                "{id}"
+            );
+        }
     }
 }

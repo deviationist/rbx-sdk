@@ -928,7 +928,7 @@ through the same function): upstream's index's name
 own name for the colour where it has one, and rekordbox's stock one
 (upstream's `rbl_db::COLOR_NAMES`, `Pink` for 1) where its row is missing,
 deleted, empty or NULL, or the table is not there. Nothing is read when it
-is called.
+is called. A track's `color_id` is the id of its entry (0 for none).
 
 **Importable files: `is_importable(path)`**, a `bool`, on no library.
 Whether `add_track` imports a file of this format: upstream's own rule
@@ -979,9 +979,16 @@ caller's configuration, never in this repository.
   shows, after sort and search, from 1). In `track(id)` it is the track's place
   in the collection.
 - `color` is the library's name for the colour (its own, else rekordbox's
-  stock one), as `colors()` names its id; `null` for none. `file_type`: 1
-  `mp3`, 4 and 6 `m4a`, 5 `flac`, 11 `wav`, 12 `aiff`; any other code is
-  `null`.
+  stock one), as `colors()` names its id; `null` for none. `color_id` is
+  that id, 1 to 8, from the same stored `ColorID` as upstream's index reads
+  it: the entry of `colors()` with that id, and the value an edit of the
+  field `color` takes (`library-edits.md`). It is 0 when the track shows no
+  colour: NULL, `"0"`, empty or text that is not a number, and an id
+  outside 1 to 8 (only a hand-edited library stores one; upstream's index
+  clamps it to 0 to 255, and no colour names it). Two colours can share a
+  name, so a head picks a track's colour in a form by `color_id`, not by
+  `color`. `file_type`: 1 `mp3`, 4 and 6 `m4a`, 5 `flac`, 11 `wav`, 12
+  `aiff`; any other code is `null`.
 - Empty text columns are `null`; so are a year, track number or disc number
   of 0.
 - Cues: `hot_cues` counts hot cues (A to P), `memory_cues` counts memory

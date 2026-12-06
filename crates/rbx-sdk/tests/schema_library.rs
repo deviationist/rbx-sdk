@@ -43,6 +43,7 @@ fn summary(id: &str, title: &str) -> TrackSummary {
         duration_sec: 360,
         rating: 4,
         color: Some("Pink".into()),
+        color_id: 1,
         date_added: Some("2026-01-05".into()),
         file_type: Some(AudioFormat::Mp3),
         file_size: 14_400_000,
@@ -92,6 +93,7 @@ fn bare_summary() -> TrackSummary {
         duration_sec: 0,
         rating: 0,
         color: None,
+        color_id: 0,
         date_added: None,
         file_type: None,
         file_size: 0,
@@ -799,10 +801,11 @@ fn serialises_to_the_fixture_and_round_trips() {
     assert_eq!(built(), fixture);
 }
 
-/// Without a path map a summary is what SDK 0.2.0 wrote: `mapped` is absent,
-/// not `null`, so the key set is 0.2.0's, written out here.
+/// Without a path map a summary has the keys SDK 0.2.0 wrote, plus
+/// `color_id` (added after version 1 was set, an additive field): `mapped`
+/// is absent, not `null`. The key set is written out here.
 #[test]
-fn a_summary_without_mapped_has_exactly_the_0_2_0_keys() {
+fn a_summary_without_mapped_has_the_0_2_0_keys_and_color_id() {
     let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
     let summary_keys = [
         "album",
@@ -811,6 +814,7 @@ fn a_summary_without_mapped_has_exactly_the_0_2_0_keys() {
         "bpm",
         "bpm_x100",
         "color",
+        "color_id",
         "date_added",
         "duration_sec",
         "file_name",
@@ -889,6 +893,36 @@ fn json_without_mapped_reads_as_none() {
     value.as_object_mut().unwrap().remove("mapped");
     let read: TrackSummary = serde_json::from_value(value).unwrap();
     assert_eq!(read.mapped, None);
+}
+
+/// `color_id` came after version 1 was set, as an additive field: JSON
+/// written before it (no `color_id` key) still reads, as 0, in a summary
+/// and in details inside the tagged outcome (a golden baseline).
+#[test]
+fn json_without_color_id_reads_as_0() {
+    let mut value = serde_json::to_value(TrackOutcome::Found(details())).unwrap();
+    assert_eq!(value["color_id"], Value::from(1));
+    value.as_object_mut().unwrap().remove("color_id").unwrap();
+    let TrackOutcome::Found(read) = serde_json::from_value::<TrackOutcome>(value).unwrap() else {
+        panic!("a found outcome");
+    };
+    assert_eq!(read.summary.color_id, 0);
+    assert_eq!(
+        read,
+        TrackDetails {
+            summary: TrackSummary {
+                color_id: 0,
+                ..summary("10000", "Full")
+            },
+            ..details()
+        }
+    );
+
+    let mut value = serde_json::to_value(summary("10000", "One")).unwrap();
+    value.as_object_mut().unwrap().remove("color_id").unwrap();
+    let read: TrackSummary = serde_json::from_value(value).unwrap();
+    assert_eq!(read.color_id, 0);
+    assert_eq!(read.color.as_deref(), Some("Pink"));
 }
 
 /// Every field of the path-check and lookup types is present in the JSON,

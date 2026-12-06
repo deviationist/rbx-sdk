@@ -93,6 +93,14 @@ pub struct TrackSummary {
     pub duration_sec: u32,
     pub rating: u8,
     pub color: Option<String>,
+    /// The id of the colour `color` names: 1 to 8, as `djmdContent.ColorID`
+    /// stores it, as [`LibraryCopy::colors`](super::LibraryCopy::colors)
+    /// lists it and as an edit of the field `color` takes it (its decimal
+    /// text). 0 when the track shows no colour: a stored NULL, `"0"` or
+    /// empty value, and an id outside 1 to 8, which no colour names. Missing
+    /// from a summary written before it: read as 0.
+    #[serde(default)]
+    pub color_id: u8,
     pub date_added: Option<String>,
     pub file_type: Option<AudioFormat>,
     pub file_size: u64,

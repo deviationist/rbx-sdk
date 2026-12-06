@@ -119,7 +119,8 @@ fn choices(names: [&str; 8]) -> Vec<ColorChoice> {
 }
 
 /// Each track's colour as the reads give it, against the list's name for
-/// the track's id.
+/// the track's id: its `color_id` is the stored id (0 for NULL), and the
+/// list names that id as the track's `color` does.
 fn assert_tracks_agree(copy: &LibraryCopy, spec: &LibrarySpec) {
     let colors = copy.colors();
     let page = copy.tracks(&TrackQuery::default()).unwrap();
@@ -128,12 +129,26 @@ fn assert_tracks_agree(copy: &LibraryCopy, spec: &LibrarySpec) {
     for summary in &page.tracks {
         let track = spec.tracks.iter().find(|t| t.id == summary.id).unwrap();
         let id = track.color.unwrap_or(0);
+        assert_eq!(summary.color_id, id, "{}", track.id);
         assert_eq!(summary.color, colors[usize::from(id)].name, "{}", track.id);
         ids.push(id);
     }
     ids.sort_unstable();
     ids.dedup();
-    assert!(ids.len() > 5, "the fixture covers most colours: {ids:?}");
+    assert_eq!(
+        ids,
+        [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        "the fixture covers No Color and every colour"
+    );
+}
+
+/// The id `colors()` gives the name `name`, when exactly one entry has it.
+fn id_by_unique_name(colors: &[ColorChoice], name: Option<&str>) -> Option<u8> {
+    let mut named = colors.iter().filter(|c| c.name.as_deref() == name);
+    match (named.next(), named.next()) {
+        (Some(only), None) => Some(only.id),
+        _ => None,
+    }
 }
 
 /// Upstream's own reader on the same library: `rbl_index::read_color_names`
@@ -219,6 +234,123 @@ fn the_colour_list_in_json() {
     assert_eq!(json[0], serde_json::json!({ "id": 0, "name": null }));
     assert_eq!(json[1], serde_json::json!({ "id": 1, "name": "Pink" }));
     assert_eq!(json.as_array().unwrap().len(), 9);
+}
+
+/// Each track's `color_id` is the id `colors()` gives the name its `color`
+/// shows (No Color's `None` included), for every stock colour, in the list
+/// rows and in the details alike.
+#[test]
+fn color_id_is_the_listed_id_of_the_tracks_colour() {
+    let spec = LibrarySpec::default();
+    let (_dir, master) = fixture(&spec);
+    let copy = open(&master);
+    let colors = copy.colors();
+    for summary in copy.tracks(&TrackQuery::default()).unwrap().tracks {
+        assert_eq!(
+            id_by_unique_name(&colors, summary.color.as_deref()),
+            Some(summary.color_id),
+            "{}",
+            summary.id
+        );
+        let details = copy.track(&summary.id).unwrap();
+        assert_eq!(details.summary.color_id, summary.color_id, "{}", summary.id);
+    }
+    // Every stock colour by its id, literally.
+    let named: Vec<(u8, Option<String>)> = (1..=8)
+        .map(|id| {
+            let t = spec.tracks.iter().find(|t| t.color == Some(id)).unwrap();
+            let s = copy.track(&t.id).unwrap().summary;
+            (s.color_id, s.color)
+        })
+        .collect();
+    let stock = [
+        "Pink", "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple",
+    ];
+    let want: Vec<(u8, Option<String>)> = (1..)
+        .zip(stock)
+        .map(|(id, name)| (id, Some(name.to_string())))
+        .collect();
+    assert_eq!(named, want);
+}
+
+/// A colour the library names itself keeps its id; two colours that share
+/// a name are told apart by `color_id`, where a guess from the name could
+/// not tell them apart.
+#[test]
+fn color_id_names_a_renamed_colour_and_tells_a_shared_name_apart() {
+    let spec = LibrarySpec::default();
+    let (_dir, master) = fixture(&spec);
+    fixture_sql(
+        &master,
+        "UPDATE djmdColor SET Commnt = 'Lime' WHERE ID = '5'; \
+         UPDATE djmdColor SET Commnt = 'Red' WHERE ID = '6';",
+    )
+    .unwrap();
+    let copy = open(&master);
+    let colors = copy.colors();
+    let shown = |id: u8| {
+        let t = spec.tracks.iter().find(|t| t.color == Some(id)).unwrap();
+        let s = copy.track(&t.id).unwrap().summary;
+        (s.color_id, s.color)
+    };
+    assert_eq!(shown(5), (5, Some("Lime".to_string())));
+    assert_eq!(id_by_unique_name(&colors, Some("Lime")), Some(5));
+    assert_eq!(shown(2), (2, Some("Red".to_string())));
+    assert_eq!(shown(6), (6, Some("Red".to_string())));
+    assert_eq!(id_by_unique_name(&colors, Some("Red")), None, "shared");
+    assert_tracks_agree(&copy, &spec);
+}
+
+/// `color_id` from what a hand-edited library may store in `ColorID`, read
+/// as upstream's index reads it (`rbl_index`'s loader: NULL, empty and text
+/// that is not a number are 0; a number is truncated and clamped to 0 to
+/// 255). An id outside 1 to 8 is 0, as the track shows no colour (`color`
+/// `None`).
+#[test]
+fn color_id_of_each_stored_value() {
+    let spec = LibrarySpec::default();
+    let (_dir, master) = fixture(&spec);
+    let cases: [(&str, u8, Option<&str>); 12] = [
+        ("NULL", 0, None),
+        ("'0'", 0, None),
+        ("''", 0, None),
+        ("' 3 '", 3, Some("Orange")),
+        ("'3.7'", 3, Some("Orange")),
+        ("'05'", 5, Some("Green")),
+        ("'abc'", 0, None),
+        ("'9'", 0, None),
+        ("'300'", 0, None),
+        ("'-1'", 0, None),
+        ("'8'", 8, Some("Purple")),
+        ("6", 6, Some("Aqua")),
+    ];
+    assert_eq!(spec.tracks.len(), cases.len());
+    let sql = spec
+        .tracks
+        .iter()
+        .zip(&cases)
+        .map(|(t, (stored, _, _))| {
+            format!(
+                "UPDATE djmdContent SET ColorID = {stored} WHERE ID = '{}';",
+                t.id
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    fixture_sql(&master, &sql).unwrap();
+    let copy = open(&master);
+    for (t, (stored, id, name)) in spec.tracks.iter().zip(cases) {
+        let s = copy.track(&t.id).unwrap().summary;
+        assert_eq!(
+            (s.color_id, s.color.as_deref()),
+            (id, name),
+            "stored {stored}"
+        );
+    }
+    for s in copy.tracks(&TrackQuery::default()).unwrap().tracks {
+        let (stored, id, _) = cases[spec.tracks.iter().position(|t| t.id == s.id).unwrap()];
+        assert_eq!(s.color_id, id, "stored {stored}");
+    }
 }
 
 /// The rule is upstream's list, by extension only: nothing is touched, so a
