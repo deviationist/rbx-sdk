@@ -3,30 +3,22 @@
 //! (`docs/library-edits.md`, *The target*). It only lists, stats and
 //! compares paths; it writes nothing.
 //!
+//! The listing behind `not_at_rest` is `library/in_use.rs`, built with
+//! `rekordbox`: the public read `library_in_use` runs the same code, so the
+//! refusal and the read can never disagree.
+//!
 //! `add_track` adds its own share-folder checks after it; `edit_track`
 //! writes no share folder and takes the guard as it is.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
+pub(super) use crate::library::in_use::{folder_of, in_use_names};
 use crate::library::open;
 
 /// The refusal message of a read-only call (`docs/access.md`).
 pub(super) const READ_ONLY_MESSAGE: &str =
     "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
-
-/// Files rekordbox keeps beside its own `master.db` (compared ignoring
-/// case): its playlist selections (`masterPlaylists6.xml`,
-/// `automixPlaylist6.xml`) and its other databases. Beside a target they
-/// mean a library in use, not a copy. Its rotating backups
-/// (`master.backup*.db`) are matched by pattern.
-const LIBRARY_FILES: [&str; 4] = [
-    "masterplaylists6.xml",
-    "automixplaylist6.xml",
-    "networkanalyze6.db",
-    "networkrecommend.db",
-];
 
 /// Why a target is refused. Each edit gives it its own refusal reason of
 /// the same name.
@@ -50,38 +42,6 @@ fn unsafe_target(message: impl Into<String>) -> Refusal {
         problem: Problem::Unsafe,
         message: message.into(),
     }
-}
-
-/// The folder a `master.db` sits in.
-pub(super) fn folder_of(master_db: &Path) -> PathBuf {
-    match master_db.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
-    }
-}
-
-/// A file name that says the folder's library is in use: an SQLite
-/// companion of any database, or one of rekordbox's own library files.
-fn in_use_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    ["-wal", "-shm", "-journal"]
-        .iter()
-        .any(|suffix| lower.ends_with(suffix))
-        || LIBRARY_FILES.contains(&lower.as_str())
-        || matches!(lower.rsplit_once('.'), Some((stem, "db")) if stem.starts_with("master.backup"))
-}
-
-/// The names in `folder` that say its library is in use, sorted. A listing,
-/// not a stat: a network file system can answer a stat from a stale cache.
-pub(super) fn in_use_names(folder: &Path) -> io::Result<Vec<String>> {
-    let mut found: Vec<String> = fs::read_dir(folder)?
-        .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
-        .collect::<io::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|name| in_use_name(name))
-        .collect();
-    found.sort();
-    Ok(found)
 }
 
 /// The target is a plain copy at rest: its folder shows no library in use
@@ -142,41 +102,49 @@ fn one_link(_meta: &fs::Metadata, _master_db: &Path) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::library::library_in_use;
 
+    /// The refusal and the public read are one listing: for each folder the
+    /// guard refuses `not_at_rest` exactly when the read says in use, and
+    /// names the read's files, in its order.
     #[test]
-    fn names_that_mean_a_library_in_use() {
-        for name in [
-            "master.db-wal",
-            "master.db-shm",
-            "master.db-journal",
-            "copy.db-WAL",
-            "masterPlaylists6.xml",
-            "AUTOMIXPLAYLIST6.XML",
-            "networkAnalyze6.db",
-            "networkRecommend.db",
-            "master.backup.db",
-            "master.backup3.db",
-        ] {
-            assert!(in_use_name(name), "{name}");
+    fn not_at_rest_is_the_in_use_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = dir.path().join("master.db");
+        fs::write(&master, b"db").unwrap();
+        let sets: [&[&str]; 4] = [
+            &[],
+            &["master.db-wal"],
+            &[
+                "networkRecommend.db",
+                "master.db-journal",
+                "AUTOMIXPLAYLIST6.XML",
+            ],
+            &["notes.xml", "copy.db"],
+        ];
+        for names in sets {
+            for name in names {
+                fs::write(dir.path().join(name), b"").unwrap();
+            }
+            let read = library_in_use(&master).unwrap();
+            match check(&master, &[]) {
+                Ok(()) => assert!(!read.in_use, "{names:?}"),
+                Err(refusal) => {
+                    assert!(read.in_use, "{names:?}");
+                    assert_eq!(refusal.problem, Problem::NotAtRest);
+                    assert_eq!(
+                        refusal.message,
+                        format!(
+                            "the folder of {} holds {}: a library in use, not a copy at rest",
+                            master.display(),
+                            read.files.join(", ")
+                        )
+                    );
+                }
+            }
+            for name in names {
+                fs::remove_file(dir.path().join(name)).unwrap();
+            }
         }
-        for name in [
-            "master.db",
-            "share",
-            "copy.db",
-            "master.backup.txt",
-            "wal",
-            "notes.xml",
-        ] {
-            assert!(!in_use_name(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_folder_of_a_bare_name_is_the_working_directory() {
-        assert_eq!(folder_of(Path::new("master.db")), PathBuf::from("."));
-        assert_eq!(
-            folder_of(Path::new("/a/b/master.db")),
-            PathBuf::from("/a/b")
-        );
     }
 }

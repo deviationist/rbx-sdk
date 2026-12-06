@@ -8,7 +8,9 @@
 use std::fs;
 
 use rbx_sdk::testing::{fixture_library, installed_options_json, LibrarySpec, FIXTURE_PASSPHRASE};
-use rbx_sdk::{ErrorKind, LibraryCopy, LibraryError, LibraryOptions};
+use rbx_sdk::{
+    check_library, library_in_use, ErrorKind, LibraryCopy, LibraryError, LibraryOptions,
+};
 
 #[test]
 fn the_installed_library_is_refused_and_a_copy_of_it_is_not() {
@@ -44,6 +46,23 @@ fn the_installed_library_is_refused_and_a_copy_of_it_is_not() {
         let err = LibraryCopy::open(&link, &options).unwrap_err();
         assert_eq!(err.info().kind, ErrorKind::Refused, "{err}");
     }
+    // The check refuses it as the open does: the folder is listed first (a
+    // listing opens no database, so the in-use read answers for it), the
+    // copy is never made, nothing is read from it.
+    let check = check_library(&master, &options);
+    assert!(!check.opened);
+    let error = check.error.as_ref().unwrap();
+    assert_eq!(error.kind, ErrorKind::Refused);
+    assert!(
+        error.message.contains("installed library"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        (check.tracks, check.quick_check, check.intact),
+        (None, None, None)
+    );
+    assert_eq!(check.in_use, Some(library_in_use(&master).unwrap()));
     assert_eq!(
         fs::read(&master).unwrap(),
         before,

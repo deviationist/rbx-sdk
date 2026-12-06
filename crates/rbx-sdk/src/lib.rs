@@ -6,7 +6,8 @@
 //!
 //! With the cargo feature `rekordbox` (off by default; it builds `SQLCipher`),
 //! the `tags` module reads audio-file tags (and the musical key in a file's
-//! tag, `read_key`) and the `library` module reads a copy of a `master.db`.
+//! tag, `read_key`) and the `library` module reads a copy of a `master.db`
+//! and checks a library (`check_library`: in use, and intact).
 //! Everything that can write sits behind a second feature, `write` (off by
 //! default, not implied by `rekordbox`), and every write call also needs
 //! [`AccessMode::ReadWrite`] in its options: see `docs/access.md`.
@@ -56,19 +57,20 @@ pub use error::{LibraryError, TagError};
 pub use library::{add_track, delete_tracks, edit_track};
 #[cfg(feature = "rekordbox")]
 pub use library::{
+    check_library, library_in_use, FileCounts, FileExample, InUse, LibraryCheck, LibraryCopy,
+    LibraryInfo, LibraryOptions, LocalLookupFailure, LocalTrackOutcome, PairReport,
+    PathCheckOptions, PathReport, PathState, PlaylistNode, SearchField, SharedLocalPath, SortKey,
+    TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackQuery, TrackSource, TrackSummary,
+    UnmappedPrefix,
+};
+#[cfg(feature = "rekordbox")]
+pub use library::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
     Added, AnalysedKey, AnalysisFileSummary, AnalysisFilesSummary, DeleteFailure, DeleteOutcome,
     DeleteRefusal, DeleteRefusalReason, DeleteTracksOptions, Deleted, DeletedTrack, EditFailure,
     EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit,
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     WrittenFile,
-};
-#[cfg(feature = "rekordbox")]
-pub use library::{
-    FileCounts, FileExample, LibraryCopy, LibraryInfo, LibraryOptions, LocalLookupFailure,
-    LocalTrackOutcome, PairReport, PathCheckOptions, PathReport, PathState, PlaylistNode,
-    SearchField, SharedLocalPath, SortKey, TrackDetails, TrackOutcome, TrackPage, TrackPath,
-    TrackQuery, TrackSource, TrackSummary, UnmappedPrefix,
 };
 pub use model::{
     AudioInfo, BpmGrid, FileAnalysis, FileFailure, FileOutcome, GridBeat, KeyResult, Mode,

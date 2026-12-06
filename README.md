@@ -51,7 +51,11 @@ rekordbox's Remove from Collection), both through upstream's own writer
    `docs/tags.md`.
 3. **Library reads** (phase 2): queries against a copy of a `master.db`,
    read-only, with path mapping between library and local paths, lookup by
-   local path and the path check. See `docs/library.md`.
+   local path and the path check. And the library check: whether a library
+   is in use (`library_in_use`, one listing of its folder, the same code as
+   the edits' `not_at_rest` refusal), whether its file is intact
+   (`LibraryCopy::quick_check`, SQLite's `quick_check` on the private
+   copy), and both in one outcome (`check_library`). See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.
@@ -209,7 +213,8 @@ read a dependency's `.cargo/config.toml`.
   file is written, the outcomes); why the general writer, the `writable`
   precheck and the tag probe were retired
 - `docs/library.md`: library reads, the copy rule, queries, the path map
-  (both directions, the `mapped` flag), lookup by local path, the path check
+  (both directions, the `mapped` flag), lookup by local path, the path
+  check, the library check (in use, intact)
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`),
   editing one field of a track (`edit_track`) and removing tracks from the
   collection (`delete_tracks`): the target, the stored path, the steps,

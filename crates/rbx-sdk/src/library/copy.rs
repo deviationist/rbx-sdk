@@ -39,7 +39,8 @@ pub struct LibraryCopy {
     /// `djmdContent.Analysed` as stored, by track id: the index keeps only
     /// whether it is non-zero, and the analysis lock is a bit in it.
     pub(super) analysed_raw: HashMap<u64, i64>,
-    /// Rows whose id is not a number (upstream's index reads each as 0).
+    /// Live rows whose id is not a number (upstream's index reads each as
+    /// 0): `unaddressable_tracks`.
     unparsed_ids: usize,
     /// Built on first use: opening and listing tracks evaluates no smart
     /// playlist.
@@ -107,12 +108,24 @@ impl LibraryCopy {
         })
     }
 
-    /// How many tracks have an id that is not a number (upstream reads each
-    /// as id 0, so they cannot be looked up). Normally 0.
+    /// How many live tracks have an id that is not a number. Normally 0.
+    ///
+    /// Upstream's index reads such an id as 0, so the reads cannot address
+    /// the track: [`Self::track`] cannot fetch it, and a lookup by local
+    /// path that lands on one is refused (`UnaddressableTrack`). The track
+    /// still counts in [`Self::info`]. Counted once, at open. SQLite does
+    /// not mind such an id: [`Self::quick_check`] does not see it.
+    #[must_use]
+    pub fn unaddressable_tracks(&self) -> usize {
+        self.unparsed_ids
+    }
+
+    /// The old name of [`Self::unaddressable_tracks`], kept so callers of
+    /// it still build.
     #[doc(hidden)]
     #[must_use]
     pub fn unparsed_ids(&self) -> usize {
-        self.unparsed_ids
+        self.unaddressable_tracks()
     }
 
     // A panic in upstream's tree code is caught; the tree is then empty.
@@ -300,9 +313,38 @@ impl LibraryCopy {
         self.read_tables()
     }
 
-    /// SQLite's `PRAGMA quick_check` on this copy: `["ok"]` when it finds
-    /// nothing wrong. For the acceptance tooling and the add's read-back.
-    #[doc(hidden)]
+    /// SQLite's `PRAGMA quick_check` on this copy: whether the database file
+    /// is consistent, as SQLite sees it. `["ok"]` when it finds nothing
+    /// wrong; otherwise SQLite's report in its own words, one line per
+    /// entry (problems in the b-trees come under a `*** in database main
+    /// ***` heading line). SQLite stops after 100 problems.
+    ///
+    /// **What it checks**: the file's pages and b-trees. Every table and
+    /// index tree is well formed and in key order, every page is used once
+    /// (a page no tree reaches is `Page N: never used`), the free list is
+    /// sound, every record is well formed, and no row breaks a `NOT NULL`
+    /// constraint or holds a value its column's type rules out.
+    ///
+    /// **What it does not check**: that each index's entries match its
+    /// table's rows and `UNIQUE` constraints (SQLite's slower
+    /// `integrity_check` checks those); `CHECK` constraints (SQLite does not
+    /// load them on a read-only open, which the copy is); and **nothing of
+    /// rekordbox's own rules**. A library whose rows rekordbox would not
+    /// accept (a playlist entry for a track that is gone, a track id that is
+    /// not a number: [`Self::unaddressable_tracks`]) still says `["ok"]`.
+    ///
+    /// It runs on this private copy, decrypted, so it speaks of the file as
+    /// it was copied: a library that was in use while it was copied may
+    /// show problems that the library at rest does not have
+    /// ([`library_in_use`](super::library_in_use)). A file too damaged to
+    /// decrypt or to load never gets here: [`Self::open`] fails, as
+    /// `unreadable`. A page that fails to decrypt during the check (its
+    /// bytes changed) stops the check itself: that is `unreadable` too, not
+    /// a line.
+    ///
+    /// The edits run it on a fresh copy after every write
+    /// (`docs/library-edits.md`); [`check_library`](super::check_library)
+    /// runs it beside the in-use read.
     pub fn quick_check(&self) -> Result<Vec<String>, LibraryError> {
         self.read_quick_check()
     }

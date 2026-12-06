@@ -405,6 +405,62 @@ pub struct LocalLookupFailure {
     pub ids: Vec<String>,
 }
 
+/// Whether a library's folder shows it in use
+/// ([`library_in_use`](super::library_in_use)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct InUse {
+    /// `files` is not empty: the library is in use, not a copy at rest.
+    pub in_use: bool,
+    /// The names in the folder that say so, sorted: SQLite companions
+    /// (`-wal`, `-shm`, `-journal`) of any database, and rekordbox's own
+    /// working files. Empty at rest.
+    pub files: Vec<String>,
+}
+
+/// What [`check_library`](super::check_library) found: whether the library
+/// is in use, whether it opened, and whether SQLite finds its file
+/// consistent. In the order the check runs: the folder's listing, the open,
+/// `quick_check`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct LibraryCheck {
+    pub schema_version: u32,
+    /// The `master.db` given.
+    pub source: String,
+    /// The folder's listing, taken first. `None` when the folder could not
+    /// be listed (`in_use_error` says why); the check goes on.
+    pub in_use: Option<InUse>,
+    /// Why the folder could not be listed.
+    pub in_use_error: Option<ErrorInfo>,
+    /// The private copy was made, decrypted and loaded.
+    pub opened: bool,
+    /// Why the check stopped: when `opened` is false, why the copy did not
+    /// open (`not_found`, `unreadable` for a wrong passphrase or a file too
+    /// damaged to decrypt or load, `refused` for the installed library);
+    /// when it is true, why `quick_check` could not run. `None` when both
+    /// ran.
+    pub error: Option<ErrorInfo>,
+    /// The live tracks. `None` when the copy did not open.
+    pub tracks: Option<usize>,
+    /// Live tracks whose id is not a number, which the reads cannot address
+    /// ([`LibraryCopy::unaddressable_tracks`](super::LibraryCopy::unaddressable_tracks)).
+    /// `None` when the copy did not open.
+    pub unaddressable_tracks: Option<usize>,
+    /// [`LibraryCopy::quick_check`](super::LibraryCopy::quick_check)'s
+    /// lines: `["ok"]` when SQLite finds nothing wrong. `None` when it did
+    /// not run, or an error stopped it.
+    pub quick_check: Option<Vec<String>>,
+    /// `quick_check` ran and said `ok`. `false` when it found problems, or
+    /// when an SQLite error on the opened copy stopped it (a damaged page;
+    /// `error` says so). `None` when it did not run: the copy did not open
+    /// (`error` says why; a wrong passphrase and a file too damaged to
+    /// decrypt both read `unreadable`), or the check failed inside the SDK
+    /// (`internal`).
+    pub intact: Option<bool>,
+    pub provenance: LibraryProvenance,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

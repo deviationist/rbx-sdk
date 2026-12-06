@@ -37,7 +37,11 @@ library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit or
 a delete writes no share folder and needs none.
 
 Refused before anything is written, by the guard the edits share
-(`library/edit/target.rs`, which only lists, stats and compares paths):
+(`library/edit/target.rs`, which only lists, stats and compares paths). Its
+listing for `not_at_rest` is `library/in_use.rs`, built with `rekordbox`,
+the same code as the public in-use read `library_in_use` (`library.md`,
+*Library check*): an edit refuses exactly the folders that read calls in
+use, naming the same files in the same order.
 
 | Reason | When |
 |---|---|
@@ -533,9 +537,11 @@ Read-only, always through private copies:
   rekordbox's `.3EX` is there. An analysis path with `..`, `.` or a
   backslash is refused.
 - `LibraryCopy::track(id)`: the details, as for any track.
+- `LibraryCopy::quick_check()`: SQLite's `quick_check` on the fresh copy,
+  `["ok"]` when it finds nothing wrong; public, with what it does and does
+  not check, in `library.md` (*Library check*).
 - Doc-hidden, for the acceptance tooling: `LibraryCopy::tables()` (every
-  table's columns and rows as text, in key order) and
-  `LibraryCopy::quick_check()`.
+  table's columns and rows as text, in key order).
 
 ## Write sites
 
@@ -545,7 +551,9 @@ statements above), `library/edit/anlz_write.rs` (the analysis folders and
 files), `library/edit/track_edit.rs` (upstream's `Writer` and its field
 edit calls; no SQL of its own) and `library/edit/delete.rs` (upstream's
 `Writer` and its removal; no SQL of its own). The shared target guard
-(`library/edit/target.rs`) is built only with `write` and writes nothing.
+(`library/edit/target.rs`) is built only with `write` and writes nothing;
+the folder listing it shares with the in-use read (`library/in_use.rs`) is
+built with `rekordbox` and only lists.
 The private temporary copies are the library reads' own (`library/open.rs`,
 allowlisted with them). Each site is a `[write]` entry of
 `scripts/write-surface-allowlist.txt`; the check fails if any of the four

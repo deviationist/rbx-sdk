@@ -3,7 +3,8 @@
 Reading a `master.db`: list, search and sort tracks, list playlists, folders
 and histories with their tracks, and give one track's details; with a path
 map, also find a track from a local file and check which paths the map
-covers. Read only.
+covers; and check a library: whether it is in use and whether its file is
+intact (*Library check*). Read only.
 Feature `rekordbox`; the code is `crates/rbx-sdk/src/library/`, the JSON shape
 is in `json-shape.md` (*Library*). Phase 2 plan:
 `plans/phase-2-tags-library.md`.
@@ -15,7 +16,10 @@ by local path and the path check are the path mapping round
 (`plans/path-mapping.md`, SDK `0.3.0`). Tests: the map's in
 `src/path_map.rs`; the flag's and the lookup's in `tests/library_mapped.rs`
 and `tests/library_lookup.rs`; the path check's in `tests/library_paths.rs`,
-`tests/library_paths_no_open.rs` and `src/library/paths.rs`.
+`tests/library_paths_no_open.rs` and `src/library/paths.rs`. The library
+check's are in `tests/library_check.rs`, `tests/library_check_no_open.rs`,
+`tests/library_installed.rs` and `src/library/in_use.rs`, and the shared
+listing's agreement with the edits' refusal in `src/library/edit/target.rs`.
 
 The library edits, adding a track to a library copy (`add_track`),
 editing one field of a track (`edit_track`) and removing tracks from the
@@ -286,7 +290,7 @@ and compares it with the normal form of each track's `library_path`:
 | one track whose id is not a number | `UnaddressableTrack` (`refused`) |
 
 **Ids that are not numbers.** Upstream's index reads such an id as 0
-(`unparsed_ids`), so that row's details cannot be fetched by id. A lookup
+(`unaddressable_tracks`), so that row's details cannot be fetched by id. A lookup
 that matches such a row is refused rather than answered with another row.
 After fetching details the SDK also checks that their normalised
 `library_path` is the key that matched; a difference is `internal`.
@@ -496,6 +500,135 @@ without a path, shared local paths and a pair no track uses (whatever its
 root) do not count against it. It is information only: no exit code follows
 from it.
 
+## Library check
+
+Is a library intact, and is it in use? Each half is a read of its own, and
+`check_library` runs both, with the open between them, into one outcome a
+head can print or serialise. All of it is read only:
+no `write` feature and no `AccessMode` is involved, and nothing is written
+but the private copy's temp folder (*The copy rule*).
+
+### Intact: `quick_check`
+
+`LibraryCopy::quick_check()` runs SQLite's `PRAGMA quick_check` on the
+private copy, decrypted. `["ok"]` means SQLite finds nothing wrong;
+otherwise the lines are SQLite's own words, one per entry. SQLite gives the
+problems of its b-tree pass as one text under a `*** in database main ***`
+heading, and each problem in a row (a `NULL` in a `NOT NULL` column) as a
+text of its own; the SDK splits them into lines, in order, so the heading
+is a line of its own. SQLite stops after 100 problems.
+
+| Checks | Does not check |
+|---|---|
+| Every table and index b-tree is well formed and in key order | That each index's entries match its table's rows, and `UNIQUE` constraints (SQLite's slower `integrity_check` checks those) |
+| Every page is used once: a page no tree reaches is `Page N: never used` | `CHECK` constraints: SQLite does not load them on a read-only open, which the copy is |
+| The free list is sound; every record is well formed | Anything of rekordbox's own rules: a playlist entry for a track that is gone, a track id that is not a number (below) |
+| No row breaks a `NOT NULL` constraint (`NULL value in <table>.<column>`), or holds a value its column's type rules out | |
+
+Damage that never reaches it: a file too damaged to decrypt or to load (a
+page of a table the open reads that no longer decrypts, a file cut short)
+fails `LibraryCopy::open`, `unreadable`. So does a wrong passphrase: the two
+read alike. A page that fails to decrypt during the check itself (one the
+open did not need, such as an index page) stops the check: `unreadable`,
+not a line.
+
+The check speaks of the file **as it was copied**. A library that something
+was writing while it was copied may give problems the library at rest does
+not have: check again at rest before reading them as damage.
+
+`tests/library_check.rs` proves each row on fixture copies: `["ok"]` on the
+fixtures; lost pages (a table's schema row removed, so its pages are never
+used) and a `NULL` in a `NOT NULL` column give SQLite's lines; a broken
+`CHECK` constraint and a track id that is not a number leave `["ok"]`; a
+page that no longer decrypts stops the check or the open, and a file cut
+short stops the open.
+
+### Unaddressable tracks
+
+`LibraryCopy::unaddressable_tracks()` counts the live tracks whose id is not
+a number, once, at open. Upstream's index reads each as id 0, so the reads
+cannot address it: `track(id)` cannot fetch it, and a lookup by local path
+that lands on one is refused (`UnaddressableTrack`, *Lookup by local path*).
+It still counts in `info()`. SQLite does not mind such an id, so
+`quick_check` does not see it. Normally 0. Its old name, `unparsed_ids`,
+still works (doc-hidden).
+
+### In use: `library_in_use`
+
+`library_in_use(master_db)` lists the folder `master_db` is in (`.` for a
+bare name) and gives `InUse { in_use, files }`: the names in it that mean a
+library in use, sorted, and whether there are any. The names (compared
+ignoring case):
+
+- a `-wal`, `-shm` or `-journal` of any database, of any size: SQLite's
+  companions, there while a writer has a database open (or left a hot
+  journal);
+- rekordbox's own working files: `masterPlaylists6.xml`,
+  `automixPlaylist6.xml`, `networkAnalyze6.db`, `networkRecommend.db`, and
+  its rotating backups `master.backup*.db`. Beside a `master.db` they mean
+  rekordbox's own library folder (or a copy of all of it), which counts as
+  a library in use, not a copy at rest, whether or not rekordbox is running
+  now.
+
+**One implementation.** This is the listing behind the edits' `not_at_rest`
+refusal (`library-edits.md`, *The target*), the same code
+(`src/library/in_use.rs`, built with `rekordbox`): an edit refuses exactly
+the folders this read calls in use, with the same names in the same order.
+
+**A listing only.** The folder is opened for reading and listed once;
+nothing in it is opened, read or stat'ed, `master_db` included, and nothing
+is written. So it says nothing of whether `master_db` is there or is a
+library, and it does not refuse the installed library: it opens no
+database. The answer is the folder at the moment of the listing; a writer
+that starts after it is not seen. A folder that cannot be listed is
+`not_found` when it is not there, else `unreadable`.
+`tests/library_check_no_open.rs` proves it with an inotify watch on the
+library's folder: the read raises events on the folder itself only, none on
+any file in it.
+
+### The whole check: `check_library`
+
+`check_library(master_db, &LibraryOptions)` gives a `LibraryCheck`. It never
+fails as a call: every failure is in the outcome. The options' passphrase
+opens the copy; the path map plays no part. It runs in this order:
+
+1. **In use**: `library_in_use`. First, so that the listing is taken before
+   the open copies anything and before any stat, as the edits' guard takes
+   it: what it says is the folder as the copy began. A folder that cannot
+   be listed is reported (`in_use_error`) and the check goes on.
+2. **Open**: `LibraryCopy::open`, the private copy, decrypted and loaded,
+   which gives `tracks` and `unaddressable_tracks`. The installed library is
+   refused here, as every read refuses it (`refused`), and the check stops,
+   as it does for any open that fails.
+3. **Intact**: `quick_check` on that copy.
+
+The open goes ahead for a library in use. Reading one is safe (the source
+is only ever read as bytes), but a copy taken while something writes may be
+torn. So a library in use is reported **beside** the integrity result, never
+instead of it: a head reads `quick_check` problems on a library in use as
+possibly the copy's, not the library's, and checks again at rest.
+`tests/library_check_no_open.rs` also proves the order: the folder's open
+for the listing comes before `master.db`'s, and `master.db` is opened for
+reading only.
+
+The outcome, field by field (the JSON types are in `json-shape.md`,
+*Library check*):
+
+| Field | What it says |
+|---|---|
+| `schema_version`, `source`, `provenance` | as in the other library outcomes |
+| `in_use` | step 1's `InUse`; `null` when the folder could not be listed |
+| `in_use_error` | why it could not be listed, else `null` |
+| `opened` | step 2 made, decrypted and loaded the copy |
+| `error` | `opened` false: why the copy did not open (`not_found`; `unreadable` for a wrong passphrase or a file too damaged to decrypt or load; `refused` for the installed library). `opened` true: why `quick_check` could not run. `null` when both ran |
+| `tracks`, `unaddressable_tracks` | from the open; `null` when it did not open |
+| `quick_check` | step 3's lines; `null` when it did not run or an error stopped it |
+| `intact` | `true`: `quick_check` said `ok`. `false`: it found problems, or an SQLite error on the opened copy stopped it (a page that no longer decrypts). `null`: it did not run (the copy did not open), or it failed inside the SDK (`internal`) |
+
+A library at rest and intact reads `in_use.in_use: false` and
+`intact: true`; anything else is for the head to report. No exit code
+follows from the outcome in the SDK.
+
 ## Queries
 
 `tracks(&TrackQuery)` returns one page and the `total` before paging.
@@ -580,7 +713,8 @@ caller's configuration, never in this repository.
   letters.
 - `Analysed` is read as upstream's loader reads a numeric column (NULL is 0,
   text and real values are parsed). A track whose id is not a number is read
-  by upstream as id 0; the copy counts them (`unparsed_ids`, doc-hidden).
+  by upstream as id 0; the copy counts them (`unaddressable_tracks`, *Library
+  check*).
 - `Debug` of a `LibraryCopy` shows the source, the track count and the temp
   folder, never the passphrase.
 - `mapped` is absent unless a path map is set (*The mapped flag*).

@@ -1,4 +1,95 @@
 {
+  "check_at_rest": {
+    "error": null,
+    "in_use": {
+      "files": [],
+      "in_use": false
+    },
+    "in_use_error": null,
+    "intact": true,
+    "opened": true,
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "quick_check": [
+      "ok"
+    ],
+    "schema_version": 1,
+    "source": "master-copy.db",
+    "tracks": 12,
+    "unaddressable_tracks": 0
+  },
+  "check_in_use_damaged": {
+    "error": null,
+    "in_use": {
+      "files": [
+        "master.db-wal",
+        "masterPlaylists6.xml"
+      ],
+      "in_use": true
+    },
+    "in_use_error": null,
+    "intact": false,
+    "opened": true,
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "quick_check": [
+      "*** in database main ***",
+      "Page 42: never used",
+      "Page 43: never used"
+    ],
+    "schema_version": 1,
+    "source": "master-copy.db",
+    "tracks": 12,
+    "unaddressable_tracks": 1
+  },
+  "check_not_opened": {
+    "error": {
+      "kind": "not_found",
+      "message": "not found: gone/master.db"
+    },
+    "in_use": null,
+    "in_use_error": {
+      "kind": "not_found",
+      "message": "not found: cannot list the folder of gone/master.db: No such file or directory (os error 2)"
+    },
+    "intact": null,
+    "opened": false,
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "quick_check": null,
+    "schema_version": 1,
+    "source": "gone/master.db",
+    "tracks": null,
+    "unaddressable_tracks": null
+  },
+  "check_stopped": {
+    "error": {
+      "kind": "unreadable",
+      "message": "unreadable: cannot read the library copy: SQL logic error"
+    },
+    "in_use": {
+      "files": [],
+      "in_use": false
+    },
+    "in_use_error": null,
+    "intact": false,
+    "opened": true,
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "quick_check": null,
+    "schema_version": 1,
+    "source": "master-copy.db",
+    "tracks": 12,
+    "unaddressable_tracks": 0
+  },
   "details": {
     "album": "Album",
     "album_artist": "Album Artist",
@@ -59,6 +150,12 @@
     "title": "Full",
     "track_number": 3,
     "year": 1999
+  },
+  "in_use": {
+    "files": [
+      "master.db-journal"
+    ],
+    "in_use": true
   },
   "info": {
     "folders": 2,

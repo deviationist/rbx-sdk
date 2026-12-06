@@ -15,10 +15,10 @@
 )] // one data table
 
 use rbx_sdk::library::{
-    AnalysisState, CueSummary, FileCounts, FileExample, LibraryInfo, LibraryProvenance,
-    LocalLookupFailure, LocalTrackOutcome, LookupFailure, PairReport, PathReport, PathState,
-    PlaylistKind, PlaylistNode, PlaylistRef, SharedLocalPath, TrackDetails, TrackOutcome,
-    TrackPage, TrackPath, TrackSummary, UnmappedPrefix,
+    AnalysisState, CueSummary, FileCounts, FileExample, InUse, LibraryCheck, LibraryInfo,
+    LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, PairReport,
+    PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, SharedLocalPath, TrackDetails,
+    TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix,
 };
 use rbx_sdk::tags::AudioFormat;
 use rbx_sdk::{ErrorInfo, ErrorKind, LibraryError, LIBRARY_SCHEMA_VERSION};
@@ -347,6 +347,81 @@ fn local_failure(error: &LibraryError, candidates: &[&str], ids: &[&str]) -> Loc
     })
 }
 
+/// A library check that ran to the end: at rest and intact.
+fn check_at_rest() -> LibraryCheck {
+    LibraryCheck {
+        schema_version: V,
+        source: "master-copy.db".into(),
+        in_use: Some(InUse {
+            in_use: false,
+            files: vec![],
+        }),
+        in_use_error: None,
+        opened: true,
+        error: None,
+        tracks: Some(12),
+        unaddressable_tracks: Some(0),
+        quick_check: Some(vec!["ok".into()]),
+        intact: Some(true),
+        provenance: provenance(),
+    }
+}
+
+/// A library in use whose copy has lost pages, and one track id that is
+/// not a number.
+fn check_in_use_damaged() -> LibraryCheck {
+    LibraryCheck {
+        in_use: Some(InUse {
+            in_use: true,
+            files: vec!["master.db-wal".into(), "masterPlaylists6.xml".into()],
+        }),
+        unaddressable_tracks: Some(1),
+        quick_check: Some(vec![
+            "*** in database main ***".into(),
+            "Page 42: never used".into(),
+            "Page 43: never used".into(),
+        ]),
+        intact: Some(false),
+        ..check_at_rest()
+    }
+}
+
+/// A copy that opened, and a page that no longer decrypts stopped
+/// `quick_check` itself.
+fn check_stopped() -> LibraryCheck {
+    LibraryCheck {
+        error: Some(ErrorInfo {
+            kind: ErrorKind::Unreadable,
+            message: "unreadable: cannot read the library copy: SQL logic error".into(),
+        }),
+        quick_check: None,
+        intact: Some(false),
+        ..check_at_rest()
+    }
+}
+
+/// Nothing there: the folder cannot be listed and the copy cannot open.
+fn check_not_opened() -> LibraryCheck {
+    LibraryCheck {
+        schema_version: V,
+        source: "gone/master.db".into(),
+        in_use: None,
+        in_use_error: Some(ErrorInfo {
+            kind: ErrorKind::NotFound,
+            message: "not found: cannot list the folder of gone/master.db: \
+                      No such file or directory (os error 2)"
+                .into(),
+        }),
+        opened: false,
+        error: Some(LibraryError::NotFound("gone/master.db".into()).info()),
+        tracks: None,
+        unaddressable_tracks: None,
+        quick_check: None,
+        intact: None,
+        provenance: provenance(),
+    }
+}
+
 fn node(
     id: &str,
     parent: Option<&str>,
@@ -434,6 +509,27 @@ fn built() -> Value {
         assert_eq!(back, report, "{name} round-trips");
         out.insert(name.into(), value);
     }
+    for (name, check) in [
+        ("check_at_rest", check_at_rest()),
+        ("check_in_use_damaged", check_in_use_damaged()),
+        ("check_stopped", check_stopped()),
+        ("check_not_opened", check_not_opened()),
+    ] {
+        let value = serde_json::to_value(&check).unwrap();
+        let back: LibraryCheck = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, check, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let in_use = InUse {
+        in_use: true,
+        files: vec!["master.db-journal".into()],
+    };
+    let value = serde_json::to_value(&in_use).unwrap();
+    assert_eq!(
+        serde_json::from_value::<InUse>(value.clone()).unwrap(),
+        in_use
+    );
+    out.insert("in_use".into(), value);
     let local = [
         (
             "local_found",
@@ -668,6 +764,42 @@ fn path_check_and_lookup_fields_are_always_present() {
         failed["error"]["message"],
         "no track at local path `/local/a.mp3`"
     );
+}
+
+/// Every field of a library check is present in the JSON, `null` when it
+/// has nothing to say: none is left out.
+#[test]
+fn library_check_fields_are_always_present() {
+    let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let all = [
+        "error",
+        "in_use",
+        "in_use_error",
+        "intact",
+        "opened",
+        "provenance",
+        "quick_check",
+        "schema_version",
+        "source",
+        "tracks",
+        "unaddressable_tracks",
+    ];
+    for check in [check_at_rest(), check_not_opened()] {
+        assert_eq!(keys(&serde_json::to_value(&check).unwrap()), all);
+    }
+    let none = serde_json::to_value(check_not_opened()).unwrap();
+    for key in [
+        "in_use",
+        "tracks",
+        "unaddressable_tracks",
+        "quick_check",
+        "intact",
+    ] {
+        assert!(none[key].is_null(), "{key}");
+    }
+    let rest = serde_json::to_value(check_at_rest()).unwrap();
+    assert!(rest["in_use_error"].is_null() && rest["error"].is_null());
+    assert_eq!(rest["in_use"]["files"], Value::Array(vec![]));
 }
 
 #[test]

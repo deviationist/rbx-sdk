@@ -155,7 +155,9 @@ The add outcome's `added` gained `analysed_key` (an optional field, so the
 edit version stays 1; an outcome written before it reads with the field
 `null`). The edit surface gained the edit outcome (`edit_track`) and the
 delete outcome (`delete_tracks`): new types, so additive, and the edit
-version stays 1.
+version stays 1. The library surface gained the library check
+(`check_library`'s outcome and the in-use read's `InUse`): new types, so
+additive, and the library version stays 1.
 
 ## Tags
 
@@ -247,8 +249,8 @@ is `#[non_exhaustive]`). What each means: `tags.md`, *Outcomes*.
 ## Library
 
 Feature `rekordbox`. `schema_version` is `LIBRARY_SCHEMA_VERSION`. The rules
-(copy, queries, path map, lookup by local path, path check) are in
-`library.md`.
+(copy, queries, path map, lookup by local path, path check, library check)
+are in `library.md`.
 
 | Type | Fields |
 |---|---|
@@ -377,6 +379,46 @@ means it exists and is not a folder; its tracks then count `missing`.
 ```
 
 (Abridged: only one example is shown for the pair.)
+
+### Library check
+
+`check_library` gives one library check; `library_in_use` gives its `in_use`
+object alone. Every field of the check is always present; one that has
+nothing to say is `null`. The rules behind each field are in `library.md`
+(*Library check*).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `source` | string | the `master.db` given |
+| `in_use` | object or `null` | `{ in_use, files }`: `in_use` (bool) is whether `files` (array of strings, sorted) is not empty, the names in the folder that mean a library in use; `null` when the folder could not be listed |
+| `in_use_error` | object or `null` | `{ kind, message }`: why the folder could not be listed (`not_found`, `unreadable`) |
+| `opened` | bool | the private copy was made, decrypted and loaded |
+| `error` | object or `null` | `{ kind, message }`. With `opened` false, why the copy did not open: `not_found`, `unreadable` (a wrong passphrase, or a file too damaged to decrypt or load), `refused` (the installed library), `internal`. With `opened` true, why `quick_check` could not run |
+| `tracks` | integer or `null` | the live tracks; `null` when the copy did not open |
+| `unaddressable_tracks` | integer or `null` | live tracks whose id is not a number; `null` when the copy did not open |
+| `quick_check` | array of strings or `null` | SQLite's `quick_check`, one line per entry: `["ok"]` when it finds nothing wrong; `null` when it did not run or an error stopped it |
+| `intact` | bool or `null` | `true` when `quick_check` said `ok`; `false` when it found problems or an SQLite error on the opened copy stopped it; `null` when it did not run, or failed inside the SDK |
+| `provenance` | object | `sdk_version`, `upstream_tag` |
+
+```json
+{ "schema_version": 1, "source": "master-copy.db",
+  "in_use": { "in_use": true, "files": ["master.db-wal", "masterPlaylists6.xml"] },
+  "in_use_error": null, "opened": true, "error": null,
+  "tracks": 12, "unaddressable_tracks": 1,
+  "quick_check": ["*** in database main ***", "Page 42: never used",
+                  "Page 43: never used"],
+  "intact": false,
+  "provenance": { "sdk_version": "<version>", "upstream_tag": "v1.11.0" } }
+{ "schema_version": 1, "source": "gone/master.db", "in_use": null,
+  "in_use_error": { "kind": "not_found",
+                    "message": "not found: cannot list the folder of gone/master.db: No such file or directory (os error 2)" },
+  "opened": false,
+  "error": { "kind": "not_found", "message": "not found: gone/master.db" },
+  "tracks": null, "unaddressable_tracks": null, "quick_check": null,
+  "intact": null,
+  "provenance": { "sdk_version": "<version>", "upstream_tag": "v1.11.0" } }
+```
 
 ## Edits
 
