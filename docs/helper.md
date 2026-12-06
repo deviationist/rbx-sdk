@@ -1,8 +1,9 @@
 # The `rbx-analyze` helper
 
-A small executable that a host app (cratedig) ships next to itself and runs as
-a child process. It wraps the SDK's analysis and prints the result as JSON
-Lines. It is the first step of the plan in cratedig's
+A small executable that a host app runs as a child process: cratedig ships
+it next to itself, and a Linux service can call it where it is installed. It
+wraps the SDK's analysis and prints the result as JSON Lines. It is the first
+step of the plan in cratedig's
 `docs/plans/bpm-analysis-options.md` (section *The two ways to ship the Rust
 core inside cratedig*, paragraph *Helper executable*).
 
@@ -17,6 +18,7 @@ needs no allowlist entry for it. No platform-specific code.
 | `aarch64-apple-darwin` (Apple Silicon) | Apple Silicon Mac | natively | `rbx-analyze-<version>-aarch64-apple-darwin` |
 | `x86_64-apple-darwin` (Intel Mac) | Apple Silicon Mac, cross-built | under Rosetta 2 | `rbx-analyze-<version>-x86_64-apple-darwin` |
 | `x86_64-pc-windows-msvc` (Windows x64) | Windows x64 | natively | `rbx-analyze-<version>-x86_64-pc-windows-msvc.exe` |
+| `x86_64-unknown-linux-gnu` (Linux x64) | Linux x64 | natively | `rbx-analyze-<version>-x86_64-unknown-linux-gnu` |
 
 Each artifact has a `.sha256` beside it. There is no universal Mac binary: a
 consumer that wants one joins the two Mac builds itself.
@@ -29,6 +31,13 @@ consumer that wants one joins the two Mac builds itself.
   (`RUSTFLAGS=-C target-feature=+crt-static`), so the executable needs no
   VC++ redistributable. Set that variable yourself for a local Windows build;
   the CI job sets it. The script runs in Git Bash.
+- **Linux** links glibc dynamically. The binary needs a glibc at least as new
+  as the newest symbol version it uses, which is never newer than the glibc
+  it was built on:
+  `objdump -T <binary> | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1`. The
+  CI build is made on Ubuntu 24.04 (glibc 2.39), so it runs on Ubuntu 24.04,
+  Debian 13 and later at least; `0.9.0` built on Ubuntu 26.04 asked for 2.35.
+  An older system builds it itself with the same script.
 - Any other non-host target is refused before building.
 
 ## Contract
@@ -87,9 +96,10 @@ covers the script's argument errors (not a full build).
 ## The CI job
 
 `.github/workflows/helper.yml`: one matrix job per target (`macos-15` for both
-Mac targets, `windows-2025` for Windows), on `workflow_dispatch` and on pull
-requests that touch the helper, the SDK, the lockfile, the toolchain pin or
-the workflow. Each leg installs the toolchain from `rust-toolchain.toml`, runs
+Mac targets, `windows-2025` for Windows, `ubuntu-24.04` for Linux), on
+`workflow_dispatch` and on pull requests that touch the helper, the SDK, the
+lockfile, the toolchain pin or the workflow. Each leg installs the toolchain
+from `rust-toolchain.toml`, runs
 `scripts/build-helper.sh --target <target> --out dist` in bash and uploads
 `dist/` as the artifact `rbx-analyze-<target>`. The Intel Mac leg first adds
 the Rust target and installs Rosetta 2 if it is missing; the Windows leg sets

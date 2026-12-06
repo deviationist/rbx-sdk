@@ -11,8 +11,8 @@ at all (the `write` feature is off), and with it every write entry point
 refuses unless the caller passes `AccessMode::ReadWrite`. Since `0.4.1` it builds
 from public sources only: the upstream crates over HTTPS, no key needed. Since
 `0.4.2` the `rbx-analyze` helper is built for Apple Silicon, Intel Mac and
-Windows x64 (`docs/helper.md`). Since `0.4.3` a release is tagged with
-`make release-tag` and carried to every consumer as a PR with
+Windows x64, and since 2026-12-06 for Linux x64 too (`docs/helper.md`). Since
+`0.4.3` a release is tagged with `make release-tag` and carried to every consumer as a PR with
 `make bump-consumers` (`docs/releasing.md`). In `0.4.4` a relative path whose
 first folder name contains a colon (`Artist: Live/x.mp3`) counts as relative.
 Since `0.5.0`, with the `write` feature, `add_track` adds a track and its
@@ -247,7 +247,7 @@ read a dependency's `.cargo/config.toml`.
   operator's check on the rekordbox machine
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows
-  x64), the CI job, verifying an artifact)
+  x64, Linux x64), the CI job, verifying an artifact)
 - `docs/plans/`: the plans
 - `docs/golden.md`: the golden tool (corpus, baseline, compare, reference, agree)
 - `docs/upstream-tracking.md`: mirror sync, the canary, bumping the pin, the
