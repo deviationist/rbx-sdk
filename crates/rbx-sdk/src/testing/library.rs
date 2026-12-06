@@ -509,7 +509,7 @@ fn lookup(
     out
 }
 
-fn fixture_sql(spec: &LibrarySpec) -> String {
+fn spec_sql(spec: &LibrarySpec) -> String {
     let mut sql = String::from("BEGIN;\n");
     let col = |f: fn(&TrackSpec) -> Option<&str>| -> Vec<Option<&str>> {
         spec.tracks.iter().map(f).collect()
@@ -725,10 +725,31 @@ pub fn fixture_library(dir: &Path, spec: &LibrarySpec) -> io::Result<PathBuf> {
         rbl_db::Library::open(location.clone(), rbl_db::OpenMode::ReadWrite).map_err(io_error)?;
     library
         .connection()
-        .execute_batch(&fixture_sql(spec))
+        .execute_batch(&spec_sql(spec))
         .map_err(io_error)?;
     drop(library);
     Ok(location.master_db)
+}
+
+/// Runs `sql` on the fixture library at `master_db` through a read-write open
+/// of the fixture, for tests that must damage or reshape one: a NULL in a
+/// NOT NULL column, a dropped schema row. Only a fixture opens: the open
+/// uses [`FIXTURE_PASSPHRASE`] and `is_real_install: false`, so a real
+/// library (another key) fails to decrypt, and upstream's `RBXPORT_TEST`
+/// guard applies. Test support only, never a real library.
+pub fn fixture_sql(master_db: &Path, sql: &str) -> io::Result<()> {
+    let folder = master_db
+        .parent()
+        .ok_or_else(|| io_error("the fixture's master.db has no folder"))?;
+    let location = rbl_db::LibraryLocation {
+        master_db: master_db.to_path_buf(),
+        share_root: folder.join("share"),
+        passphrase: FIXTURE_PASSPHRASE.to_string(),
+        is_real_install: false,
+    };
+    let library = rbl_db::Library::open(location, rbl_db::OpenMode::ReadWrite).map_err(io_error)?;
+    library.connection().execute_batch(sql).map_err(io_error)?;
+    Ok(())
 }
 
 /// Writes the `options.json` rekordbox's agent would keep for the fixture at

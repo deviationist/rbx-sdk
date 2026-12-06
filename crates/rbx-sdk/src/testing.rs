@@ -24,7 +24,7 @@ mod tagged;
 
 #[cfg(feature = "rekordbox")]
 pub use library::{
-    fixture_library, ids, installed_options_json, CueSpec, LibrarySpec, TrackSpec,
+    fixture_library, fixture_sql, ids, installed_options_json, CueSpec, LibrarySpec, TrackSpec,
     FIXTURE_PASSPHRASE,
 };
 #[cfg(feature = "rekordbox")]

@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rbx_sdk::testing::{fixture_library, LibrarySpec, FIXTURE_PASSPHRASE};
+use rbx_sdk::testing::{fixture_library, fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::{
     check_library, library_in_use, ErrorKind, InUse, LibraryCopy, LibraryError, LibraryOptions,
     LIBRARY_SCHEMA_VERSION,
@@ -88,16 +88,16 @@ fn quick_check_says_ok_on_the_fixtures() {
 #[test]
 fn lost_pages_are_quick_check_problems() {
     let (_dir, master) = fixture(&LibrarySpec::default());
-    writer(&master)
-        .connection()
-        .execute_batch(
-            "CREATE TABLE scratch(x);
-             INSERT INTO scratch VALUES (randomblob(3000)), (randomblob(3000)), (randomblob(3000));
-             PRAGMA writable_schema = ON;
-             DELETE FROM sqlite_master WHERE name = 'scratch';
-             PRAGMA writable_schema = OFF;",
-        )
-        .unwrap();
+    // Through the testing module's helper, as a consumer's tests do it.
+    fixture_sql(
+        &master,
+        "CREATE TABLE scratch(x);
+         INSERT INTO scratch VALUES (randomblob(3000)), (randomblob(3000)), (randomblob(3000));
+         PRAGMA writable_schema = ON;
+         DELETE FROM sqlite_master WHERE name = 'scratch';
+         PRAGMA writable_schema = OFF;",
+    )
+    .unwrap();
     let before = fs::read(&master).unwrap();
 
     let copy = LibraryCopy::open(&master, &options()).unwrap();
