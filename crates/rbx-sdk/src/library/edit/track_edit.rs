@@ -333,7 +333,9 @@ fn call(writer: &mut Writer, id: &str, edit: &FieldEdit) -> Result<bool, Stop> {
 /// Upstream's refusal of a key, with the names a key edit may use.
 fn with_key_names(lib: &rbl_db::Library, message: String) -> String {
     match read::key_names(lib) {
-        Ok(names) if names.is_empty() => format!("{message}; the library has no keys"),
+        Ok(names) if names.is_empty() => {
+            format!("{message}; the library has no key name an edit can use")
+        }
         Ok(names) => format!("{message}; the library's keys: {}", names.join(", ")),
         Err(_) => message,
     }

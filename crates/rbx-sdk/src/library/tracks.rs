@@ -108,9 +108,12 @@ pub(super) fn some(text: &str) -> Option<String> {
 /// A colour id as the library reads name it, in a track's `color` and in
 /// the colour list (`LibraryCopy::colors`): upstream's index's name
 /// (`rbl_index::Library::color_name`: the library's own, else the stock
-/// one). `None` for 0 (No Color) and any id outside the eight, which the
-/// index names with nothing.
+/// one). `None` for 0 (No Color), whatever the index says of it, and for
+/// any id outside the eight, which the index names with nothing.
 pub(super) fn color_shown(index: &rbl_index::Library, id: u8) -> Option<String> {
+    if id == 0 {
+        return None;
+    }
     some(index.color_name(u32::from(id)))
 }
 

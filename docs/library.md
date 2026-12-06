@@ -709,14 +709,18 @@ every read does.
 field `key` accepts (`library-edits.md`, *Editing a field*), each once, and
 no other: the edit's own read, the list a refused key edit names. Upstream's
 writer takes the live `djmdKey` row whose `ScaleName` is exactly the name
-given, trimmed, so a NULL, empty or padded name (spaces around it) can never
-be named and is left out, as is a deleted row's. The order is upstream's
-app's key list: by each name's lowercase (`str::to_lowercase`), a tie (`Am`
-and `am`) by the name itself. Upstream's own list also holds deleted rows'
-names and repeats a name held by two rows; this one does neither. The names
-are as the library spells them, in whatever notation (classic, Camelot, Open
-Key): no name is made, and a key the library has no row for is not there. A
-library with no key rows gives an empty list.
+given, trimmed, and reads that row's `ID` as text. So a NULL, empty, padded
+(spaces around it) or BLOB name can never be named and is left out, as is a
+deleted row's name and that of a row whose `ID` is NULL or not text (only a
+hand-edited library has those). The list has no "none" entry: an empty
+value clears the key, so a form offers the clear itself. The order is
+upstream's app's key list: by each name's lowercase (`str::to_lowercase`),
+a tie (`Am` and `am`) by the name itself. Upstream's own list also holds
+deleted rows' names and repeats a name held by two rows; this one does
+neither. The names are as the library spells them, in whatever notation
+(classic, Camelot, Open Key): no name is made, and a key the library has no
+row for is not there. A library with no name an edit can use gives an empty
+list, and a refused key edit says so.
 
 **Colours: `LibraryCopy::colors()`**, a list of colour choices
 (`Vec<ColorChoice>`, `{ id, name }`, `json-shape.md`, *Library*): No Color
@@ -781,8 +785,9 @@ caller's configuration, never in this repository.
   shows, after sort and search, from 1). In `track(id)` it is the track's place
   in the collection.
 - `color` is the library's name for the colour (its own, else rekordbox's
-  stock one), as `colors()` names its id; `null` for none. `file_type`: 1 `mp3`, 4 and 6 `m4a`, 5
-  `flac`, 11 `wav`, 12 `aiff`; any other code is `null`.
+  stock one), as `colors()` names its id; `null` for none. `file_type`: 1
+  `mp3`, 4 and 6 `m4a`, 5 `flac`, 11 `wav`, 12 `aiff`; any other code is
+  `null`.
 - Empty text columns are `null`; so are a year, track number or disc number
   of 0.
 - Cues: `hot_cues` counts hot cues (A to P), `memory_cues` counts memory

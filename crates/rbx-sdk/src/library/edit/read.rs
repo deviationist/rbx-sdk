@@ -405,21 +405,25 @@ pub(crate) fn stored_column(
 ///
 /// Upstream's `touch_key` (`crates/rbl-db/src/write.rs`) trims the name it
 /// is given and takes the live `djmdKey` row (`rb_local_deleted = 0`) whose
-/// `ScaleName` is exactly that; empty clears the key. So a live row's name
-/// is accepted when it is not empty and has no spaces around it: a NULL, an
-/// empty or a padded name can never be found, and is left out.
+/// `ScaleName` equals that text, reading the row's `ID` as text; empty
+/// clears the key. So a live row's name is accepted when it is text, not
+/// empty and has no spaces around it, and the row's `ID` is text: a NULL,
+/// empty, padded or BLOB name (a BLOB never equals text), or a row whose
+/// `ID` is NULL or not text (upstream cannot read it), can never be used,
+/// and is left out. Only a hand-edited library has the last two.
 ///
 /// The order is that of upstream's app's key list (`track_lookups` in
-/// `src-tauri/src/details.rs`): by each name's lowercase
-/// (`str::to_lowercase`); a tie, which upstream leaves to its unstable
-/// sort, goes by the name itself. Upstream's list also holds deleted rows'
-/// names and a name once per row, which the edit refuses or repeats; this
-/// one holds each accepted name once.
+/// `src-tauri/src/details.rs`, pinned by `key_order_is_upstreams`): by each
+/// name's lowercase (`str::to_lowercase`); a tie, which upstream leaves to
+/// its unstable sort, goes by the name itself. Upstream's list also holds
+/// deleted rows' names and a name once per row, which the edit refuses or
+/// repeats; this one holds each accepted name once.
 pub(crate) fn key_names(lib: &rbl_db::Library) -> Result<Vec<String>, LibraryError> {
+    // `ScaleName` is selected without a cast: the `WHERE` keeps text only.
     let found = text_rows!(
         lib.connection(),
-        "SELECT DISTINCT CAST(ScaleName AS TEXT) FROM djmdKey \
-         WHERE rb_local_deleted = 0 AND ScaleName IS NOT NULL",
+        "SELECT DISTINCT ScaleName FROM djmdKey \
+         WHERE rb_local_deleted = 0 AND typeof(ScaleName) = 'text' AND typeof(ID) = 'text'",
         (),
         1
     )?;
@@ -514,6 +518,49 @@ mod tests {
             .iter()
             .all(|r| r.len() == content.columns.len()));
         assert_eq!(copy.read_quick_check().unwrap(), ["ok"]);
+    }
+
+    /// The key list's order is upstream's app's: `track_lookups` sorts its
+    /// key names by their lowercase. rbl-db is found as
+    /// `messages_are_upstreams` finds it (`cargo metadata --offline`); the
+    /// app's source sits two folders above its manifest, in the same
+    /// checkout. A bump that changes the sort fails here.
+    #[test]
+    fn key_order_is_upstreams() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let out = std::process::Command::new(cargo)
+            .args(["metadata", "--offline", "--format-version", "1"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let meta: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let manifest = meta["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "rbl-db")
+            .expect("rbl-db in the dependency graph")["manifest_path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let source = std::path::Path::new(&manifest)
+            .parent()
+            .unwrap()
+            .join("../../src-tauri/src/details.rs");
+        let text = std::fs::read_to_string(&source)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", source.display()));
+        let sort = "sort_unstable_by_key(|n| n.to_lowercase())";
+        assert!(
+            text.contains(sort),
+            "upstream's {} no longer says {sort}",
+            source.display()
+        );
     }
 
     #[test]

@@ -691,8 +691,8 @@ fn no_color_is_zero_as_upstreams_app_sends_it() {
 
 /// The form's key list is what a key edit accepts: every name
 /// `LibraryCopy::key_names` gives is taken, as the track's key after; the
-/// rows it leaves out (deleted, padded) are refused; and a refused key edit
-/// names exactly that list.
+/// rows it leaves out (deleted, padded, a BLOB name, a NULL `ID`) are
+/// refused; and a refused key edit names exactly that list.
 #[test]
 fn every_listed_key_name_is_accepted() {
     let lib = library(&LibrarySpec::default());
@@ -704,7 +704,9 @@ fn every_listed_key_name_is_accepted() {
            ('52', '', 0, '2026-01-01', '2026-01-01'), \
            ('53', ' Fm', 0, '2026-01-01', '2026-01-01'), \
            ('54', 'Am', 0, '2026-01-01', '2026-01-01'), \
-           ('55', 'abm', 0, '2026-01-01', '2026-01-01');",
+           ('55', 'abm', 0, '2026-01-01', '2026-01-01'), \
+           ('56', X'45626D', 0, '2026-01-01', '2026-01-01'), \
+           (NULL, 'Fm', 0, '2026-01-01', '2026-01-01');",
     )
     .unwrap();
     let options = edit_granted(None);
@@ -739,6 +741,39 @@ fn every_listed_key_name_is_accepted() {
             r.message
         );
     }
+    assert_eq!(lib.state(), before, "the library is untouched");
+}
+
+/// A library with no key name an edit can use: a key edit is refused, and
+/// the message says so instead of listing names.
+#[test]
+fn a_key_edit_in_a_library_without_usable_keys_says_so() {
+    let mut spec = LibrarySpec::default();
+    for t in &mut spec.tracks {
+        t.key = None;
+    }
+    let lib = library(&spec);
+    fixture_sql(
+        &lib.master,
+        "INSERT INTO djmdKey (ID, ScaleName, rb_local_deleted, created_at, updated_at) VALUES \
+           ('50', ' Am', 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    assert_eq!(lib.copy().key_names().unwrap(), Vec::<String>::new());
+    let before = lib.state();
+    let r = edit_refused(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::Key, "Am"),
+        &edit_granted(None),
+    ));
+    assert_eq!(r.reason, EditRefusalReason::InvalidValue, "{}", r.message);
+    assert!(
+        r.message
+            .ends_with("; the library has no key name an edit can use"),
+        "{}",
+        r.message
+    );
     assert_eq!(lib.state(), before, "the library is untouched");
 }
 
