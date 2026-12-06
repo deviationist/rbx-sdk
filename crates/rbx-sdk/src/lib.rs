@@ -10,7 +10,8 @@
 //! and checks a library (`check_library`: in use, and intact). The write
 //! checks (`write_checks`) say what a library edit would find before it
 //! writes: the database's own SQLite sidecar files, and rekordbox, its agent
-//! or rbxport running (`apps_running`). For an edit
+//! or rbxport running (`apps_running`), and, when either finds something,
+//! the programs that have the file open (`holders`). For an edit
 //! form and a file picker it lists what the edits accept: the key names and
 //! colours of a library copy, and whether an add imports a file's format
 //! (`is_importable`).

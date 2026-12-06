@@ -11,7 +11,10 @@
 //! The write checks (`write_checks`) are what a write call finds before it
 //! writes: the database's sidecar files (`in_use`) and rekordbox, its agent
 //! or rbxport running on this machine (`apps`, `apps_running`). Either one
-//! refuses a write unless its options override the write checks.
+//! refuses a write unless its options override the write checks. When one
+//! finds something, the programs that have the file open are named
+//! (`holders`: `/proc` on Linux, `lsof` on macOS); they refuse nothing by
+//! themselves.
 //!
 //! With a path map it also says whether each track's path was mapped, finds
 //! a track from its local path, and checks which library prefixes the map
@@ -39,6 +42,7 @@ mod check;
 mod copy;
 mod details;
 mod edit;
+mod holders;
 mod importable;
 mod in_use;
 mod lookup;

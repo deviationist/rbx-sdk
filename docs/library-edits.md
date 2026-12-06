@@ -38,7 +38,9 @@ a delete writes no share folder and needs none.
 
 Refused before anything is written, by the guard the edits share
 (`library/edit/target.rs`, which only lists, stats, compares paths and
-reads the process list), in this order, after read-only mode (*Access*):
+reads the process list, and, when a tier finds something, looks for the
+programs that have the file open), in this order, after read-only mode
+(*Access*):
 
 1. **Tier 1 of the write checks, the database's sidecar files**
    (`not_at_rest`). A listing of the folder, taken before any stat (a
@@ -70,9 +72,9 @@ reads the process list), in this order, after read-only mode (*Access*):
 
 | Reason | When |
 |---|---|
-| `not_at_rest` | tier 1: the folder holds the database's own sidecar files. The message names them: "`<master_db>` looks in use: its folder holds master.db-shm, master.db-wal, the database's SQLite sidecar files (something has it open, or stopped without closing it): close the program that has it open, or override the write checks" |
+| `not_at_rest` | tier 1: the folder holds the database's own sidecar files. The message names them, and the programs that have the file open (*Holders in the messages*): "`<master_db>` looks in use: its folder holds master.db-shm, master.db-wal, the database's SQLite sidecar files, and it is open by sqlitebrowser (pid 4121): close the program that has it open, or override the write checks" |
 | `target_unsafe` | the target is not a plain copy the caller owns (step 2) |
-| `app_running` | tier 2: a program running. The message names each one found: "rekordbox is running on this machine and may have this library open: quit it, or override the write checks" (`rekordbox's agent`, `rbxport` likewise; "rekordbox and rbxport are running ... quit them, ...") |
+| `app_running` | tier 2: a program running. The message names each one found, and the programs that have the file open: "rekordbox is running on this machine and may have this library open, though no program of yours on this machine has it open now: quit it, or override the write checks" (`rekordbox's agent`, `rbxport` likewise; "rekordbox and rbxport are running ... quit them, ...") |
 
 And for an add alone, after the guard:
 
@@ -102,18 +104,40 @@ temp directory, at step 5 and again for the read-back at step 11, and
 remove it when they are done (`library.md`, *The copy rule*). Nothing else
 is written; the local audio file is only read.
 
+### Holders in the messages
+
+When a tier finds something, the guard looks for the programs of this user
+on this machine that have the database or one of its sidecar files open
+(`library.md`, *Holders*), and both refusals say what it found. Each holder
+is named with its pid; a holder refuses nothing by itself (the sidecar
+files and the programs running are the checks), and a look that fails
+neither refuses nor allows anything.
+
+| Holders | `not_at_rest` says, after the sidecar files | `app_running` says, after "may have this library open" |
+|---|---|---|
+| found | ", and it is open by sqlite3 (pid 4121) and python3 (pid 77)", then "close the programs that have it open" when more than one is named | "; it is open by rbxport (pid 812)" |
+| none found | ", and no program of yours on this machine has it open (the sidecar files may be orphaned, left by a program that stopped, or belong to a program on another machine)" | ", though no program of yours on this machine has it open now" |
+| the look failed | " (something has it open, or stopped without closing it)" | nothing more |
+
+No message says that nothing has the file open: only that no program of
+this user on this machine does. With the override the same holders are in
+the outcome's `overridden_checks.holders`.
+
 ### The override: `override_write_checks`
 
 `AddTrackOptions`, `EditTrackOptions` and `DeleteTracksOptions` carry
 `override_write_checks`, `false` by default and shown by their `Debug`.
 With it, what the two tiers find does not refuse: the write goes on, and
 the outcome's `overridden_checks` (`added`, `edited`, `deleted`) records
-what was found, `{ sidecars, apps_running, holders }`, the findings of
-the first check, the add's second and the read-back's listing merged,
-sorted, each once. It is `null` without the override, and when nothing
-was found. A refusal carries no such field: the reason and the message
-say what refused it, and a caller that wants the lists calls
-`write_checks` (`library.md`, *Write checks*).
+what was found, `{ sidecars, apps_running, holders, holders_error }`, the
+findings of the first check, the add's second and the read-back's listing
+merged, sorted, each once (each holder by its pid). The holders are those
+the checks found; the read-back lists the folder but does not look for
+them, so sidecar files that only the read-back found leave `holders` as
+the checks left it (`null` when they found nothing). It is `null` without
+the override, and when nothing was found. A refusal carries no such field:
+the reason and the message say what refused it, and a caller that wants
+the lists calls `write_checks` (`library.md`, *Write checks*).
 
 **It lifts the two write checks and nothing else.** Read-only mode
 refuses first, before the option is read (the option is not access:
@@ -160,8 +184,12 @@ first (`write_checks` gives what to show).
   with `hidepid`), or one renamed.
 - A program that starts after the last check: the SDK checks before it
   writes, and lists the folder again after.
-- Which program has the file open: `holders` is always `null` in this
-  version.
+- A holder the look cannot see (`library.md`, *Holders*): another user's
+  program (unless the SDK runs as root, on Linux), one the OS hides, one
+  outside the SDK's sandbox or container, a program on another machine
+  (over a network share or through a sync), or every holder when the look
+  fails (`holders: null`, `holders_error`) or macOS has no `lsof`. The holders only name; the sidecar files and the
+  programs running refuse.
 - A database renamed while another program has it open: that program's
   sidecar files keep the old name, and the checks count only the sidecar
   files of the name given. Do not rename a library file while it is open.
@@ -201,7 +229,8 @@ upstream applies before it writes the installed library) and
 apart), through upstream's own `sysinfo`. The SDK's own, because upstream
 has none: the sidecar-file listing, the rbxport check (the same `sysinfo`
 call, the names `rbxport` and `rbxport.exe` exactly, compared lowercased),
-the option and the outcome field. Upstream's own override
+the holders (`/proc` on Linux, `lsof` on macOS), the option and the outcome
+field. Upstream's own override
 (`RBX_DISABLE_READ_ONLY` with `enable_unsafe_writes`) is process-wide and
 lifts nothing for a copy: the SDK neither reads nor sets it.
 

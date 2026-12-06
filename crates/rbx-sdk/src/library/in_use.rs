@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 use super::apps::apps_running;
+use super::holders;
 use super::model::{InUse, WriteChecks};
 use super::open::guard;
 use crate::error::LibraryError;
@@ -36,8 +37,9 @@ pub(super) fn folder_of(master_db: &Path) -> PathBuf {
 
 /// A name as the listing compares it: NFC, then lowercase. So a name the
 /// file system gives in NFD (as macOS can) and one given in NFC are one
-/// name, as they are on a file system that normalises.
-fn compared(name: &str) -> String {
+/// name, as they are on a file system that normalises. The holders' look
+/// on Linux compares the names of open files the same way.
+pub(super) fn compared(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
 }
 
@@ -138,20 +140,29 @@ pub fn library_in_use(master_db: &Path) -> Result<InUse, LibraryError> {
 /// and the write checks*); a caller that asks its user first calls this to
 /// show what was found.
 ///
-/// A read: the folder is listed once, nothing in it is opened or stat'ed,
-/// and the process list is read. `holders` is always `None` in this
-/// version: the SDK does not yet look for the program that has the file
-/// open. The answer is the moment of the call; a write checks again.
+/// When either tier found something, it also looks for the programs that
+/// have the database or one of its sidecar files open (`holders`: on Linux
+/// from `/proc`, on macOS from `lsof`; this user's programs on this machine
+/// only). A clear answer does not look: `holders` is then `None`. A look
+/// that fails is `holders: None` with `holders_error`, never an error of
+/// the call; a holder refuses nothing by itself.
+///
+/// A read: the folder is listed once, nothing in it is opened, and the
+/// process list is read; looking for holders stats the database and its
+/// sidecar files (Linux) or names them to `lsof` (macOS). The answer is the
+/// moment of the call; a write checks again.
 ///
 /// A folder that cannot be listed is `not_found` when it is not there, else
 /// `unreadable`; a process check that panics is `internal`.
 pub fn write_checks(master_db: &Path) -> Result<WriteChecks, LibraryError> {
     let sidecars = listed(master_db)?;
-    Ok(WriteChecks {
+    let mut checks = WriteChecks {
         sidecars,
         apps_running: guard(PROCESS_CHECK, apps_running)?,
-        holders: None,
-    })
+        ..WriteChecks::default()
+    };
+    holders::fill(&mut checks, master_db);
+    Ok(checks)
 }
 
 /// What a panic in the process check is called.
@@ -293,12 +304,19 @@ mod tests {
                 crate::library::apps::stand_in::replace(None);
                 assert_eq!(checks.sidecars, library_in_use(&master).unwrap().files);
                 assert_eq!(checks.apps_running, apps);
-                assert_eq!(checks.holders, None);
                 assert_eq!(
                     checks.is_clear(),
                     names.is_empty() && apps.is_empty(),
                     "{names:?} {apps:?}"
                 );
+                // Looked for only when something was found; nothing holds
+                // these files.
+                if checks.is_clear() {
+                    assert_eq!(checks.holders, None);
+                } else if cfg!(any(target_os = "linux", target_os = "macos")) {
+                    assert_eq!(checks.holders, Some(vec![]), "{names:?} {apps:?}");
+                }
+                assert_eq!(checks.holders_error, None);
             }
             for name in names {
                 fs::remove_file(dir.path().join(name)).unwrap();
@@ -332,12 +350,12 @@ mod tests {
         let mut checks = WriteChecks {
             sidecars: vec!["master.db-wal".into()],
             apps_running: vec![RunningApp::Rbxport],
-            holders: None,
+            ..WriteChecks::default()
         };
         checks.merge(WriteChecks {
             sidecars: vec!["master.db-wal".into(), "master.db-shm".into()],
             apps_running: vec![RunningApp::Rekordbox, RunningApp::Rbxport],
-            holders: None,
+            ..WriteChecks::default()
         });
         assert_eq!(checks.sidecars, ["master.db-shm", "master.db-wal"]);
         assert_eq!(
@@ -351,6 +369,18 @@ mod tests {
             pid,
             name: name.into(),
         };
+        // A look that failed: its reason is kept while no holder is known.
+        let failed = |message: &str| WriteChecks {
+            holders_error: Some(crate::error::ErrorInfo {
+                kind: crate::error::ErrorKind::Unreadable,
+                message: message.into(),
+            }),
+            ..WriteChecks::default()
+        };
+        checks.merge(failed("first"));
+        checks.merge(failed("second"));
+        assert_eq!(checks.holders, None);
+        assert_eq!(checks.holders_error.as_ref().unwrap().message, "first");
         checks.merge(WriteChecks {
             holders: Some(vec![holder(9, "b"), holder(3, "a")]),
             ..WriteChecks::default()
@@ -359,6 +389,18 @@ mod tests {
             holders: Some(vec![holder(3, "a")]),
             ..WriteChecks::default()
         });
+        checks.merge(failed("later"));
         assert_eq!(checks.holders, Some(vec![holder(3, "a"), holder(9, "b")]));
+        assert_eq!(checks.holders_error, None);
+        // One that found none still counts as known.
+        let mut none_found = failed("first");
+        none_found.merge(WriteChecks {
+            holders: Some(vec![]),
+            ..WriteChecks::default()
+        });
+        assert_eq!(
+            (none_found.holders, none_found.holders_error),
+            (Some(vec![]), None)
+        );
     }
 }

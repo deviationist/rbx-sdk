@@ -10,7 +10,10 @@
 //! Tier 2, the process check behind `app_running`, is `library/apps.rs`
 //! (rekordbox's part is upstream's own rule), given by the caller so a test
 //! names the programs it wants. The override lifts those two refusals and
-//! nothing else.
+//! nothing else. When a tier finds something, the programs that have the
+//! file open are looked for (`library/holders`): the refusal's message
+//! names them, and so does what the guard gives; they refuse nothing by
+//! themselves.
 //!
 //! `add_track` adds its own share-folder checks after it; `edit_track` and
 //! `delete_tracks` write no share folder and take the guard as it is.
@@ -18,9 +21,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::library::holders;
 use crate::library::in_use::PROCESS_CHECK;
 pub(super) use crate::library::in_use::{folder_of, sidecar_names};
-use crate::library::model::{RunningApp, WriteChecks};
+use crate::library::model::{Holder, RunningApp, WriteChecks};
 use crate::library::open::{self, guard};
 
 /// The refusal message of a read-only call (`docs/access.md`).
@@ -72,25 +76,28 @@ pub(super) struct Checks<'a> {
 /// 1. Tier 1: the folder's listing, taken before any stat (a network file
 ///    system can answer a stat from a stale cache). The database's own
 ///    sidecar files are `not_at_rest`, unless the caller overrides the
-///    write checks. A folder that cannot be listed is `target_unsafe`.
+///    write checks; the message names the programs that have the file
+///    open. A folder that cannot be listed is `target_unsafe`.
 /// 2. `master_db` is there, not a symlink, a regular file with one hard
 ///    link, and not the installed library: else `target_unsafe`, with or
 ///    without the override.
 /// 3. Tier 2: rekordbox, its agent or rbxport running is `app_running`,
-///    unless the caller overrides the write checks. A panic in the process
-///    check is caught: [`Problem::CheckFailed`], with or without the
-///    override.
+///    unless the caller overrides the write checks; the message names the
+///    programs that have the file open. A panic in the process check is
+///    caught: [`Problem::CheckFailed`], with or without the override.
 ///
 /// Gives what the two tiers found (clear, or what the override let
-/// through).
+/// through), with the holders when they found something. A holder, or a
+/// look for them that fails, refuses nothing by itself.
 pub(super) fn check(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, Refusal> {
     let shown = master_db.display();
     let sidecars = sidecar_names(master_db)
         .map_err(|e| unsafe_target(format!("cannot list the folder of {shown}: {e}")))?;
     if !sidecars.is_empty() && !checks.overriding {
+        let holders = holders::look(master_db, &sidecars).ok();
         return Err(Refusal {
             problem: Problem::NotAtRest,
-            message: not_at_rest_message(master_db, &sidecars),
+            message: not_at_rest_message(master_db, &sidecars, holders.as_deref()),
         });
     }
     let meta = fs::symlink_metadata(master_db)
@@ -110,43 +117,88 @@ pub(super) fn check(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks
         problem: Problem::CheckFailed,
         message: e.to_string(),
     })?;
-    if !apps_running.is_empty() && !checks.overriding {
-        return Err(Refusal {
-            problem: Problem::AppRunning,
-            message: app_running_message(&apps_running),
-        });
-    }
-    Ok(WriteChecks {
+    let mut found = WriteChecks {
         sidecars,
         apps_running,
-        holders: None,
-    })
+        ..WriteChecks::default()
+    };
+    holders::fill(&mut found, master_db);
+    if !found.apps_running.is_empty() && !checks.overriding {
+        return Err(Refusal {
+            problem: Problem::AppRunning,
+            message: app_running_message(&found.apps_running, found.holders.as_deref()),
+        });
+    }
+    Ok(found)
 }
 
-/// The `not_at_rest` message: what the listing found, and no more than a
-/// listing can show.
-fn not_at_rest_message(master_db: &Path, sidecars: &[String]) -> String {
-    format!(
-        "{} looks in use: its folder holds {}, the database's SQLite sidecar files (something \
-         has it open, or stopped without closing it): close the program that has it open, or \
-         override the write checks",
+/// The `not_at_rest` message: what the listing found, the programs that
+/// have the file open when they were looked up (`None`: the look failed),
+/// and no more than those can show. With none found it never says nothing
+/// has it open: only that no program of this user on this machine does.
+fn not_at_rest_message(
+    master_db: &Path,
+    sidecars: &[String],
+    holders: Option<&[Holder]>,
+) -> String {
+    let found = format!(
+        "{} looks in use: its folder holds {}, the database's SQLite sidecar files",
         master_db.display(),
         sidecars.join(", ")
+    );
+    let who = match holders {
+        None => " (something has it open, or stopped without closing it)".to_string(),
+        Some([]) => ", and no program of yours on this machine has it open (the sidecar files \
+                     may be orphaned, left by a program that stopped, or belong to a program \
+                     on another machine)"
+            .to_string(),
+        Some(holders) => format!(", and it is open by {}", holders_named(holders)),
+    };
+    let close = match holders {
+        Some([_, _, ..]) => "close the programs that have it open",
+        _ => "close the program that has it open",
+    };
+    format!("{found}{who}: {close}, or override the write checks")
+}
+
+/// The `app_running` message, each program found named, and the programs
+/// that have the file open when they were looked up (`None`: the look
+/// failed).
+fn app_running_message(apps: &[RunningApp], holders: Option<&[Holder]>) -> String {
+    let names: Vec<String> = apps.iter().map(|app| app.label().to_string()).collect();
+    let (verb, them) = if names.len() <= 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    let who = match holders {
+        None => String::new(),
+        Some([]) => ", though no program of yours on this machine has it open now".to_string(),
+        Some(holders) => format!("; it is open by {}", holders_named(holders)),
+    };
+    format!(
+        "{} {verb} running on this machine and may have this library open{who}: quit {them}, or \
+         override the write checks",
+        in_words(&names)
     )
 }
 
-/// The `app_running` message, each program found named.
-fn app_running_message(apps: &[RunningApp]) -> String {
-    let names: Vec<&str> = apps.iter().map(|app| app.label()).collect();
-    let (who, verb, them) = match names.as_slice() {
-        [one] => ((*one).to_string(), "is", "it"),
-        [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "are", "them"),
-        [] => (String::from("nothing"), "is", "it"),
-    };
-    format!(
-        "{who} {verb} running on this machine and may have this library open: quit {them}, or \
-         override the write checks"
-    )
+/// Holders in words: `sqlite3 (pid 4121) and python3 (pid 77)`.
+fn holders_named(holders: &[Holder]) -> String {
+    let named: Vec<String> = holders
+        .iter()
+        .map(|holder| format!("{} (pid {})", holder.name, holder.pid))
+        .collect();
+    in_words(&named)
+}
+
+/// `a`, `a and b`, `a, b and c`; `nothing` for none.
+fn in_words(items: &[String]) -> String {
+    match items {
+        [] => String::from("nothing"),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// What an outcome records as overridden: what the checks found, when the
@@ -237,15 +289,25 @@ mod tests {
                 Err(refusal) => {
                     assert!(read.in_use, "{names:?}");
                     assert_eq!(refusal.problem, Problem::NotAtRest);
-                    assert_eq!(
-                        refusal.message,
-                        format!(
+                    assert!(
+                        refusal.message.starts_with(&format!(
                             "{} looks in use: its folder holds {}, the database's SQLite sidecar \
-                             files (something has it open, or stopped without closing it): close \
-                             the program that has it open, or override the write checks",
+                             files",
                             master.display(),
                             read.files.join(", ")
-                        )
+                        )),
+                        "{}",
+                        refusal.message
+                    );
+                    // Nothing holds them: looked for, and none found.
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    assert!(
+                        refusal.message.contains(
+                            "and no program of yours on this machine has it open (the sidecar \
+                             files may be orphaned"
+                        ),
+                        "{}",
+                        refusal.message
                     );
                 }
             }
@@ -270,22 +332,30 @@ mod tests {
             vec![RunningApp::Rbxport]
         };
 
-        // Clear.
+        // Clear: the holders are not looked for.
         assert_eq!(
             check(&master, &checks(&none, false)).unwrap(),
             WriteChecks::default()
         );
 
-        // A program running: refused, or let through and recorded.
+        // A program running: refused, or let through and recorded, with
+        // the holders looked for (none here).
         let refusal = check(&master, &checks(&running, false)).unwrap_err();
         assert_eq!(refusal.problem, Problem::AppRunning);
-        assert_eq!(
-            refusal.message,
-            "rbxport is running on this machine and may have this library open: quit it, or \
-             override the write checks"
+        assert!(
+            refusal
+                .message
+                .starts_with("rbxport is running on this machine and may have this library open")
+                && refusal
+                    .message
+                    .ends_with(": quit it, or override the write checks"),
+            "{}",
+            refusal.message
         );
         let found = check(&master, &checks(&running, true)).unwrap();
         assert_eq!(found.apps_running, [RunningApp::Rbxport]);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert_eq!(found.holders, Some(vec![]));
         assert_eq!(asked.get(), 2);
 
         // Sidecar files and a program: the listing refuses first, and the
@@ -298,12 +368,16 @@ mod tests {
         // Overridden: both recorded.
         let found = check(&master, &checks(&running, true)).unwrap();
         assert_eq!(
-            found,
-            WriteChecks {
-                sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
-                apps_running: vec![RunningApp::Rbxport],
-                holders: None,
-            }
+            (found.sidecars.clone(), found.apps_running.clone()),
+            (
+                vec!["master.db-shm".into(), "master.db-wal".into()],
+                vec![RunningApp::Rbxport]
+            )
+        );
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert_eq!(
+            (found.holders.clone(), found.holders_error.clone()),
+            (Some(vec![]), None)
         );
         assert_eq!(overridden(found.clone(), true), Some(found.clone()));
         assert_eq!(overridden(found, false), None);
@@ -374,23 +448,93 @@ mod tests {
     #[test]
     fn each_program_found_is_named() {
         assert_eq!(
-            app_running_message(&[RunningApp::RekordboxAgent]),
+            app_running_message(&[RunningApp::RekordboxAgent], None),
             "rekordbox's agent is running on this machine and may have this library open: quit \
              it, or override the write checks"
         );
         assert_eq!(
-            app_running_message(&[RunningApp::Rekordbox, RunningApp::Rbxport]),
+            app_running_message(&[RunningApp::Rekordbox, RunningApp::Rbxport], None),
             "rekordbox and rbxport are running on this machine and may have this library open: \
              quit them, or override the write checks"
         );
         assert_eq!(
-            app_running_message(&[
-                RunningApp::Rekordbox,
-                RunningApp::RekordboxAgent,
-                RunningApp::Rbxport
-            ]),
+            app_running_message(
+                &[
+                    RunningApp::Rekordbox,
+                    RunningApp::RekordboxAgent,
+                    RunningApp::Rbxport
+                ],
+                None
+            ),
             "rekordbox, rekordbox's agent and rbxport are running on this machine and may have \
              this library open: quit them, or override the write checks"
+        );
+    }
+
+    fn holder(pid: u32, name: &str) -> Holder {
+        Holder {
+            pid,
+            name: name.into(),
+        }
+    }
+
+    /// The holders in the messages: each with its pid when found; "no
+    /// program of yours on this machine" when none was (never "nothing has
+    /// it open"); the message as before when the look failed.
+    #[test]
+    fn the_messages_name_the_holders() {
+        let master = Path::new("/work/library/master.db");
+        let sidecars = ["master.db-shm".to_string(), "master.db-wal".to_string()];
+        let start = "/work/library/master.db looks in use: its folder holds master.db-shm, \
+                     master.db-wal, the database's SQLite sidecar files";
+        let end = ": close the program that has it open, or override the write checks";
+        assert_eq!(
+            not_at_rest_message(master, &sidecars, None),
+            format!("{start} (something has it open, or stopped without closing it){end}")
+        );
+        assert_eq!(
+            not_at_rest_message(master, &sidecars, Some(&[])),
+            format!(
+                "{start}, and no program of yours on this machine has it open (the sidecar files \
+                 may be orphaned, left by a program that stopped, or belong to a program on \
+                 another machine){end}"
+            )
+        );
+        assert_eq!(
+            not_at_rest_message(master, &sidecars, Some(&[holder(4121, "sqlitebrowser")])),
+            format!("{start}, and it is open by sqlitebrowser (pid 4121){end}")
+        );
+        assert_eq!(
+            not_at_rest_message(
+                master,
+                &sidecars,
+                Some(&[
+                    holder(77, "python3"),
+                    holder(612, "rekordbox"),
+                    holder(4121, "sqlite3")
+                ])
+            ),
+            format!(
+                "{start}, and it is open by python3 (pid 77), rekordbox (pid 612) and sqlite3 \
+                 (pid 4121): close the programs that have it open, or override the write checks"
+            )
+        );
+
+        let apps = [RunningApp::Rbxport];
+        assert_eq!(
+            app_running_message(&apps, Some(&[])),
+            "rbxport is running on this machine and may have this library open, though no \
+             program of yours on this machine has it open now: quit it, or override the write \
+             checks"
+        );
+        assert_eq!(
+            app_running_message(
+                &[RunningApp::Rekordbox, RunningApp::Rbxport],
+                Some(&[holder(812, "rbxport"), holder(900, "sqlite3")])
+            ),
+            "rekordbox and rbxport are running on this machine and may have this library open; \
+             it is open by rbxport (pid 812) and sqlite3 (pid 900): quit them, or override the \
+             write checks"
         );
     }
 }

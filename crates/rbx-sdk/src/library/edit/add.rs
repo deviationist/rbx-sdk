@@ -1428,10 +1428,14 @@ mod tests {
             AddOutcome::Added(a) => a,
             other => panic!("{other:?}"),
         };
+        // The holders were looked for at the second check (nothing holds
+        // the copy).
+        let holders = cfg!(any(target_os = "linux", target_os = "macos")).then(Vec::new);
         assert_eq!(
             added.overridden_checks,
             Some(WriteChecks {
                 apps_running: vec![RunningApp::Rbxport],
+                holders,
                 ..WriteChecks::default()
             })
         );

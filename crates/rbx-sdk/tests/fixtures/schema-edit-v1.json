@@ -215,7 +215,7 @@
         "123456789",
         "987654321"
       ],
-      "message": "/copies/a/master.db looks in use: its folder holds master.db-journal, the database's SQLite sidecar files (something has it open, or stopped without closing it): close the program that has it open, or override the write checks",
+      "message": "/copies/a/master.db looks in use: its folder holds master.db-journal, the database's SQLite sidecar files, and it is open by sqlite3 (pid 4121): close the program that has it open, or override the write checks",
       "reason": "not_at_rest",
       "schema_version": 1,
       "status": "refused"
@@ -326,7 +326,7 @@
     "edit_refused_app_running": {
       "field": "genre",
       "id": "123456789",
-      "message": "rekordbox's agent is running on this machine and may have this library open: quit it, or override the write checks",
+      "message": "rekordbox's agent is running on this machine and may have this library open, though no program of yours on this machine has it open now: quit it, or override the write checks",
       "reason": "app_running",
       "schema_version": 1,
       "status": "refused",
@@ -389,7 +389,13 @@
         "apps_running": [
           "rekordbox_agent"
         ],
-        "holders": null,
+        "holders": [
+          {
+            "name": "sqlitebrowser",
+            "pid": 4121
+          }
+        ],
+        "holders_error": null,
         "sidecars": [
           "master.db-shm",
           "master.db-wal"
