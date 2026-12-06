@@ -30,7 +30,12 @@ use super::model::RunningApp;
 ///
 /// A running program does not say which library it has open: the answer is
 /// about the machine, not about any library. Only this machine's processes
-/// are seen.
+/// are seen. On Linux the process list also has each thread under its own
+/// name, so a thread named `rbxport` or `rekordbox` counts: the safe
+/// direction.
+///
+/// A panic in the process list unwinds out of this call; `write_checks`,
+/// `check_library` and the write calls catch it.
 #[must_use]
 pub fn apps_running() -> Vec<RunningApp> {
     #[cfg(any(test, feature = "test-support"))]

@@ -14,8 +14,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use unicode_normalization::UnicodeNormalization;
+
 use super::apps::apps_running;
 use super::model::{InUse, WriteChecks};
+use super::open::guard;
 use crate::error::LibraryError;
 
 /// What SQLite appends to a database's file name for its sidecar files: the
@@ -31,15 +34,23 @@ pub(super) fn folder_of(master_db: &Path) -> PathBuf {
     }
 }
 
+/// A name as the listing compares it: NFC, then lowercase. So a name the
+/// file system gives in NFD (as macOS can) and one given in NFC are one
+/// name, as they are on a file system that normalises.
+fn compared(name: &str) -> String {
+    name.nfc().collect::<String>().to_lowercase()
+}
+
 /// `name` is a sidecar file of the database whose file name is `db_name`:
-/// `db_name` plus `-wal`, `-shm` or `-journal`, compared ignoring case. Any
-/// other database's sidecar files, and anything else, are not.
+/// `db_name` plus `-wal`, `-shm` or `-journal`, compared in NFC and
+/// ignoring case. Any other database's sidecar files, and anything else,
+/// are not.
 fn is_sidecar_of(name: &str, db_name: &str) -> bool {
     if db_name.is_empty() {
         return false;
     }
-    let name = name.to_lowercase();
-    let db_name = db_name.to_lowercase();
+    let name = compared(name);
+    let db_name = compared(db_name);
     SIDECAR_SUFFIXES
         .iter()
         .any(|suffix| name.strip_suffix(suffix) == Some(db_name.as_str()))
@@ -79,8 +90,8 @@ fn listed(master_db: &Path) -> Result<Vec<String>, LibraryError> {
 
 /// Whether the library at `master_db` looks in use: its folder holds one of
 /// the database's own SQLite sidecar files, the file name given plus
-/// `-wal`, `-shm` or `-journal` (of any size; names compared ignoring
-/// case). Something has the database open (rekordbox, rbxport, an SQL
+/// `-wal`, `-shm` or `-journal` (of any size; names compared in Unicode
+/// NFC and ignoring case). Something has the database open (rekordbox, rbxport, an SQL
 /// client, a script: rekordbox's database is in WAL mode, and so is a copy
 /// of it, so any open connection shows its `-wal` and `-shm`), or a program
 /// stopped without closing it and left them, orphaned. Nothing else in the
@@ -133,15 +144,18 @@ pub fn library_in_use(master_db: &Path) -> Result<InUse, LibraryError> {
 /// open. The answer is the moment of the call; a write checks again.
 ///
 /// A folder that cannot be listed is `not_found` when it is not there, else
-/// `unreadable`.
+/// `unreadable`; a process check that panics is `internal`.
 pub fn write_checks(master_db: &Path) -> Result<WriteChecks, LibraryError> {
     let sidecars = listed(master_db)?;
     Ok(WriteChecks {
         sidecars,
-        apps_running: apps_running(),
+        apps_running: guard(PROCESS_CHECK, apps_running)?,
         holders: None,
     })
 }
+
+/// What a panic in the process check is called.
+pub(super) const PROCESS_CHECK: &str = "checking the programs running";
 
 #[cfg(test)]
 mod tests {
@@ -185,6 +199,16 @@ mod tests {
         assert!(!is_sidecar_of("master.db-wal", "my copy.db"));
         // No file name: nothing is a sidecar file.
         assert!(!is_sidecar_of("-wal", ""));
+    }
+
+    /// A name in NFD and one in NFC are one name, either way round, and
+    /// with any letter case.
+    #[test]
+    fn names_are_compared_in_nfc() {
+        assert!(is_sidecar_of("Cafe\u{301}.db-wal", "Caf\u{e9}.db"));
+        assert!(is_sidecar_of("Caf\u{e9}.db-wal", "Cafe\u{301}.db"));
+        assert!(is_sidecar_of("CAFE\u{301}.DB-SHM", "caf\u{e9}.db"));
+        assert!(!is_sidecar_of("Cafe.db-wal", "Caf\u{e9}.db"));
     }
 
     #[test]

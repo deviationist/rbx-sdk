@@ -10,8 +10,9 @@ use std::path::Path;
 
 use super::apps::apps_running;
 use super::copy::LibraryCopy;
-use super::in_use::library_in_use;
+use super::in_use::{library_in_use, PROCESS_CHECK};
 use super::model::{InUse, LibraryCheck, LibraryOptions, LibraryProvenance, RunningApp};
+use super::open::guard;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
 use crate::version::LIBRARY_SCHEMA_VERSION;
 
@@ -44,7 +45,9 @@ const LINK_MESSAGE: &str =
 /// 5. **Programs running**: [`apps_running`], the write checks' second
 ///    tier (rekordbox, its agent or rbxport on this machine). Reported
 ///    only: the verdict does not look at it, but a write is refused while
-///    it is not empty, unless the caller overrides the write checks.
+///    it is not empty, unless the caller overrides the write checks. A
+///    panic in it is caught: `apps_running` empty, `apps_running_error`
+///    says why, and the check goes on.
 /// 6. **Intact**: [`LibraryCopy::quick_check`] on that copy. `intact` is
 ///    whether it said `ok`; any SQLite error on the copy that stops the
 ///    check itself is `intact: false` with the `error` (a page that no
@@ -91,7 +94,10 @@ fn check_with(
     } else {
         both_listings(first, library_in_use(master_db))
     };
-    let apps_running = apps();
+    let (apps_running, apps_running_error) = match guard(PROCESS_CHECK, apps) {
+        Ok(apps) => (apps, None),
+        Err(e) => (Vec::new(), Some(e.info())),
+    };
     let mut check = LibraryCheck {
         schema_version: LIBRARY_SCHEMA_VERSION,
         source: master_db.display().to_string(),
@@ -99,6 +105,7 @@ fn check_with(
         in_use,
         in_use_error,
         apps_running,
+        apps_running_error,
         holders: None,
         opened: false,
         error: None,
@@ -263,6 +270,28 @@ mod tests {
         assert!(check.at_rest_and_intact, "{check:?}");
         assert_eq!(check.apps_running, []);
         assert_eq!(check.holders, None);
+    }
+
+    /// A process check that panics is in the outcome, never an unwind; the
+    /// rest of the check runs.
+    #[test]
+    fn a_panicking_process_check_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        let check = check_with(
+            &master,
+            || LibraryCopy::open_with(&master, &options(), &[]),
+            || -> Vec<RunningApp> { std::panic::panic_any("boom in the process list") },
+        );
+        assert_eq!(check.apps_running, []);
+        let error = check.apps_running_error.as_ref().unwrap();
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error.message.contains("boom in the process list"),
+            "{}",
+            error.message
+        );
+        assert!(check.at_rest_and_intact, "{check:?}");
     }
 
     /// A program running is reported; the verdict does not look at it.

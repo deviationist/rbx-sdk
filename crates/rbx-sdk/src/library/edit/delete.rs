@@ -207,6 +207,10 @@ fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, St
             target::Problem::NotAtRest => DeleteRefusalReason::NotAtRest,
             target::Problem::Unsafe => DeleteRefusalReason::TargetUnsafe,
             target::Problem::AppRunning => DeleteRefusalReason::AppRunning,
+            // The process check panicked: fail closed, nothing written.
+            target::Problem::CheckFailed => {
+                return fail(ErrorKind::Internal, r.message, false);
+            }
         };
         refuse(reason, r.message)
     })
@@ -941,5 +945,30 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// A process check that panics fails the delete closed, with or
+    /// without the override: `failed`, `internal`, `library_changed:
+    /// false`, nothing written.
+    #[test]
+    fn a_panicking_process_check_fails_closed() {
+        let (_dir, master) = library();
+        let bytes = fs::read(&master).unwrap();
+        let panics = || -> Vec<RunningApp> { std::panic::panic_any("boom in the process list") };
+        for overriding in [false, true] {
+            let options = DeleteTracksOptions {
+                override_write_checks: overriding,
+                ..granted()
+            };
+            match delete_with(&master, &ids(&["10000"]), &options, &[], &panics) {
+                DeleteOutcome::Failed(f) => {
+                    assert_eq!(f.error.kind, ErrorKind::Internal);
+                    assert!(f.error.message.contains("boom"), "{}", f.error.message);
+                    assert!(!f.library_changed);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
     }
 }

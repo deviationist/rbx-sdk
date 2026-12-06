@@ -368,7 +368,8 @@ fn built() -> Value {
                 reason: DeleteRefusalReason::NotAtRest,
                 message: "/copies/a/master.db looks in use: its folder holds master.db-journal, \
                           the database's SQLite sidecar files (something has it open, or stopped \
-                          without closing it): close it, or override the write checks"
+                          without closing it): close the program that has it open, or \
+                          override the write checks"
                     .into(),
             }),
         ),

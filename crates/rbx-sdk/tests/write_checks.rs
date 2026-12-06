@@ -2,8 +2,11 @@
 //! and `delete_tracks`: the database's own sidecar files (tier 1), a program
 //! running (tier 2, the process check stood in for), the override and what
 //! it never lifts, a real connection holding the copy open, and the
-//! read-back with the override. Feature `write`; every library and every
-//! audio file is generated in a temp folder. The add's second check is in
+//! read-back with the override. The held connection is tried in this
+//! process and in another one (this test binary run again as
+//! `helper_holds_a_copy_open`), so SQLite's locks across processes are
+//! proved too. Feature `write`; every library and every audio file is
+//! generated in a temp folder. The add's second check is in
 //! `src/library/edit/add.rs`; the real process check is
 //! `write_checks_apps.rs`.
 #![cfg(feature = "write")]
@@ -18,7 +21,9 @@ mod edit_common;
 
 use std::cell::Cell;
 use std::fs;
-use std::path::Path;
+use std::io::{BufRead, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::SystemTime;
 
 use edit_common::{
@@ -259,9 +264,14 @@ fn sidecars(names: &[&str]) -> WriteChecks {
 /// the library open, as rekordbox holds its own. A read makes SQLite set up
 /// its sidecar files. The test's own setup, never a write under test.
 fn hold(lib: &Lib) -> rbl_db::Library {
+    hold_path(&lib.master)
+}
+
+/// [`hold`] by the `master.db`'s path.
+fn hold_path(master: &Path) -> rbl_db::Library {
     let location = rbl_db::LibraryLocation {
-        master_db: lib.master.clone(),
-        share_root: lib.share.clone(),
+        master_db: master.to_path_buf(),
+        share_root: master.with_file_name("share"),
         passphrase: FIXTURE_PASSPHRASE.to_string(),
         is_real_install: false,
     };
@@ -272,7 +282,7 @@ fn hold(lib: &Lib) -> rbl_db::Library {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(tracks, "12");
+    let _: u32 = tracks.parse().unwrap();
     held
 }
 
@@ -580,5 +590,151 @@ fn a_held_write_transaction_fails_the_write() {
         let details = copy.track(TRACK).unwrap();
         assert_eq!(details.summary.genre.as_deref(), Some("House"), "{write:?}");
         assert_eq!(copy.info().tracks, 12, "{write:?}");
+    }
+}
+
+/// The variables that make `helper_holds_a_copy_open` hold a copy: the
+/// `master.db`'s path, and `write` to hold a write transaction too. Read
+/// by this test binary only.
+const HOLD_DB: &str = "RBX_SDK_TEST_HOLD_DB";
+const HOLD_MODE: &str = "RBX_SDK_TEST_HOLD_MODE";
+/// What the helper prints once it holds the copy.
+const HOLDING: &str = "rbx-sdk-test: holding the copy";
+
+/// Not a test of its own: [`held_in_another_process`] runs this test
+/// binary again with this test only, so another process holds the copy
+/// open, as rekordbox would. It holds it until its stdin closes. Without
+/// the variable it does nothing.
+#[test]
+#[ignore = "a helper: the tests here run it in another process"]
+fn helper_holds_a_copy_open() {
+    let Some(master) = std::env::var_os(HOLD_DB) else {
+        return;
+    };
+    let held = hold_path(&PathBuf::from(master));
+    let write = std::env::var(HOLD_MODE).is_ok_and(|mode| mode == "write");
+    if write {
+        held.connection().execute_batch("BEGIN IMMEDIATE").unwrap();
+    }
+    let mut out = std::io::stdout();
+    writeln!(out, "{HOLDING}").unwrap();
+    out.flush().unwrap();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    if write {
+        held.connection().execute_batch("ROLLBACK").unwrap();
+    }
+}
+
+/// Another process holding the copy open. Killed and reaped on drop, a
+/// failed assert included; it also ends by itself when its stdin closes.
+struct OtherProcess {
+    child: Child,
+    out: BufReader<ChildStdout>,
+}
+
+impl Drop for OtherProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl OtherProcess {
+    /// Closes its stdin: it lets the copy go and ends.
+    fn release(mut self) {
+        drop(self.child.stdin.take());
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "the other process ended with {status}");
+    }
+}
+
+/// Starts this test binary again as `helper_holds_a_copy_open` on the
+/// copy, and waits until it holds it.
+fn held_in_another_process(lib: &Lib, write: bool) -> OtherProcess {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "helper_holds_a_copy_open",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HOLD_DB, &lib.master)
+        .env(HOLD_MODE, if write { "write" } else { "read" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = child.stdout.take().unwrap();
+    let mut other = OtherProcess {
+        child,
+        out: BufReader::new(out),
+    };
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = other.out.read_line(&mut line).unwrap();
+        assert!(read > 0, "the other process ended before it held the copy");
+        if line.contains(HOLDING) {
+            return other;
+        }
+    }
+}
+
+/// A connection in another process, the copy in WAL mode: refused
+/// `not_at_rest` without the override; with it, written beside it, and
+/// the sidecar files it keeps recorded. The same process in a write
+/// transaction: SQLite's lock holds across processes, so the write is
+/// `failed`, "database is locked", `library_changed: true`, and the
+/// library is as it was.
+#[test]
+fn another_process_holding_the_copy() {
+    for write in WRITES {
+        let t = target();
+        wal_mode(&t);
+        let other = held_in_another_process(&t.lib, false);
+        assert!(t.folder_has("master.db-wal") && t.folder_has("master.db-shm"));
+        let message = write.call(&t, false).refused("not_at_rest");
+        assert!(
+            message.contains("master.db-shm, master.db-wal"),
+            "{write:?}: {message}"
+        );
+        let found = write.call(&t, true).written();
+        assert_eq!(
+            found,
+            Some(sidecars(&["master.db-shm", "master.db-wal"])),
+            "{write:?}"
+        );
+        assert!(t.folder_has("master.db-wal") && t.folder_has("master.db-shm"));
+        other.release();
+        assert!(!t.folder_has("master.db-wal") && !t.folder_has("master.db-shm"));
+
+        let copy = t.lib.copy();
+        let tracks = copy.info().tracks;
+        let genre = copy.track(TRACK).ok().and_then(|d| d.summary.genre);
+        drop(copy);
+        let other = held_in_another_process(&t.lib, true);
+        match write.call(&t, true) {
+            Got::Failed { error, changed } => {
+                assert!(changed, "{write:?}: {error:?}");
+                assert!(
+                    error.message.contains("locked"),
+                    "{write:?}: {}",
+                    error.message
+                );
+            }
+            other => panic!("{write:?}: expected failed, got {other:#?}"),
+        }
+        other.release();
+        let copy = t.lib.copy();
+        assert_eq!(copy.quick_check().unwrap(), ["ok"]);
+        assert_eq!(copy.info().tracks, tracks, "{write:?}");
+        assert_eq!(
+            copy.track(TRACK).ok().and_then(|d| d.summary.genre),
+            genre,
+            "{write:?}"
+        );
     }
 }

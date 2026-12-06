@@ -360,6 +360,7 @@ fn check_at_rest() -> LibraryCheck {
         }),
         in_use_error: None,
         apps_running: vec![],
+        apps_running_error: None,
         holders: None,
         opened: true,
         error: None,
@@ -396,6 +397,17 @@ fn check_in_use_damaged() -> LibraryCheck {
 fn check_apps_running() -> LibraryCheck {
     LibraryCheck {
         apps_running: vec![RunningApp::RekordboxAgent, RunningApp::Rbxport],
+        ..check_at_rest()
+    }
+}
+
+/// The process check failed: the programs running are not known.
+fn check_apps_unknown() -> LibraryCheck {
+    LibraryCheck {
+        apps_running_error: Some(ErrorInfo {
+            kind: ErrorKind::Internal,
+            message: "internal: checking the programs running panicked: no message".into(),
+        }),
         ..check_at_rest()
     }
 }
@@ -446,6 +458,7 @@ fn check_not_opened() -> LibraryCheck {
                 .into(),
         }),
         apps_running: vec![],
+        apps_running_error: None,
         holders: None,
         opened: false,
         error: Some(LibraryError::NotFound("gone/master.db".into()).info()),
@@ -551,6 +564,7 @@ fn built() -> Value {
         ("check_not_opened", check_not_opened()),
         ("check_link", check_link()),
         ("check_apps_running", check_apps_running()),
+        ("check_apps_unknown", check_apps_unknown()),
     ] {
         let value = serde_json::to_value(&check).unwrap();
         let back: LibraryCheck = serde_json::from_value(value.clone()).unwrap();
@@ -866,6 +880,7 @@ fn library_check_fields_are_always_present() {
     let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
     let all = [
         "apps_running",
+        "apps_running_error",
         "at_rest_and_intact",
         "error",
         "holders",
@@ -891,6 +906,7 @@ fn library_check_fields_are_always_present() {
         "quick_check",
         "intact",
         "holders",
+        "apps_running_error",
     ] {
         assert!(none[key].is_null(), "{key}");
     }
@@ -910,6 +926,7 @@ fn a_check_written_before_apps_running_reads_without_it() {
     let mut value = serde_json::to_value(check_apps_running()).unwrap();
     let object = value.as_object_mut().unwrap();
     object.remove("apps_running").unwrap();
+    object.remove("apps_running_error").unwrap();
     object.remove("holders").unwrap();
     let back: LibraryCheck = serde_json::from_value(value).unwrap();
     assert_eq!(back, check_at_rest());

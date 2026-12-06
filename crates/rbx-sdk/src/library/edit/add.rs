@@ -40,6 +40,7 @@ use crate::sha256::sha256_hex;
 use crate::version::EDIT_SCHEMA_VERSION;
 
 /// Why the add stopped.
+#[derive(Debug)]
 enum Stop {
     Refused {
         reason: AddRefusalReason,
@@ -118,7 +119,11 @@ fn broken(message: impl Into<String>) -> Stop {
 /// its agent or rbxport runs on this machine (`app_running`), unless
 /// `options.override_write_checks` is set; they run at step 2 and again
 /// just before upstream's writer opens the copy. Every refusal is made
-/// before anything is written. See `docs/library-edits.md`.
+/// before the library's content changes. With the override, opening the
+/// writer can fold an orphaned `-wal` into `master.db` or roll back a hot
+/// `-journal` before a later refusal (`already_in_library` at step 7): the
+/// file's bytes, not its content (`docs/library-edits.md`, *What a write
+/// with the override risks*). See `docs/library-edits.md`.
 #[must_use]
 pub fn add_track(master_db: &Path, local_path: &Path, options: &AddTrackOptions) -> AddOutcome {
     if options.access == AccessMode::ReadOnly {
@@ -201,6 +206,10 @@ fn guard_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, St
             target::Problem::NotAtRest => AddRefusalReason::NotAtRest,
             target::Problem::Unsafe => AddRefusalReason::TargetUnsafe,
             target::Problem::AppRunning => AddRefusalReason::AppRunning,
+            // The process check panicked: fail closed, nothing written.
+            target::Problem::CheckFailed => {
+                return fail(ErrorKind::Internal, r.message, false);
+            }
         };
         refuse(reason, r.message)
     })
@@ -1427,5 +1436,98 @@ mod tests {
             })
         );
         assert_eq!(asked.get(), 2);
+    }
+
+    /// A process check that panics fails the add closed, at either check,
+    /// with or without the override: `failed`, `internal`,
+    /// `library_changed: false`, nothing written.
+    #[test]
+    fn a_panicking_process_check_fails_closed() {
+        let (_dir, master, audio) = add_fixture();
+        let bytes = fs::read(&master).unwrap();
+        for overriding in [false, true] {
+            for panics_at in [1, 2] {
+                let asked = Cell::new(0);
+                let panics = || -> Vec<RunningApp> {
+                    asked.set(asked.get() + 1);
+                    if asked.get() == panics_at {
+                        std::panic::panic_any("boom in the process list");
+                    }
+                    Vec::new()
+                };
+                let options = AddTrackOptions {
+                    access: AccessMode::ReadWrite,
+                    passphrase: Some(FIXTURE_PASSPHRASE.into()),
+                    analysis_files: false,
+                    override_write_checks: overriding,
+                    ..AddTrackOptions::default()
+                };
+                match add_with(&master, &audio, &options, &[], &panics) {
+                    AddOutcome::Failed(f) => {
+                        assert_eq!(f.error.kind, ErrorKind::Internal);
+                        assert!(f.error.message.contains("boom"), "{}", f.error.message);
+                        assert!(!f.library_changed);
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(asked.get(), panics_at);
+            }
+        }
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
+    }
+
+    /// The read-back's listing (step 11): a sidecar file of the database
+    /// after the add fails it without the override (`failed`, `internal`,
+    /// `library_changed: true`), and is recorded with it.
+    #[test]
+    fn the_read_back_lists_the_sidecar_files_left() {
+        let (_dir, master, audio) = add_fixture();
+        let options = AddTrackOptions {
+            access: AccessMode::ReadWrite,
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            analysis_files: false,
+            ..AddTrackOptions::default()
+        };
+        let added = match add_with(&master, &audio, &options, &[], &none) {
+            AddOutcome::Added(a) => a,
+            other => panic!("{other:?}"),
+        };
+        let share = master.with_file_name("share");
+        let passphrase = options.passphrase.as_ref();
+        let read = |overriding| {
+            read_back(
+                &master,
+                &share,
+                passphrase,
+                &added.id,
+                &added.stored_path,
+                None,
+                None,
+                overriding,
+            )
+        };
+        assert_eq!(read(false).unwrap().left, Vec::<String>::new());
+        let journal = master.with_file_name("master.db-journal");
+        fs::write(&journal, b"").unwrap();
+        let Err(Stop::Failed {
+            error,
+            library_changed,
+        }) = read(false)
+        else {
+            panic!("not a failure");
+        };
+        assert!(library_changed);
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error
+                .message
+                .contains("after the add the library's folder holds master.db-journal"),
+            "{}",
+            error.message
+        );
+        let Ok(back) = read(true) else {
+            panic!("the override's read-back failed");
+        };
+        assert_eq!(back.left, ["master.db-journal"]);
     }
 }

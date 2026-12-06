@@ -4,6 +4,35 @@
       "rekordbox_agent",
       "rbxport"
     ],
+    "apps_running_error": null,
+    "at_rest_and_intact": true,
+    "error": null,
+    "holders": null,
+    "in_use": {
+      "files": [],
+      "in_use": false
+    },
+    "in_use_error": null,
+    "intact": true,
+    "opened": true,
+    "provenance": {
+      "sdk_version": "0.3.0-alpha.1",
+      "upstream_tag": "v1.11.0"
+    },
+    "quick_check": [
+      "ok"
+    ],
+    "schema_version": 1,
+    "source": "master-copy.db",
+    "tracks": 12,
+    "unaddressable_tracks": 0
+  },
+  "check_apps_unknown": {
+    "apps_running": [],
+    "apps_running_error": {
+      "kind": "internal",
+      "message": "internal: checking the programs running panicked: no message"
+    },
     "at_rest_and_intact": true,
     "error": null,
     "holders": null,
@@ -28,6 +57,7 @@
   },
   "check_at_rest": {
     "apps_running": [],
+    "apps_running_error": null,
     "at_rest_and_intact": true,
     "error": null,
     "holders": null,
@@ -52,6 +82,7 @@
   },
   "check_in_use_damaged": {
     "apps_running": [],
+    "apps_running_error": null,
     "at_rest_and_intact": false,
     "error": null,
     "holders": null,
@@ -81,6 +112,7 @@
   },
   "check_link": {
     "apps_running": [],
+    "apps_running_error": null,
     "at_rest_and_intact": false,
     "error": null,
     "holders": null,
@@ -105,6 +137,7 @@
   },
   "check_not_opened": {
     "apps_running": [],
+    "apps_running_error": null,
     "at_rest_and_intact": false,
     "error": {
       "kind": "not_found",
@@ -130,6 +163,7 @@
   },
   "check_stopped": {
     "apps_running": [],
+    "apps_running_error": null,
     "at_rest_and_intact": false,
     "error": {
       "kind": "unreadable",

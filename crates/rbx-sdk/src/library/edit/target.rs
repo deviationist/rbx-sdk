@@ -18,9 +18,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::library::in_use::PROCESS_CHECK;
 pub(super) use crate::library::in_use::{folder_of, sidecar_names};
 use crate::library::model::{RunningApp, WriteChecks};
-use crate::library::open;
+use crate::library::open::{self, guard};
 
 /// The refusal message of a read-only call (`docs/access.md`).
 pub(super) const READ_ONLY_MESSAGE: &str =
@@ -36,9 +37,14 @@ pub(super) enum Problem {
     Unsafe,
     /// `app_running`: rekordbox, its agent or rbxport runs on this machine.
     AppRunning,
+    /// Not a refusal: the process check panicked. The write fails closed
+    /// (`failed`, `internal`, `library_changed: false`); nothing was
+    /// written.
+    CheckFailed,
 }
 
-/// A target refused, and why in words.
+/// A target refused (or, for [`Problem::CheckFailed`], a check that
+/// failed), and why in words.
 #[derive(Debug)]
 pub(super) struct Refusal {
     pub problem: Problem,
@@ -71,7 +77,9 @@ pub(super) struct Checks<'a> {
 ///    link, and not the installed library: else `target_unsafe`, with or
 ///    without the override.
 /// 3. Tier 2: rekordbox, its agent or rbxport running is `app_running`,
-///    unless the caller overrides the write checks.
+///    unless the caller overrides the write checks. A panic in the process
+///    check is caught: [`Problem::CheckFailed`], with or without the
+///    override.
 ///
 /// Gives what the two tiers found (clear, or what the override let
 /// through).
@@ -98,7 +106,10 @@ pub(super) fn check(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks
     one_link(&meta, master_db)?;
     open::refuse_installed(master_db, checks.installed)
         .map_err(|e| unsafe_target(e.to_string()))?;
-    let apps_running = (checks.apps)();
+    let apps_running = guard(PROCESS_CHECK, || (checks.apps)()).map_err(|e| Refusal {
+        problem: Problem::CheckFailed,
+        message: e.to_string(),
+    })?;
     if !apps_running.is_empty() && !checks.overriding {
         return Err(Refusal {
             problem: Problem::AppRunning,
@@ -117,7 +128,8 @@ pub(super) fn check(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks
 fn not_at_rest_message(master_db: &Path, sidecars: &[String]) -> String {
     format!(
         "{} looks in use: its folder holds {}, the database's SQLite sidecar files (something \
-         has it open, or stopped without closing it): close it, or override the write checks",
+         has it open, or stopped without closing it): close the program that has it open, or \
+         override the write checks",
         master_db.display(),
         sidecars.join(", ")
     )
@@ -230,7 +242,7 @@ mod tests {
                         format!(
                             "{} looks in use: its folder holds {}, the database's SQLite sidecar \
                              files (something has it open, or stopped without closing it): close \
-                             it, or override the write checks",
+                             the program that has it open, or override the write checks",
                             master.display(),
                             read.files.join(", ")
                         )
@@ -335,6 +347,28 @@ mod tests {
             refusal.message
         );
         assert_eq!(asked.get(), asked_before, "not asked past a refusal");
+    }
+
+    /// A process check that panics fails the guard closed, with or without
+    /// the override.
+    #[test]
+    fn a_panicking_process_check_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = dir.path().join("master.db");
+        fs::write(&master, b"db").unwrap();
+        let panics = || -> Vec<RunningApp> { std::panic::panic_any("boom in the process list") };
+        for overriding in [false, true] {
+            let failure = check(&master, &checks(&panics, overriding)).unwrap_err();
+            assert_eq!(failure.problem, Problem::CheckFailed);
+            assert!(
+                failure
+                    .message
+                    .contains("checking the programs running panicked")
+                    && failure.message.contains("boom in the process list"),
+                "{}",
+                failure.message
+            );
+        }
     }
 
     #[test]

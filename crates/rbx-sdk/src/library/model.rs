@@ -572,6 +572,11 @@ pub struct LibraryCheck {
     /// check written before it: read as empty.
     #[serde(default)]
     pub apps_running: Vec<RunningApp>,
+    /// Why the programs running are not known: the process check failed
+    /// (`internal`), and `apps_running` is then empty. `None` when it ran.
+    /// Missing from a check written before it: read as `None`.
+    #[serde(default)]
+    pub apps_running_error: Option<ErrorInfo>,
     /// The programs of this user on this machine that hold the database or
     /// one of its sidecar files, as in [`WriteChecks::holders`]. This
     /// version never looks: always `None`.

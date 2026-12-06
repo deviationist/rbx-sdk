@@ -111,9 +111,13 @@ fn broken(message: impl Into<String>) -> Stop {
 /// a library whose folder holds the database's sidecar files
 /// (`not_at_rest`) and any write while rekordbox, its agent or rbxport runs
 /// on this machine (`app_running`), unless `options.override_write_checks`
-/// is set. Every refusal is made before anything is written. A track that
-/// already shows the value is not written (`changed: false`), as rekordbox
-/// leaves it. See `docs/library-edits.md`, *Editing a field*.
+/// is set. Every refusal is made before the library's content changes.
+/// With the override, opening the writer can fold an orphaned `-wal` into
+/// `master.db` or roll back a hot `-journal` before a later refusal
+/// (`not_found`, `invalid_value`): the file's bytes, not its content
+/// (`docs/library-edits.md`, *What a write with the override risks*). A
+/// track that already shows the value is not written (`changed: false`), as
+/// rekordbox leaves it. See `docs/library-edits.md`, *Editing a field*.
 #[must_use]
 pub fn edit_track(
     master_db: &Path,
@@ -202,6 +206,10 @@ fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, St
             target::Problem::NotAtRest => EditRefusalReason::NotAtRest,
             target::Problem::Unsafe => EditRefusalReason::TargetUnsafe,
             target::Problem::AppRunning => EditRefusalReason::AppRunning,
+            // The process check panicked: fail closed, nothing written.
+            target::Problem::CheckFailed => {
+                return fail(ErrorKind::Internal, r.message, false);
+            }
         };
         refuse(reason, r.message)
     })
@@ -980,5 +988,30 @@ mod tests {
             Some("Injected")
         );
         assert!(read_back(&master, "10000", edit.field, &options, &written).is_ok());
+    }
+
+    /// A process check that panics fails the edit closed, with or without
+    /// the override: `failed`, `internal`, `library_changed: false`,
+    /// nothing written.
+    #[test]
+    fn a_panicking_process_check_fails_closed() {
+        let (_dir, master) = library();
+        let bytes = fs::read(&master).unwrap();
+        let panics = || -> Vec<RunningApp> { std::panic::panic_any("boom in the process list") };
+        for overriding in [false, true] {
+            let options = EditTrackOptions {
+                override_write_checks: overriding,
+                ..granted()
+            };
+            match edit_with(&master, "10000", &genre("Techno"), &options, &[], &panics) {
+                EditOutcome::Failed(f) => {
+                    assert_eq!(f.error.kind, ErrorKind::Internal);
+                    assert!(f.error.message.contains("boom"), "{}", f.error.message);
+                    assert!(!f.library_changed);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
     }
 }
