@@ -2,13 +2,28 @@
 //!
 //! `/usr/sbin/lsof +c 0 -w -n -P -F pc -- <file>…`: the absolute path, no
 //! shell, fixed arguments with the files after `--`, the environment
-//! cleared but `LC_ALL=C`, stdin and stderr closed. Killed and reaped when
-//! it has not answered within [`LIMIT`]: the holders are then not known.
-//! Its `-F` output is meant for programs: a `p<pid>` line starts a process
-//! and a `c<name>` line names it; every other field is passed over. Exit 0
-//! or 1 with that output is the answer (lsof exits 1 when one of the files
-//! named is not open, so 1 with no output is no holder); any other exit, a
-//! signal, or output the parser cannot read is an error, never a guess.
+//! cleared but `LC_ALL=C`, stdin closed. Killed when it has not answered
+//! within [`LIMIT`] (the whole look, a retry included): the holders are
+//! then not known. Its `-F` output is meant for programs: a `p<pid>` line
+//! starts a process and a `c<name>` line names it; every other field is
+//! passed over. Its stderr is read only to see whether it said anything
+//! (`-w` keeps warnings off it, so what is left is an error); the text is
+//! never shown.
+//!
+//! lsof exits 1 both when a file named is not open and when it meets an
+//! error, such as a file that vanished between the look's listing and the
+//! run. So:
+//!
+//! - exit 0 with output, or exit 1 with output and nothing on stderr: the
+//!   holders it names;
+//! - exit 1 with no output and no error: none, once the files are seen
+//!   unchanged (same device and inode) after the run;
+//! - exit 1 with an error on stderr: not known, unless the files changed
+//!   during the run;
+//! - when they changed (one gone, or replaced), lsof runs once more on the
+//!   files there now; a second change is not known either;
+//! - any other exit, a signal, or output the parser cannot read is an
+//!   error, never a guess.
 //!
 //! Why `lsof` and not the `libproc` crate: that crate builds its bindings
 //! with `bindgen` at build time (libclang on every Mac that builds the SDK),
@@ -16,39 +31,118 @@
 //! directly (`docs/plans/write-checks.md`, *Holders*). lsof sees this
 //! user's processes only.
 //!
-//! The run and the parser are compiled on every OS, so the Linux gate
+//! The run and the parser are compiled on every unix, so the Linux gate
 //! builds, lints and tests them (the run with stand-in programs, the parser
 //! on recorded output); only the call with lsof's path is macOS's.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::LIMIT;
 use crate::error::{ErrorInfo, LibraryError};
 use crate::library::model::Holder;
 
 /// Where macOS keeps `lsof`.
 const LSOF: &str = "/usr/sbin/lsof";
 
-/// How long `lsof` may take: it looks at every process, so it is slower
-/// than an in-process call, and a file system that hangs can hold it.
-const LIMIT: Duration = Duration::from_secs(5);
-
 /// How often the run looks whether the program has ended.
 const POLL: Duration = Duration::from_millis(10);
+
+/// How long a killed program is waited for before it is left to a thread
+/// of its own to reap.
+const REAP: Duration = Duration::from_secs(1);
 
 /// More output than this is not an answer for a few files.
 const MAX_OUTPUT: u64 = 1 << 20;
 
+/// stderr is only looked at for whether it is empty.
+const MAX_ERRORS: u64 = 1 << 16;
+
 /// The processes that hold one of `files` open, as `lsof` names them.
 pub(super) fn holders(files: &[PathBuf]) -> Result<Vec<Holder>, ErrorInfo> {
-    let ran = run(Path::new(LSOF), &arguments(files), LIMIT)?;
-    answer(ran.code, &ran.stdout).map_err(|e| e.info())
+    holders_with(Path::new(LSOF), files, LIMIT)
+}
+
+/// A file looked for, and its device and inode when the look began.
+type Seen = Vec<(PathBuf, (u64, u64))>;
+
+/// `files` that are a regular file now, with their device and inode.
+fn seen(files: &[PathBuf]) -> Seen {
+    files
+        .iter()
+        .filter_map(|file| {
+            let meta = fs::metadata(file).ok().filter(fs::Metadata::is_file)?;
+            Some((file.clone(), (meta.dev(), meta.ino())))
+        })
+        .collect()
+}
+
+/// [`holders`] with the program and the limit given, so a test can stand
+/// in for lsof.
+fn holders_with(
+    program: &Path,
+    files: &[PathBuf],
+    limit: Duration,
+) -> Result<Vec<Holder>, ErrorInfo> {
+    let started = Instant::now();
+    let mut before = seen(files);
+    for attempt in 0..2 {
+        if before.is_empty() {
+            // Nothing there to hold.
+            return Ok(Vec::new());
+        }
+        let left = limit.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(unreadable(over_time(program, limit)));
+        }
+        let paths: Vec<PathBuf> = before.iter().map(|(path, _)| path.clone()).collect();
+        let ran = run(program, &arguments(&paths), left).map_err(|e| match e {
+            Stopped::Error(info) => info,
+            Stopped::OverTime => unreadable(over_time(program, limit)),
+        })?;
+        let said = said(ran.code, &ran.stdout, ran.errors).map_err(|e| e.info())?;
+        let nothing = match said {
+            Said::Holders(found) => return Ok(found),
+            Said::NoneOpen => true,
+            Said::Failed => false,
+        };
+        let after = seen(&paths);
+        if after == before {
+            return if nothing {
+                Ok(Vec::new())
+            } else {
+                Err(unreadable(format!(
+                    "lsof's answer cannot be read: {} reported an error",
+                    program.display()
+                )))
+            };
+        }
+        if attempt == 1 {
+            break;
+        }
+        // A file went or was replaced during the run: once more, on the
+        // files there now.
+        before = after;
+    }
+    Err(unreadable(
+        "lsof's answer cannot be read: the files changed while it looked, twice".into(),
+    ))
+}
+
+fn over_time(program: &Path, limit: Duration) -> String {
+    format!(
+        "{} did not answer within {} s and was stopped",
+        program.display(),
+        limit.as_secs_f32()
+    )
 }
 
 /// lsof's fixed arguments, then the files: `+c 0` the whole command name,
@@ -62,17 +156,28 @@ fn arguments(files: &[PathBuf]) -> Vec<OsString> {
         .collect()
 }
 
-/// What a program run gave: its exit code (`None` when a signal ended it)
-/// and its stdout.
+/// What a program run gave: its exit code (`None` when a signal ended it),
+/// its stdout, and whether it wrote anything on stderr.
 struct Ran {
     code: Option<i32>,
     stdout: Vec<u8>,
+    errors: bool,
+}
+
+/// Why a run gave no [`Ran`].
+#[derive(Debug)]
+enum Stopped {
+    /// It did not answer within the limit, and was killed.
+    OverTime,
+    /// It could not be started, waited for or read.
+    Error(ErrorInfo),
 }
 
 /// Runs `program` with `args`: no shell, the environment cleared but
-/// `LC_ALL=C`, stdin and stderr closed. Not answered within `limit` (ended
-/// and its output read): killed, reaped, and an error.
-fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, ErrorInfo> {
+/// `LC_ALL=C`, stdin closed, stdout and stderr read (each up to a bound).
+/// Not answered within `limit` (ended and both read): killed, and
+/// [`Stopped::OverTime`].
+fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, Stopped> {
     let shown = program.display();
     let started = Instant::now();
     let mut child = Command::new(program)
@@ -81,104 +186,146 @@ fn run(program: &Path, args: &[OsString], limit: Duration) -> Result<Ran, ErrorI
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
             let message = format!("cannot run {shown}: {e}");
-            if e.kind() == io::ErrorKind::NotFound {
+            Stopped::Error(if e.kind() == io::ErrorKind::NotFound {
                 LibraryError::NotFound(message).info()
             } else {
                 LibraryError::Unreadable(message).info()
-            }
-        })?;
-    // The output is read beside the wait, so a full pipe never stalls the
-    // program, and the wait for it is bounded too (a program that leaves a
-    // child holding the pipe).
-    let (sender, output) = mpsc::channel();
-    let reader = child.stdout.take().map(|mut stdout| {
-        thread::Builder::new()
-            .name("rbx-sdk-lsof".into())
-            .spawn(move || {
-                let mut buf = Vec::new();
-                let read = (&mut stdout)
-                    .take(MAX_OUTPUT + 1)
-                    .read_to_end(&mut buf)
-                    .map(|_| buf);
-                let _ = sender.send(read);
             })
-    });
-    if !matches!(reader, Some(Ok(_))) {
-        stop(&mut child);
-        return Err(unreadable(format!("cannot read the output of {shown}")));
-    }
+        })?;
+    // Both pipes are read beside the wait, so a full pipe never stalls the
+    // program, and the wait for them is bounded too (a program that leaves
+    // a child holding a pipe).
+    let readers = match (child.stdout.take(), child.stderr.take()) {
+        (Some(stdout), Some(stderr)) => read_out(stdout, stderr),
+        _ => None,
+    };
+    let Some((stdout, stderr)) = readers else {
+        stop(child);
+        return Err(Stopped::Error(unreadable(format!(
+            "cannot read the output of {shown}"
+        ))));
+    };
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() < limit => thread::sleep(POLL),
             Ok(None) => {
-                stop(&mut child);
-                return Err(unreadable(format!(
-                    "{shown} did not answer within {} s and was stopped",
-                    limit.as_secs_f32()
-                )));
+                stop(child);
+                return Err(Stopped::OverTime);
             }
             Err(e) => {
-                stop(&mut child);
-                return Err(unreadable(format!("cannot wait for {shown}: {e}")));
+                stop(child);
+                return Err(Stopped::Error(unreadable(format!(
+                    "cannot wait for {shown}: {e}"
+                ))));
             }
         }
     };
-    let left = limit
-        .saturating_sub(started.elapsed())
-        .max(Duration::from_millis(100));
-    let stdout = match output.recv_timeout(left) {
-        Ok(Ok(stdout)) => stdout,
-        Ok(Err(e)) => {
-            return Err(unreadable(format!(
+    let read = |output: &Receiver<io::Result<Vec<u8>>>| {
+        let left = limit
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(100));
+        match output.recv_timeout(left) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(e)) => Err(Stopped::Error(unreadable(format!(
                 "cannot read the output of {shown}: {e}"
-            )))
-        }
-        Err(_) => {
-            return Err(unreadable(format!(
-                "the output of {shown} did not end within {} s",
-                limit.as_secs_f32()
-            )))
+            )))),
+            Err(_) => Err(Stopped::OverTime),
         }
     };
-    if u64::try_from(stdout.len()).unwrap_or(u64::MAX) > MAX_OUTPUT {
-        return Err(unreadable(format!(
+    let out = read(&stdout)?;
+    let errors = read(&stderr)?;
+    if u64::try_from(out.len()).unwrap_or(u64::MAX) > MAX_OUTPUT {
+        return Err(Stopped::Error(unreadable(format!(
             "{shown} gave more than {MAX_OUTPUT} bytes"
-        )));
+        ))));
     }
     Ok(Ran {
         code: status.code(),
-        stdout,
+        stdout: out,
+        errors: !errors.is_empty(),
     })
 }
 
-/// Kills and reaps a child that is still running.
-fn stop(child: &mut Child) {
+type Output = Receiver<io::Result<Vec<u8>>>;
+
+/// A thread for each pipe, reading it to its end (up to its bound) and
+/// sending what it read; `None` when a thread cannot start.
+fn read_out(stdout: ChildStdout, stderr: ChildStderr) -> Option<(Output, Output)> {
+    Some((
+        read_in_thread(stdout, MAX_OUTPUT + 1, "rbx-sdk-lsof-out")?,
+        read_in_thread(stderr, MAX_ERRORS, "rbx-sdk-lsof-err")?,
+    ))
+}
+
+fn read_in_thread(pipe: impl Read + Send + 'static, bound: u64, name: &str) -> Option<Output> {
+    let (sender, output) = mpsc::channel();
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let read = pipe.take(bound).read_to_end(&mut buf).map(|_| buf);
+            let _ = sender.send(read);
+        })
+        .ok()?;
+    Some(output)
+}
+
+/// Kills a child that is still running and waits up to [`REAP`] for it to
+/// end; one that has not by then (stuck in the kernel) is reaped by a
+/// thread of its own, so the call returns all the same.
+fn stop(mut child: Child) {
     let _ = child.kill();
-    let _ = child.wait();
+    let until = Instant::now() + REAP;
+    while Instant::now() < until {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => thread::sleep(POLL),
+            Err(_) => break,
+        }
+    }
+    let _ = thread::Builder::new()
+        .name("rbx-sdk-lsof-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
 }
 
 fn unreadable(message: String) -> ErrorInfo {
     LibraryError::Unreadable(message).info()
 }
 
-/// What lsof's exit and output say. Exit 0: the files named are open, and
-/// the output says by whom (none named is not a guess but an error). Exit
-/// 1: one of them is not open, or lsof met an error; its output still names
-/// who has the others open, and with none it is no holder. Anything else
-/// is an error.
-fn answer(code: Option<i32>, stdout: &[u8]) -> Result<Vec<Holder>, LibraryError> {
+/// What one run of lsof said.
+#[derive(Debug, PartialEq, Eq)]
+enum Said {
+    /// These processes hold the files: exit 0 with output, or exit 1 with
+    /// output and no error (one of the files named is not open).
+    Holders(Vec<Holder>),
+    /// Exit 1 with no output and no error: none, if the files did not
+    /// change during the run.
+    NoneOpen,
+    /// Exit 1 with an error on stderr: not known, unless the files changed
+    /// during the run (lsof reports a file that vanished).
+    Failed,
+}
+
+/// What lsof's exit, output and stderr say. Exit 0 with nothing named,
+/// another exit, a signal, or output the parser cannot read is an error.
+fn said(code: Option<i32>, stdout: &[u8], errors: bool) -> Result<Said, LibraryError> {
     let cannot =
         |why: String| LibraryError::Unreadable(format!("lsof's answer cannot be read: {why}"));
     match code {
         Some(0) if stdout.is_empty() => Err(cannot(
             "it found the files open but named no program".into(),
         )),
-        Some(0 | 1) => parse(stdout).map_err(cannot),
+        Some(1) if errors => Ok(Said::Failed),
+        Some(1) if stdout.is_empty() => Ok(Said::NoneOpen),
+        // Exit 0, or exit 1 naming some with no error.
+        Some(0 | 1) => parse(stdout).map(Said::Holders).map_err(cannot),
         Some(code) => Err(cannot(format!("it exited with {code}"))),
         None => Err(cannot("a signal ended it".into())),
     }
@@ -304,16 +451,24 @@ mod tests {
         );
     }
 
+    /// Exit 1 with no output and no error is none (once the files are seen
+    /// unchanged); with an error on stderr it is a failure, output or not;
+    /// with output and no error, the holders it names.
     #[test]
-    fn exit_1_with_no_output_is_no_holder() {
-        assert_eq!(answer(Some(1), b"").unwrap(), []);
+    fn exit_1_is_none_only_without_an_error() {
+        assert_eq!(said(Some(1), b"", false).unwrap(), Said::NoneOpen);
+        assert_eq!(said(Some(1), b"", true).unwrap(), Said::Failed);
+        assert_eq!(said(Some(1), ONE, true).unwrap(), Said::Failed);
         assert_eq!(parse(b"").unwrap(), []);
         // Exit 1 with output: one file named is not open, the others are.
         assert_eq!(
-            answer(Some(1), ONE).unwrap(),
-            [holder(4121, "sqlitebrowser")]
+            said(Some(1), ONE, false).unwrap(),
+            Said::Holders(vec![holder(4121, "sqlitebrowser")])
         );
-        assert_eq!(answer(Some(0), SEVERAL).unwrap().len(), 3);
+        match said(Some(0), SEVERAL, false).unwrap() {
+            Said::Holders(found) => assert_eq!(found.len(), 3),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Anything the parser cannot read is an error, never a guess: the
@@ -339,16 +494,18 @@ mod tests {
         ] {
             let why = parse(out).unwrap_err();
             assert!(why.contains(says), "{out:?}: {why}");
-            let error = answer(Some(0), out).unwrap_err();
-            assert_eq!(error.info().kind, ErrorKind::Unreadable);
+            for code in [0, 1] {
+                let error = said(Some(code), out, false).unwrap_err();
+                assert_eq!(error.info().kind, ErrorKind::Unreadable);
+            }
         }
         // An exit lsof does not give for an answer, or a signal.
         for code in [Some(2), Some(127), None] {
-            let error = answer(code, ONE).unwrap_err();
+            let error = said(code, ONE, false).unwrap_err();
             assert!(error.to_string().contains("cannot be read"), "{error}");
         }
         // Exit 0 with nothing named.
-        assert!(answer(Some(0), b"").is_err());
+        assert!(said(Some(0), b"", false).is_err());
     }
 
     /// A name that is not UTF-8 is read lossily, not refused.
@@ -384,36 +541,48 @@ mod tests {
         );
     }
 
-    /// The run on stand-in programs (`/bin/sh`, `/bin/sleep`): its exit and
-    /// output reach the answer; a program that does not answer is killed at
-    /// the limit and reaped; a program that is not there is `not_found`.
-    #[cfg(unix)]
+    /// The run on stand-in programs (`/bin/sh`, `/bin/sleep`): its exit,
+    /// output and whether it wrote on stderr reach the answer; a program
+    /// that does not answer is killed at the limit and reaped; a program
+    /// that is not there is `not_found`.
     #[test]
     fn the_run_answers_or_is_stopped_at_its_limit() {
-        let sh = |script: &str| -> Result<Ran, ErrorInfo> {
-            run(
+        let sh = |script: &str| -> Ran {
+            match run(
                 Path::new("/bin/sh"),
                 &["-c".into(), script.into()],
                 Duration::from_secs(20),
-            )
+            ) {
+                Ok(ran) => ran,
+                Err(e) => panic!("{e:?}"),
+            }
         };
-        let ran = sh("printf 'p4121\\ncsqlitebrowser\\nf5\\n'; exit 1").unwrap();
-        assert_eq!(ran.code, Some(1));
+        let ran = sh("printf 'p4121\\ncsqlitebrowser\\nf5\\n'; exit 1");
+        assert_eq!((ran.code, ran.errors), (Some(1), false));
         assert_eq!(
-            answer(ran.code, &ran.stdout).unwrap(),
-            [holder(4121, "sqlitebrowser")]
+            said(ran.code, &ran.stdout, ran.errors).unwrap(),
+            Said::Holders(vec![holder(4121, "sqlitebrowser")])
         );
-        let ran = sh("exit 1").unwrap();
-        assert_eq!(answer(ran.code, &ran.stdout).unwrap(), []);
+        let ran = sh("exit 1");
+        assert_eq!(
+            said(ran.code, &ran.stdout, ran.errors).unwrap(),
+            Said::NoneOpen
+        );
+        let ran = sh("echo 'lsof: status error on /x: No such file or directory' >&2; exit 1");
+        assert!(ran.errors);
+        assert_eq!(
+            said(ran.code, &ran.stdout, ran.errors).unwrap(),
+            Said::Failed
+        );
         // The environment is cleared but for LC_ALL=C.
-        let ran = sh("printf 'p1\\nc%s:%s\\n' \"$LC_ALL\" \"${HOME:-none}\"").unwrap();
+        let ran = sh("printf 'p1\\nc%s:%s\\n' \"$LC_ALL\" \"${HOME:-none}\"");
         assert_eq!(
-            answer(ran.code, &ran.stdout).unwrap(),
-            [holder(1, "C:none")]
+            said(ran.code, &ran.stdout, ran.errors).unwrap(),
+            Said::Holders(vec![holder(1, "C:none")])
         );
-        let ran = sh("kill -9 $$").unwrap();
+        let ran = sh("kill -9 $$");
         assert_eq!(ran.code, None);
-        assert!(answer(ran.code, &ran.stdout).is_err());
+        assert!(said(ran.code, &ran.stdout, ran.errors).is_err());
 
         // A stand-in that hangs: stopped at the limit, and reaped (on
         // Linux its `/proc` entry, a zombie's included, is gone).
@@ -421,22 +590,17 @@ mod tests {
         let pid_file = dir.path().join("pid");
         let script = format!("echo $$ > '{}'; exec /bin/sleep 30", pid_file.display());
         let started = Instant::now();
-        let error = run(
+        let stopped = run(
             Path::new("/bin/sh"),
             &["-c".into(), script.into()],
             Duration::from_secs(1),
         )
         .map(|_| ())
         .unwrap_err();
+        assert!(matches!(stopped, Stopped::OverTime), "{stopped:?}");
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < Duration::from_secs(1) + REAP + Duration::from_secs(1),
             "stopped at the limit"
-        );
-        assert_eq!(error.kind, ErrorKind::Unreadable);
-        assert!(
-            error.message.contains("did not answer within"),
-            "{}",
-            error.message
         );
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         assert_ne!(pid.trim(), "");
@@ -446,9 +610,171 @@ mod tests {
             "the stand-in {pid} is still there"
         );
 
-        let error = run(Path::new("/nonexistent/lsof"), &[], LIMIT)
-            .map(|_| ())
-            .unwrap_err();
-        assert_eq!(error.kind, ErrorKind::NotFound, "{}", error.message);
+        match run(Path::new("/nonexistent/lsof"), &[], LIMIT) {
+            Err(Stopped::Error(error)) => {
+                assert_eq!(error.kind, ErrorKind::NotFound, "{}", error.message);
+            }
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+
+    /// A stand-in for lsof: a shell script in `dir`, run as lsof is (the
+    /// files are its last arguments). Written by a shell of its own, so
+    /// this process never holds the file open for writing: a test thread
+    /// that forks meanwhile would otherwise inherit that descriptor, and
+    /// running the script would fail with "text file busy".
+    fn stand_in(dir: &Path, name: &str, script: &str) -> PathBuf {
+        use std::io::Write as _;
+        let path = dir.join(name);
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = writer.stdin.take().unwrap();
+        stdin
+            .write_all(format!("#!/bin/sh\n{script}\n").as_bytes())
+            .unwrap();
+        drop(stdin);
+        assert!(writer.wait().unwrap().success());
+        path
+    }
+
+    /// The library's files in a folder of their own: `master.db` and its
+    /// `-wal`.
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let library = dir.join("library");
+        std::fs::create_dir(&library).unwrap();
+        let files = vec![library.join("master.db"), library.join("master.db-wal")];
+        for file in &files {
+            std::fs::write(file, b"").unwrap();
+        }
+        files
+    }
+
+    /// Exit 1 with no output: none when lsof wrote nothing on stderr; not
+    /// known when it reported an error and the files did not change.
+    #[test]
+    fn an_error_with_no_output_is_not_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        let limit = Duration::from_secs(20);
+        let quiet = stand_in(dir.path(), "quiet", "exit 1");
+        assert_eq!(holders_with(&quiet, &files, limit).unwrap(), []);
+        let failing = stand_in(
+            dir.path(),
+            "failing",
+            "echo 'lsof: WARNING: can not read the kernel' >&2; exit 1",
+        );
+        let error = holders_with(&failing, &files, limit).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unreadable);
+        assert!(
+            error.message.contains("reported an error"),
+            "{}",
+            error.message
+        );
+        // Its text is not shown.
+        assert!(!error.message.contains("kernel"), "{}", error.message);
+        // With output too: an error is not a full answer.
+        let partial = stand_in(
+            dir.path(),
+            "partial",
+            "printf 'p42\\ncsqlite3\\n'; echo 'lsof: error' >&2; exit 1",
+        );
+        assert!(holders_with(&partial, &files, limit).is_err());
+        // Nothing there to look for: lsof is not run.
+        let never = stand_in(dir.path(), "never", "exit 3");
+        assert_eq!(
+            holders_with(&never, &[dir.path().join("gone.db")], limit).unwrap(),
+            []
+        );
+    }
+
+    /// A file that vanishes, or is replaced, during the run (lsof exits 1,
+    /// with no output, and reports it): lsof runs once more on the files
+    /// there now, and its second answer stands. Files that change again:
+    /// not known.
+    #[test]
+    fn a_file_that_changes_during_the_run_is_looked_at_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        let limit = Duration::from_secs(20);
+        let runs = dir.path().join("runs");
+        // First run: the `-wal` (the last argument) vanishes, and lsof says
+        // so. Second run: the database alone, and who holds it.
+        let script = format!(
+            "if [ -e '{runs}' ]; then\n\
+               for f in \"$@\"; do last=\"$f\"; done\n\
+               echo \"$last\" >> '{runs}'\n\
+               printf 'p42\\ncsqlite3\\n'; exit 0\n\
+             fi\n\
+             for f in \"$@\"; do last=\"$f\"; done\n\
+             echo \"$last\" > '{runs}'\n\
+             /bin/rm -f \"$last\"\n\
+             echo \"lsof: status error on $last: No such file or directory\" >&2\n\
+             exit 1",
+            runs = runs.display()
+        );
+        let vanishes = stand_in(dir.path(), "vanishes", &script);
+        assert_eq!(
+            holders_with(&vanishes, &files, limit).unwrap(),
+            [holder(42, "sqlite3")]
+        );
+        let ran = std::fs::read_to_string(&runs).unwrap();
+        assert_eq!(
+            ran.lines().collect::<Vec<_>>(),
+            [
+                files[1].display().to_string(),
+                files[0].display().to_string()
+            ],
+            "twice, the second time on the database alone"
+        );
+
+        // Replaced (a new inode at the same name), with no error and no
+        // output: looked at again, and none.
+        std::fs::write(&files[1], b"").unwrap();
+        std::fs::remove_file(&runs).unwrap();
+        let script = format!(
+            "if [ -e '{runs}' ]; then exit 1; fi\n\
+             : > '{runs}'\n\
+             for f in \"$@\"; do last=\"$f\"; done\n\
+             /bin/rm -f \"$last\"; : > \"$last\"\n\
+             exit 1",
+            runs = runs.display()
+        );
+        let replaced = stand_in(dir.path(), "replaced", &script);
+        assert_eq!(holders_with(&replaced, &files, limit).unwrap(), []);
+
+        // Each run takes the last file away: changed twice, not known.
+        std::fs::write(&files[1], b"").unwrap();
+        let always = stand_in(
+            dir.path(),
+            "always",
+            "for f in \"$@\"; do last=\"$f\"; done\n/bin/rm -f \"$last\"\nexit 1",
+        );
+        let error = holders_with(&always, &files, limit).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unreadable);
+        assert!(error.message.contains("changed"), "{}", error.message);
+    }
+
+    /// The limit covers the whole look, a second run included.
+    #[test]
+    fn the_limit_covers_both_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        let slow = stand_in(
+            dir.path(),
+            "slow",
+            "for f in \"$@\"; do last=\"$f\"; done\n/bin/rm -f \"$last\"\n/bin/sleep 0.6\nexit 1",
+        );
+        let started = Instant::now();
+        let error = holders_with(&slow, &files, Duration::from_millis(900)).unwrap_err();
+        assert!(
+            error.message.contains("did not answer within"),
+            "{}",
+            error.message
+        );
+        assert!(started.elapsed() < Duration::from_millis(900) + REAP + Duration::from_secs(1));
     }
 }

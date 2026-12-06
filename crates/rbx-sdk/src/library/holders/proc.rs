@@ -8,11 +8,22 @@
 //! NFC, ignoring case, as the listing compares names). Only a link that
 //! names one of them is stat'ed, which follows it to the open file, and
 //! that file is a holder's when its device and inode are a target's. So a
-//! file named like the library's elsewhere is not counted, a hard link or
-//! a bind mount of the library is, and no other file a program has open is
-//! stat'ed: its path is compared and dropped, never kept or shown. The
-//! holder's name is `/proc/<pid>/comm` (at most 15 bytes, as the kernel
-//! keeps it).
+//! file named like the library's elsewhere is not counted; the library's
+//! file reached through a bind mount, or through a hard link of the same
+//! file name in another folder, is; a hard link under another file name is
+//! not. No other file a program has open is stat'ed: its path is compared
+//! and dropped, never kept or shown. The holder's name is
+//! `/proc/<pid>/comm` (at most 15 bytes, as the kernel keeps it).
+//!
+//! The scan runs on a thread of its own, and the look waits for it up to
+//! the holders' limit (5 s): a stat that hangs (a file system that does not
+//! answer) leaves that thread behind, and the holders are not known. A
+//! thread that panics is `internal`.
+//!
+//! The stat is kept, rather than reading `ino:` and `mnt_id:` from
+//! `/proc/<pid>/fdinfo/<fd>`: a mount id maps to a device through
+//! `/proc/self/mountinfo` only for mounts this process can see, and that
+//! device is not the one a stat gives on btrfs subvolumes or overlayfs.
 //!
 //! It sees this user's processes only, unless run as root; with `/proc`
 //! mounted `hidepid`, only those it shows; and not a process that keeps its
@@ -22,16 +33,51 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
+use super::LIMIT;
 use crate::error::{ErrorInfo, LibraryError};
 use crate::library::in_use::compared;
 use crate::library::model::Holder;
 
 const PROC: &str = "/proc";
 
-/// The processes that hold one of `files` open, in `/proc`'s order.
+/// The processes that hold one of `files` open, in `/proc`'s order: the
+/// scan of `/proc`, waited for up to the holders' limit.
 pub(super) fn holders(files: &[PathBuf]) -> Result<Vec<Holder>, ErrorInfo> {
-    holders_in(Path::new(PROC), files)
+    let files = files.to_vec();
+    within(LIMIT, move || holders_in(Path::new(PROC), &files))
+}
+
+/// Runs `scan` on a thread of its own and waits for it up to `limit`. Not
+/// done by then: `unreadable`, and the thread is left to end by itself. A
+/// scan that panics: `internal`.
+fn within(
+    limit: Duration,
+    scan: impl FnOnce() -> Result<Vec<Holder>, ErrorInfo> + Send + 'static,
+) -> Result<Vec<Holder>, ErrorInfo> {
+    let (sender, answer) = mpsc::channel();
+    thread::Builder::new()
+        .name("rbx-sdk-holders".into())
+        .spawn(move || {
+            let _ = sender.send(scan());
+        })
+        .map_err(|e| {
+            LibraryError::Unreadable(format!("cannot start the look through /proc: {e}")).info()
+        })?;
+    match answer.recv_timeout(limit) {
+        Ok(found) => found,
+        Err(RecvTimeoutError::Timeout) => Err(LibraryError::Unreadable(format!(
+            "the look through /proc did not finish within {} s",
+            limit.as_secs_f32()
+        ))
+        .info()),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(LibraryError::Internal("the look through /proc panicked".into()).info())
+        }
+    }
 }
 
 /// What the look compares: the targets' file names (their own and, for a
@@ -229,6 +275,60 @@ mod tests {
         let proc = FakeProc::new();
         proc.process("6", "real", &[&master]);
         assert_eq!(proc.holders(&[given]), [holder(6, "real")]);
+    }
+
+    /// A hard link to the library's file under another file name is not
+    /// counted (its name is not looked for); one under the same file name,
+    /// in another folder, is.
+    #[test]
+    fn a_hard_link_counts_only_under_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = dir.path().join("master.db");
+        fs::write(&master, b"db").unwrap();
+        let renamed = dir.path().join("backup.db");
+        fs::hard_link(&master, &renamed).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let same_name = elsewhere.join("master.db");
+        fs::hard_link(&master, &same_name).unwrap();
+        assert_eq!(
+            fs::metadata(&renamed).unwrap().ino(),
+            fs::metadata(&master).unwrap().ino()
+        );
+        let proc = FakeProc::new();
+        proc.process("21", "renamed", &[&renamed]);
+        proc.process("22", "same-name", &[&same_name]);
+        assert_eq!(
+            proc.holders(std::slice::from_ref(&master)),
+            [holder(22, "same-name")]
+        );
+    }
+
+    /// The scan is waited for up to the limit: one that does not finish is
+    /// `unreadable`, one that panics is `internal`, and one that finishes
+    /// gives its answer.
+    #[test]
+    fn the_scan_has_a_time_limit() {
+        let limit = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        let error = within(limit, || {
+            thread::sleep(Duration::from_secs(3));
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(error.kind, crate::error::ErrorKind::Unreadable);
+        assert!(
+            error.message.contains("did not finish within 0.2 s"),
+            "{}",
+            error.message
+        );
+        let error = within(limit, || std::panic::panic_any("boom in the scan")).unwrap_err();
+        assert_eq!(error.kind, crate::error::ErrorKind::Internal);
+        assert_eq!(
+            within(Duration::from_secs(20), || Ok(vec![holder(1, "a")])).unwrap(),
+            [holder(1, "a")]
+        );
     }
 
     /// A process whose open files cannot be read (another user's), or

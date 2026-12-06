@@ -11,10 +11,11 @@
 //!
 //! One source per OS:
 //!
-//! - **Linux**: `/proc`, with the standard library (`proc.rs`).
-//! - **macOS**: `/usr/sbin/lsof` with fixed arguments and a time limit
+//! - **Linux**: `/proc`, with the standard library (`proc.rs`), on a
+//!   thread of its own that the look waits for up to [`LIMIT`].
+//! - **macOS**: `/usr/sbin/lsof` with fixed arguments, killed at [`LIMIT`]
 //!   (`lsof.rs`; its run and its parser are compiled and tested on every
-//!   OS, only the call is macOS's).
+//!   unix, only the call is macOS's).
 //! - Elsewhere the holders are not known (`unsupported`): the SDK writes on
 //!   Linux and macOS only.
 //!
@@ -25,6 +26,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 mod lsof;
 #[cfg(target_os = "linux")]
 mod proc;
@@ -38,6 +40,10 @@ use crate::error::ErrorKind;
 
 /// What a panic while looking for the holders is called.
 const LOOKING: &str = "looking for the programs that have the library open";
+
+/// How long one look may take, on either source: a file system that hangs
+/// must not hold a write call.
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The holders of the database at `master_db` and of its sidecar files
 /// `sidecars` (names in its folder, as the listing gives them): sorted by
@@ -95,12 +101,50 @@ fn targets(master_db: &Path, sidecars: &[String]) -> Vec<PathBuf> {
 }
 
 /// A process name as the messages show it: control characters (a newline,
-/// a terminal escape) as `?`. A program names itself, so its name is not
-/// trusted to be plain text.
+/// a terminal escape), line and paragraph separators, and Unicode's format
+/// characters (zero-width ones, direction marks and overrides, the BOM) as
+/// `?`. A program names itself, so its name is not trusted to be plain
+/// text, nor to read in the order it is shown.
 fn printable(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            if c.is_control() || is_format(c) {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect()
+}
+
+/// Unicode's format characters (general category `Cf`, as of Unicode 16),
+/// and the line and paragraph separators. Written out, since the standard
+/// library has no category lookup and the SDK takes no crate for one.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -156,10 +200,49 @@ mod tests {
     }
 
     #[test]
-    fn names_are_shown_without_control_characters() {
+    fn names_are_shown_without_control_or_format_characters() {
         assert_eq!(printable("sqlite3"), "sqlite3");
         assert_eq!(printable("a\nb\u{1b}[31m"), "a?b?[31m");
         assert_eq!(printable("Café"), "Café");
+        assert_eq!(printable("DB Browser for SQLite"), "DB Browser for SQLite");
+        // A right-to-left override that would show "exe.lmth" backwards,
+        // and the isolates and marks around it.
+        assert_eq!(printable("a\u{202e}lmth.exe"), "a?lmth.exe");
+        for c in [
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202b}',
+            '\u{202c}',
+            '\u{202d}',
+            '\u{202e}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{ad}',
+            '\u{2060}',
+            '\u{61c}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{e0041}',
+            '\u{85}',
+        ] {
+            assert_eq!(
+                printable(&format!("x{c}y")),
+                "x?y",
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        // Letters, marks and spaces of other scripts stay.
+        for name in ["Ableton Live 12", "réglage", "日本語", "e\u{301}", "\u{a0}"] {
+            assert_eq!(printable(name), name);
+        }
     }
 
     /// Nothing found: the holders are not looked for. Something found: they
