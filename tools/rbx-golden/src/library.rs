@@ -369,9 +369,20 @@ fn compare_tree(
     }
 }
 
+/// Whether the baseline was written before the SDK gave a track's
+/// `color_id`: a track of it has `color_id` 0 while its `color` is set. A
+/// fresh read never gives that pair (`color_id` is 0 exactly when `color`
+/// is null); a file without the key reads it as 0.
+fn predates_color_id(base: &LibraryBaseline) -> bool {
+    base.tracks
+        .values()
+        .any(|d| d.summary.color_id == 0 && d.summary.color.is_some())
+}
+
 /// Everything that differs between the baseline and a fresh read. `info.source`
 /// and `info.provenance` are what produced the read, not what it says, so they
-/// are not compared. Nor is a track's `mapped` (see `tracks` below).
+/// are not compared. Nor is a track's `mapped`, nor its `color_id` against a
+/// baseline written before it (see `tracks` below).
 pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     let mut out = Vec::new();
     // Everything in `info` but what produced the read (`source`, `provenance`),
@@ -400,16 +411,22 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     // the fingerprint rule pins (another map is exit 30). And a baseline
     // written by SDK 0.2.0 has no such key, so comparing it would report
     // every track of an unchanged library as CHANGED.
-    // `color_id` is left out on both sides too: a baseline written before it
-    // reads it as 0, which would report every coloured track as CHANGED, and
-    // `color` (compared) names the colour from the same stored id.
+    // `color_id` is compared, unlike `mapped`: it holds what `color` lacks
+    // when two of the library's colours share a name. Only against a
+    // baseline written before it (`predates_color_id`) is it left out on
+    // both sides: such a file reads it as 0, which would report every
+    // coloured track as CHANGED. The colour is then still compared, as
+    // `color`.
+    let without_color_id = predates_color_id(base);
     let tracks = |m: &BTreeMap<String, TrackDetails>| -> BTreeMap<String, (String, Value)> {
         m.iter()
             .map(|(id, d)| {
                 let mut v = to_value(d);
                 if let Some(o) = v.as_object_mut() {
                     o.remove("mapped");
-                    o.remove("color_id");
+                    if without_color_id {
+                        o.remove("color_id");
+                    }
                 }
                 (id.clone(), (d.summary.title.clone(), v))
             })
@@ -791,19 +808,29 @@ mod tests {
         );
     }
 
+    /// The library `day` reads with every track coloured: Orange, id 3.
+    fn coloured() -> Capture {
+        let mut now = day(&[]);
+        for d in now.tracks.values_mut() {
+            d.summary.color = Some("Orange".into());
+            d.summary.color_id = 3;
+        }
+        now
+    }
+
+    /// Each difference as (path, field).
+    fn fields(changes: &[FileChange]) -> Vec<(&str, &str)> {
+        changes
+            .iter()
+            .flat_map(|c| c.diffs.iter().map(|d| (c.path.as_str(), d.field.as_str())))
+            .collect()
+    }
+
     /// A baseline written before `color_id` reads it as 0; the same library
     /// read now has each colour's id. That is no change, and a change of the
     /// colour beside it still is, as `color`.
     #[test]
-    fn color_id_is_not_compared_and_a_colour_change_still_is() {
-        let coloured = || {
-            let mut now = day(&[]);
-            for d in now.tracks.values_mut() {
-                d.summary.color = Some("Orange".into());
-                d.summary.color_id = 3;
-            }
-            now
-        };
+    fn color_id_is_not_compared_against_a_baseline_that_predates_it() {
         // The baseline comes from JSON without the key, as an old file does.
         let mut value =
             serde_json::to_value(document(coloured(), src(), &PathMap::default())).unwrap();
@@ -812,6 +839,7 @@ mod tests {
         }
         let base: LibraryBaseline = serde_json::from_value(value).unwrap();
         assert!(base.tracks.values().all(|d| d.summary.color_id == 0));
+        assert!(predates_color_id(&base));
         assert!(
             diff(&base, &coloured()).is_empty(),
             "{:?}",
@@ -822,12 +850,53 @@ mod tests {
         let b = recoloured.tracks.get_mut("b").unwrap();
         b.summary.color = Some("Green".into());
         b.summary.color_id = 5;
-        let changes = diff(&base, &recoloured);
-        let fields: Vec<(&str, &str)> = changes
-            .iter()
-            .flat_map(|c| c.diffs.iter().map(|d| (c.path.as_str(), d.field.as_str())))
-            .collect();
-        assert_eq!(fields, [("track b (b)", "track.color")]);
+        assert_eq!(
+            fields(&diff(&base, &recoloured)),
+            [("track b (b)", "track.color")]
+        );
+    }
+
+    /// A baseline that has `color_id` (every file the SDK writes now), or
+    /// that cannot be told from one (no coloured track), is compared on it:
+    /// another id under the same name, which two of the library's colours
+    /// can share, is a change `color` alone would miss.
+    #[test]
+    fn color_id_is_compared_against_a_baseline_that_has_it() {
+        let text =
+            serde_json::to_string(&document(coloured(), src(), &PathMap::default())).unwrap();
+        assert!(text.contains("\"color_id\":3"));
+        let base: LibraryBaseline = serde_json::from_str(&text).unwrap();
+        assert!(!predates_color_id(&base));
+        assert!(
+            diff(&base, &coloured()).is_empty(),
+            "{:?}",
+            diff(&base, &coloured())
+        );
+
+        // Track b now in colour 5, which the library also names Orange.
+        let mut renamed = coloured();
+        renamed.tracks.get_mut("b").unwrap().summary.color_id = 5;
+        assert_eq!(
+            fields(&diff(&base, &renamed)),
+            [("track b (b)", "track.color_id")]
+        );
+
+        // No coloured track: nothing tells it from a baseline that has the
+        // key, and a fresh read of the same library agrees on every id.
+        let plain = document(day(&[]), src(), &PathMap::default());
+        assert!(!predates_color_id(&plain));
+        assert!(diff(&plain, &day(&[])).is_empty());
+        let mut recoloured = day(&[]);
+        let b = recoloured.tracks.get_mut("b").unwrap();
+        b.summary.color = Some("Green".into());
+        b.summary.color_id = 5;
+        assert_eq!(
+            fields(&diff(&plain, &recoloured)),
+            [
+                ("track b (b)", "track.color"),
+                ("track b (b)", "track.color_id")
+            ]
+        );
     }
 
     #[test]

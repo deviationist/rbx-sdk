@@ -981,14 +981,18 @@ caller's configuration, never in this repository.
 - `color` is the library's name for the colour (its own, else rekordbox's
   stock one), as `colors()` names its id; `null` for none. `color_id` is
   that id, 1 to 8, from the same stored `ColorID` as upstream's index reads
-  it: the entry of `colors()` with that id, and the value an edit of the
-  field `color` takes (`library-edits.md`). It is 0 when the track shows no
-  colour: NULL, `"0"`, empty or text that is not a number, and an id
-  outside 1 to 8 (only a hand-edited library stores one; upstream's index
-  clamps it to 0 to 255, and no colour names it). Two colours can share a
-  name, so a head picks a track's colour in a form by `color_id`, not by
-  `color`. `file_type`: 1 `mp3`, 4 and 6 `m4a`, 5 `flac`, 11 `wav`, 12
-  `aiff`; any other code is `null`.
+  it (a real number as its whole part: `"3.7"` is 3): the entry of
+  `colors()` with that id, and the value an edit of the field `color` takes
+  (`library-edits.md`). It is 0 when the track shows no colour: NULL,
+  `"0"`, empty or text that is not a number, and an id outside 1 to 8 (only
+  a hand-edited library stores one; upstream's index clamps it to 0 to 255,
+  and no colour names it). So in a fresh read `color_id` is 0 exactly when
+  `color` is `null`. JSON written before `color_id` existed reads with it 0
+  whatever its `color` (`"color": "Pink", "color_id": 0`), as
+  `json-shape.md` says. Two colours can share a name, so a head picks a
+  track's colour in a form by `color_id`, not by `color`. `file_type`: 1
+  `mp3`, 4 and 6 `m4a`, 5 `flac`, 11 `wav`, 12 `aiff`; any other code is
+  `null`.
 - Empty text columns are `null`; so are a year, track number or disc number
   of 0.
 - Cues: `hot_cues` counts hot cues (A to P), `memory_cues` counts memory

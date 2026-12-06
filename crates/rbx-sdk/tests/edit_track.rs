@@ -925,6 +925,82 @@ fn an_edit_to_the_tracks_color_id_changes_nothing() {
     }
 }
 
+/// A stored real number reads as its whole part (`"3.7"` is colour 3), in
+/// the reads and in the edit alike: an edit to that id is `changed: false`,
+/// no failure, with the stored text and the library's tables as they were;
+/// an edit to another colour starts from the colour the reads show. The
+/// same for `"8.9"` (8) and `" 3 "` (3). A whole part outside 0 to 8 reads
+/// as 0, as a stored id outside them does, and an edit to 0 writes `"0"`.
+#[test]
+fn a_stored_real_number_reads_and_edits_as_its_whole_part() {
+    let options = edit_granted(None);
+    for (stored, id) in [("3.7", 3_u8), ("8.9", 8), (" 3 ", 3)] {
+        let lib = library(&LibrarySpec::default());
+        fixture_sql(
+            &lib.master,
+            &format!("UPDATE djmdContent SET ColorID = '{stored}' WHERE ID = '{TRACK}';"),
+        )
+        .unwrap();
+        let copy = lib.copy();
+        let name = copy.colors()[usize::from(id)].name.clone();
+        assert!(name.is_some(), "{stored:?}");
+        let read = copy.track(TRACK).unwrap().summary;
+        assert_eq!((read.color_id, read.color.clone()), (id, name.clone()));
+        let before = tables_but(&copy, &[]);
+
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Color, &id.to_string()),
+            &options,
+        ));
+        assert!(!e.changed, "{stored:?}");
+        assert_eq!(e.before, name.clone().map(FieldValue::Text), "{stored:?}");
+        assert_eq!(e.after, e.before, "{stored:?}");
+        assert_eq!(e.stored_before, text(stored), "{stored:?}");
+        assert_eq!(e.stored_after, text(stored), "{stored:?}");
+        assert_eq!(tables_but(&still_opens(&lib), &[]), before, "{stored:?}");
+
+        // Another colour: written, from the colour the track showed.
+        let other = 5_u8;
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Color, &other.to_string()),
+            &options,
+        ));
+        assert!(e.changed, "{stored:?}");
+        assert_eq!(e.before, name.map(FieldValue::Text), "{stored:?}");
+        let now = still_opens(&lib).track(TRACK).unwrap().summary;
+        assert_eq!(now.color_id, other, "{stored:?}");
+        assert_eq!(e.after, now.color.map(FieldValue::Text), "{stored:?}");
+        assert_eq!(e.stored_after, text(&other.to_string()), "{stored:?}");
+    }
+
+    for stored in ["9.5", "-1.5"] {
+        let lib = library(&LibrarySpec::default());
+        fixture_sql(
+            &lib.master,
+            &format!("UPDATE djmdContent SET ColorID = '{stored}' WHERE ID = '{TRACK}';"),
+        )
+        .unwrap();
+        let read = lib.copy().track(TRACK).unwrap().summary;
+        assert_eq!((read.color_id, read.color), (0, None), "{stored:?}");
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::Color, "0"),
+            &options,
+        ));
+        assert!(e.changed, "{stored:?}");
+        assert_eq!((e.before, e.after), (None, None), "{stored:?}");
+        assert_eq!(e.stored_before, text(stored), "{stored:?}");
+        assert_eq!(e.stored_after, text("0"), "{stored:?}");
+        let now = still_opens(&lib).track(TRACK).unwrap().summary;
+        assert_eq!((now.color_id, now.color), (0, None), "{stored:?}");
+    }
+}
+
 /// A track whose id is not a number cannot be read back through the library
 /// reads, so it is refused `not_found` before upstream's writer opens the
 /// copy, with the copy's bytes as they were.

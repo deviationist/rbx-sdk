@@ -1,6 +1,9 @@
 [toolchain]
-# Pin lint and build behavior. Update this deliberately in its own validated
-# change; the MSRV lane in release.yml independently checks Cargo.toml's 1.85.
+# Pin lint and build behavior. The channel is upstream rbxport's at the pinned
+# tag (rbx-sdk's `pins` test checks it), and rb-cli copies this file from
+# rbx-sdk unchanged. No CI lane checks a minimum Rust version: each
+# repository's minimum is the `rust-version` its own Cargo.toml declares, if
+# any.
 channel = "1.99.0"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
