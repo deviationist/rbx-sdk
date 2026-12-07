@@ -16,12 +16,13 @@ use tempfile::TempDir;
 use super::edit::{RowSnapshot, TableDump};
 use super::model::{
     ColorChoice, LibraryInfo, LibraryOptions, LibraryProvenance, LocalTrackOutcome, LookupFailure,
-    PathCheckOptions, PathReport, PlaylistNode, TrackDetails, TrackOutcome, TrackPage,
+    MyTagCategory, PathCheckOptions, PathReport, PlaylistNode, TrackDetails, TrackOutcome,
+    TrackPage,
 };
 use super::open::{self, guard};
 use super::query::TrackQuery;
 use super::tracks::color_shown;
-use super::{edit, lookup, paths, playlists};
+use super::{edit, lookup, my_tags, paths, playlists};
 use crate::error::LibraryError;
 use crate::path_map::normalize;
 use crate::version::LIBRARY_SCHEMA_VERSION;
@@ -54,6 +55,9 @@ pub struct LibraryCopy {
     /// local path. Built on the first lookup; a row whose path is empty (or
     /// normalises to nothing) is not in it.
     by_library_path: OnceLock<HashMap<String, Vec<u32>>>,
+    /// The My Tag catalog, read on first use. A failed read is not kept:
+    /// the next use reads again.
+    my_tag_catalog: OnceLock<Vec<MyTagCategory>>,
     dir: TempDir,
 }
 
@@ -105,6 +109,7 @@ impl LibraryCopy {
             history_tree: OnceLock::new(),
             outline: OnceLock::new(),
             by_library_path: OnceLock::new(),
+            my_tag_catalog: OnceLock::new(),
             dir,
         })
     }
@@ -179,6 +184,17 @@ impl LibraryCopy {
             rows
         })?;
         Ok(self.by_library_path.get_or_init(|| built))
+    }
+
+    /// The My Tag catalog ([`Self::my_tags`]), read on first use and kept:
+    /// the copy does not change, so every later use, a track's
+    /// `my_tags` included, names the tags from the same read.
+    pub(super) fn my_tag_catalog(&self) -> Result<&[MyTagCategory], LibraryError> {
+        if let Some(built) = self.my_tag_catalog.get() {
+            return Ok(built);
+        }
+        let built = my_tags::catalog(&self.db)?;
+        Ok(self.my_tag_catalog.get_or_init(|| built))
     }
 
     /// The private temp folder this copy lives in. For tests: it proves the
@@ -332,6 +348,29 @@ impl LibraryCopy {
                 name: color_shown(&self.index, id),
             })
             .collect()
+    }
+
+    /// The My Tag catalog, for an edit form's My Tag list: the categories
+    /// in their order, each with its tags in theirs, every one with its id
+    /// and name as stored. Upstream's read
+    /// (`rbl_db::export_info::my_tags`), grouped as upstream's app groups
+    /// it for its Info tab: a row of `Attribute` 1 is a category, a row of
+    /// `Attribute` 0 a tag of the category its `ParentID` names; a deleted
+    /// row, a tag whose category is not listed and a row of any other
+    /// `Attribute` are left out. Categories and tags each go by `Seq`, a
+    /// tie by `ID`.
+    ///
+    /// Names are not unique, and nothing is merged: two tags of one name,
+    /// also in one category, are two entries with their own ids, as
+    /// upstream keeps them, and so are two categories of one name. An id
+    /// names one tag; a head that takes a tag by `<category>/<name>` finds
+    /// every entry with that category name and tag name, and refuses the
+    /// name when it finds none or more than one.
+    ///
+    /// A library with no live category, or without the `djmdMyTag` table,
+    /// gives an empty list. A read upstream fails is `Unreadable`.
+    pub fn my_tags(&self) -> Result<Vec<MyTagCategory>, LibraryError> {
+        self.my_tag_catalog().map(<[MyTagCategory]>::to_vec)
     }
 
     /// One live track's raw columns that its details do not show

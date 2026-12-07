@@ -7,7 +7,8 @@ covers; check a library: whether it is in use and whether its file is
 intact (*Library check*), and what an edit would find before it writes
 (*Write checks*); and give the lists an edit form and a file picker
 offer, which are what the edits accept: the key names, the colours, and
-whether a file's format is one an add imports (*Lists for an edit form*).
+whether a file's format is one an add imports, and the My Tag catalog,
+which also names each track's My Tags (*Lists for an edit form*).
 Read only.
 Feature `rekordbox`; the code is `crates/rbx-sdk/src/library/`, the JSON shape
 is in `json-shape.md` (*Library*). Phase 2 plan:
@@ -30,7 +31,8 @@ and `src/library/check.rs`, with the real process check in
 `tests/write_checks.rs` (feature `write`).
 The lists' are in `tests/library_lists.rs` and `src/library/importable.rs`,
 and their agreement with the edits in `tests/edit_track.rs` and
-`tests/edit_add.rs` (feature `write`).
+`tests/edit_add.rs` (feature `write`). The My Tag reads' are in
+`tests/library_my_tags.rs` and `src/library/my_tags.rs`.
 
 The library edits, adding a track to a library copy (`add_track`),
 editing one field of a track (`edit_track`) and removing tracks from the
@@ -899,10 +901,11 @@ Three reads give a head the choices its edit form and file picker offer,
 each agreeing with the edit it feeds, so a choice offered is never refused
 for being one the edit does not know: the key names and the format rule are
 the edits' own code, and every colour id is one the colour edit accepts
-(`tests/edit_track.rs` and `tests/edit_add.rs` pin all three). None needs
-the feature `write` or an `AccessMode`; the two on a `LibraryCopy` read the
-private copy (*The copy rule*), so they refuse the installed library as
-every read does.
+(`tests/edit_track.rs` and `tests/edit_add.rs` pin all three). A fourth,
+the My Tag catalog, gives a form its My Tags. None needs the feature
+`write` or an `AccessMode`; the three on a `LibraryCopy` read the private
+copy (*The copy rule*), so they refuse the installed library as every read
+does.
 
 **Key names: `LibraryCopy::key_names()`**, a list of names
 (`Result<Vec<String>, LibraryError>`). They are the names an edit of the
@@ -935,6 +938,45 @@ own name for the colour where it has one, and rekordbox's stock one
 (upstream's `rbl_db::COLOR_NAMES`, `Pink` for 1) where its row is missing,
 deleted, empty or NULL, or the table is not there. Nothing is read when it
 is called. A track's `color_id` is the id of its entry (0 for none).
+
+**My Tags: `LibraryCopy::my_tags()`**, the catalog, a list of categories
+(`Result<Vec<MyTagCategory>, LibraryError>`, each `{ schema_version, id,
+name, tags }`, each tag `{ id, name }`, `json-shape.md`, *Library*): the
+categories in their order, each with its tags in theirs, every id and name
+as stored. It is upstream's read (`rbl_db::export_info::my_tags`, every live
+`djmdMyTag` row), grouped as upstream's app groups it for its Info tab
+(`track_lookups`): a row of `Attribute` 1 is a category, a row of
+`Attribute` 0 a tag of the category its `ParentID` names. Categories go by
+`Seq`, a tie by `ID`; so do the tags within a category. A deleted row is
+left out, and so are a tag whose category is not listed (deleted, or none
+at all) and a row of any other `Attribute`. A NULL name is empty. A library
+with no live My Tag, or without the table, gives an empty list; a read
+upstream fails is `unreadable`. The catalog is read once per copy, on first
+use, and a track's tags are named from that read.
+
+Names are not unique, and nothing is merged. Two tags of one name, also in
+one category, are two entries with their own ids, as upstream keeps them
+and tells them apart by id; two categories can share a name too (rekordbox
+names each unused one `Empty Category`). An id names one tag. So a head that
+takes a tag by `<category>/<name>` resolves it through the catalog, every
+entry whose category name and tag name match, and refuses the name when it
+matches none or more than one; the id always works. The ids are the ones
+upstream's My Tag writer takes, which refuses any id that is not a live tag
+(a category's included).
+
+**A track's My Tags: `TrackDetails::my_tags`**, on every read of a track's
+details (`track`, `tracks_by_id`, the lookups by local path): a list of
+`{ id, name, category }`, `category` being the category's name. The ids are
+those of upstream's details read (`rbl_db::Library::track_details`, its
+`my_tags`: the `MyTagID` of each live `djmdSongMyTag` row of the track),
+the read upstream's app gives its Info tab, named through the catalog. Each
+tag is listed once, in the catalog's order (by category, then by tag), not
+in the order of the membership rows. A membership whose tag the catalog does
+not list (a deleted tag, say) is left out, so every tag a track shows is in
+the catalog under its category. A track with none has an empty list. When
+the catalog cannot be read, the track's details still come, with no My Tag,
+as upstream's details read leaves out the My Tags it cannot read;
+`my_tags()` reports the error.
 
 **Importable files: `is_importable(path)`**, a `bool`, on no library.
 Whether `add_track` imports a file of this format: upstream's own rule
@@ -1008,6 +1050,9 @@ caller's configuration, never in this repository.
   `active_loop` is true when a cue is the active memory loop (kind 4).
 - `playlists` on a track lists the plain and smart playlists that hold it,
   in tree order.
+- `my_tags` on a track lists its My Tags, in the catalog's order (*Lists
+  for an edit form*). JSON written before the field existed reads with it
+  empty.
 - The playlist and history trees (with their member ids and counts) are built
   on first use (`playlists()`, `histories()`), which is when a smart playlist
   is evaluated for them; `info()` and `tracks()` evaluate none. They return

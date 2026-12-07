@@ -1029,6 +1029,8 @@ fn expected_details(index: usize, t: &TrackSpec, map: &PathMap) -> TrackDetails 
         date_created: text(&t.date_created),
         cues: cues_of(t),
         playlists: playlists_of(index, t),
+        // The fixture's catalog has tags, but no track carries one.
+        my_tags: Vec::new(),
     }
 }
 

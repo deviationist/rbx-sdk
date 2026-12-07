@@ -66,9 +66,10 @@ pub use library::{add_track, delete_tracks, edit_track};
 pub use library::{
     apps_running, check_library, is_importable, library_in_use, write_checks, ColorChoice,
     FileCounts, FileExample, Holder, InUse, LibraryCheck, LibraryCopy, LibraryInfo, LibraryOptions,
-    LocalLookupFailure, LocalTrackOutcome, PairReport, PathCheckOptions, PathReport, PathState,
-    PlaylistNode, RunningApp, SearchField, SharedLocalPath, SortKey, TrackDetails, TrackOutcome,
-    TrackPage, TrackPath, TrackQuery, TrackSource, TrackSummary, UnmappedPrefix, WriteChecks,
+    LocalLookupFailure, LocalTrackOutcome, MyTag, MyTagCategory, MyTagRef, PairReport,
+    PathCheckOptions, PathReport, PathState, PlaylistNode, RunningApp, SearchField,
+    SharedLocalPath, SortKey, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackQuery,
+    TrackSource, TrackSummary, UnmappedPrefix, WriteChecks,
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{
