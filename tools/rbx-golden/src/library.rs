@@ -37,6 +37,7 @@ pub struct Source {
 
 /// `baselines/<upstream-tag>/library.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawBaseline")]
 pub struct LibraryBaseline {
     pub version: u32,
     pub sdk_version: String,
@@ -52,6 +53,84 @@ pub struct LibraryBaseline {
     pub tracks: BTreeMap<String, TrackDetails>,
     pub playlists: Vec<PlaylistNode>,
     pub histories: Vec<PlaylistNode>,
+    /// Which track keys added since `version: 1` the file holds, read from
+    /// its JSON (not written): a key missing from a track is what tells a
+    /// baseline written before the field, whose tracks read it as empty.
+    #[serde(skip)]
+    pub keys: TrackKeys,
+}
+
+/// Whether every track of a baseline file holds a key added since
+/// `version: 1`. A fresh read holds them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackKeys {
+    pub my_tags: bool,
+    pub artwork_path: bool,
+}
+
+impl Default for TrackKeys {
+    fn default() -> Self {
+        Self {
+            my_tags: true,
+            artwork_path: true,
+        }
+    }
+}
+
+/// A baseline as its file holds it, the tracks as raw JSON, so the keys
+/// they hold can be told before they are read as `TrackDetails`.
+#[derive(Deserialize)]
+struct RawBaseline {
+    version: u32,
+    sdk_version: String,
+    upstream_tag: String,
+    set: String,
+    created: String,
+    source: Source,
+    path_map: String,
+    info: LibraryInfo,
+    tracks: BTreeMap<String, Value>,
+    playlists: Vec<PlaylistNode>,
+    histories: Vec<PlaylistNode>,
+}
+
+impl TryFrom<RawBaseline> for LibraryBaseline {
+    type Error = String;
+
+    fn try_from(raw: RawBaseline) -> Result<Self, String> {
+        let every = |key: &str| {
+            raw.tracks
+                .values()
+                .all(|t| t.as_object().is_some_and(|o| o.contains_key(key)))
+        };
+        let keys = TrackKeys {
+            my_tags: every("my_tags"),
+            artwork_path: every("artwork_path"),
+        };
+        let tracks = raw
+            .tracks
+            .into_iter()
+            .map(|(id, value)| {
+                serde_json::from_value(value)
+                    .map(|d| (id.clone(), d))
+                    .map_err(|e| format!("track {id}: {e}"))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            version: raw.version,
+            sdk_version: raw.sdk_version,
+            upstream_tag: raw.upstream_tag,
+            set: raw.set,
+            created: raw.created,
+            source: raw.source,
+            path_map: raw.path_map,
+            info: raw.info,
+            tracks,
+            playlists: raw.playlists,
+            histories: raw.histories,
+            keys,
+        })
+    }
 }
 
 /// What one read of the library gave.
@@ -199,6 +278,7 @@ fn document(capture: Capture, source: Source, map: &PathMap) -> LibraryBaseline 
         tracks: capture.tracks,
         playlists: capture.playlists,
         histories: capture.histories,
+        keys: TrackKeys::default(),
     }
 }
 
@@ -379,19 +459,25 @@ fn predates_color_id(base: &LibraryBaseline) -> bool {
         .any(|d| d.summary.color_id == 0 && d.summary.color.is_some())
 }
 
-/// Whether the baseline may have been written before the SDK gave a
-/// track's `my_tags`: no track of it has a My Tag. A file without the key
-/// reads every track's as empty, and nothing tells it from a baseline of a
-/// library with no tagged track.
-fn may_predate_my_tags(base: &LibraryBaseline) -> bool {
-    base.tracks.values().all(|d| d.my_tags.is_empty())
+/// Whether the baseline was written before the SDK gave a track's
+/// `my_tags`: a track of its file has no such key (`TrackKeys`), and reads
+/// it as empty.
+fn predates_my_tags(base: &LibraryBaseline) -> bool {
+    !base.keys.my_tags
+}
+
+/// Whether the baseline was written before the SDK gave a track's
+/// `artwork_path`: a track of its file has no such key, and reads it as
+/// `None`.
+fn predates_artwork_path(base: &LibraryBaseline) -> bool {
+    !base.keys.artwork_path
 }
 
 /// Everything that differs between the baseline and a fresh read. `info.source`
 /// and `info.provenance` are what produced the read, not what it says, so they
 /// are not compared. Nor is a track's `mapped`, nor its `color_id` against a
-/// baseline written before it, nor its `my_tags` against a baseline with no
-/// My Tag (see `tracks` below).
+/// baseline written before it, nor its `my_tags` or `artwork_path` against
+/// a baseline written before them (see `tracks` below).
 pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     let mut out = Vec::new();
     // Everything in `info` but what produced the read (`source`, `provenance`),
@@ -426,12 +512,14 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     // both sides: such a file reads it as 0, which would report every
     // coloured track as CHANGED. The colour is then still compared, as
     // `color`.
-    // `my_tags` is compared too, but not against a baseline in which no
-    // track has a My Tag (`may_predate_my_tags`): a file written before the
-    // field reads every track's as empty, which would report every tagged
-    // track as CHANGED, and nothing tells it from a library with none.
+    // `my_tags` and `artwork_path` are compared too, but not against a
+    // baseline written before them (`predates_my_tags`,
+    // `predates_artwork_path`: a track of the file lacks the key): such a
+    // file reads every track's as empty, which would report every tagged
+    // track, or every track with artwork, as CHANGED.
     let without_color_id = predates_color_id(base);
-    let without_my_tags = may_predate_my_tags(base);
+    let without_my_tags = predates_my_tags(base);
+    let without_artwork_path = predates_artwork_path(base);
     let tracks = |m: &BTreeMap<String, TrackDetails>| -> BTreeMap<String, (String, Value)> {
         m.iter()
             .map(|(id, d)| {
@@ -443,6 +531,9 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
                     }
                     if without_my_tags {
                         o.remove("my_tags");
+                    }
+                    if without_artwork_path {
+                        o.remove("artwork_path");
                     }
                 }
                 (id.clone(), (d.summary.title.clone(), v))
@@ -931,7 +1022,7 @@ mod tests {
     /// the same library read now has its tags. That is no change, and a
     /// change beside it still is.
     #[test]
-    fn my_tags_are_not_compared_against_a_baseline_with_none() {
+    fn my_tags_are_not_compared_against_a_baseline_without_the_key() {
         // The baseline comes from JSON without the key, as an old file does.
         let mut value =
             serde_json::to_value(document(tagged(), src(), &PathMap::default())).unwrap();
@@ -939,7 +1030,7 @@ mod tests {
             d.as_object_mut().unwrap().remove("my_tags").unwrap();
         }
         let base: LibraryBaseline = serde_json::from_value(value).unwrap();
-        assert!(may_predate_my_tags(&base));
+        assert!(predates_my_tags(&base));
         assert!(
             diff(&base, &tagged()).is_empty(),
             "{:?}",
@@ -953,12 +1044,41 @@ mod tests {
         );
     }
 
+    /// A baseline whose tracks hold the key is compared on `my_tags`, also
+    /// when no track of it has a tag: a tag gained is a change.
+    #[test]
+    fn my_tags_are_compared_against_a_baseline_with_the_key_and_no_tag() {
+        let text = serde_json::to_string(&document(day(&[]), src(), &PathMap::default())).unwrap();
+        let base: LibraryBaseline = serde_json::from_str(&text).unwrap();
+        assert!(!predates_my_tags(&base));
+        assert!(diff(&base, &day(&[])).is_empty());
+        assert_eq!(
+            fields(&diff(&base, &tagged())),
+            [("track b (b)", "track.my_tags")]
+        );
+    }
+
+    /// One track without the key is enough: the file predates the field.
+    #[test]
+    fn one_track_without_a_key_marks_the_baseline_as_older() {
+        let mut value =
+            serde_json::to_value(document(with_artwork(), src(), &PathMap::default())).unwrap();
+        value["tracks"]["a"]
+            .as_object_mut()
+            .unwrap()
+            .remove("artwork_path")
+            .unwrap();
+        let base: LibraryBaseline = serde_json::from_value(value).unwrap();
+        assert!(predates_artwork_path(&base));
+        assert!(!predates_my_tags(&base));
+    }
+
     /// A baseline with a tagged track is compared on `my_tags`: a tag lost,
     /// gained or named otherwise is a change.
     #[test]
     fn my_tags_are_compared_against_a_baseline_with_a_tag() {
         let base = document(tagged(), src(), &PathMap::default());
-        assert!(!may_predate_my_tags(&base));
+        assert!(!predates_my_tags(&base));
         assert!(diff(&base, &tagged()).is_empty());
 
         let mut untagged = tagged();
@@ -972,6 +1092,69 @@ mod tests {
         assert_eq!(
             fields(&diff(&base, &renamed)),
             [("track b (b)", "track.my_tags")]
+        );
+    }
+
+    /// The library `day` reads with track b's artwork.
+    fn with_artwork() -> Capture {
+        let mut now = day(&[]);
+        now.tracks.get_mut("b").unwrap().artwork_path =
+            Some("/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png".into());
+        now
+    }
+
+    /// A baseline written before `artwork_path` reads every track's as
+    /// `None`; the same library read now has its artwork. That is no change,
+    /// and a change beside it still is.
+    #[test]
+    fn artwork_paths_are_not_compared_against_a_baseline_without_the_key() {
+        let mut value =
+            serde_json::to_value(document(with_artwork(), src(), &PathMap::default())).unwrap();
+        for d in value["tracks"].as_object_mut().unwrap().values_mut() {
+            d.as_object_mut().unwrap().remove("artwork_path").unwrap();
+        }
+        let base: LibraryBaseline = serde_json::from_value(value).unwrap();
+        assert!(predates_artwork_path(&base));
+        assert!(diff(&base, &with_artwork()).is_empty());
+        let mut retimed = with_artwork();
+        retimed.tracks.get_mut("b").unwrap().summary.bpm_x100 = Some(12_900);
+        assert_eq!(
+            fields(&diff(&base, &retimed)),
+            [("track b (b)", "track.bpm_x100")]
+        );
+    }
+
+    /// A baseline whose tracks hold the key, even with no artwork, is
+    /// compared on `artwork_path`: artwork gained is a change.
+    #[test]
+    fn artwork_paths_are_compared_against_a_baseline_with_the_key_and_none() {
+        let text = serde_json::to_string(&document(day(&[]), src(), &PathMap::default())).unwrap();
+        let base: LibraryBaseline = serde_json::from_str(&text).unwrap();
+        assert!(!predates_artwork_path(&base));
+        assert_eq!(
+            fields(&diff(&base, &with_artwork())),
+            [("track b (b)", "track.artwork_path")]
+        );
+    }
+
+    /// A baseline with artwork is compared on `artwork_path`: artwork lost,
+    /// gained or moved is a change.
+    #[test]
+    fn artwork_paths_are_compared_against_a_baseline_with_artwork() {
+        let base = document(with_artwork(), src(), &PathMap::default());
+        assert!(!predates_artwork_path(&base));
+        assert!(diff(&base, &with_artwork()).is_empty());
+        let mut cleared = with_artwork();
+        cleared.tracks.get_mut("b").unwrap().artwork_path = None;
+        assert_eq!(
+            fields(&diff(&base, &cleared)),
+            [("track b (b)", "track.artwork_path")]
+        );
+        let mut gained = with_artwork();
+        gained.tracks.get_mut("a").unwrap().artwork_path = Some("/PIONEER/Artwork/a.jpg".into());
+        assert_eq!(
+            fields(&diff(&base, &gained)),
+            [("track a (a)", "track.artwork_path")]
         );
     }
 

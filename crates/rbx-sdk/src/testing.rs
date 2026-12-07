@@ -1,6 +1,7 @@
 //! Generated audio, committed untagged fixtures, a WAV writer and a whole-file
 //! decode for tests (feature `test-support`). With the feature `rekordbox` it
-//! also has tagged fixtures, a raw ID3 builder and fixture libraries.
+//! also has tagged fixtures, a raw ID3 builder, fixture libraries and
+//! generated images.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -18,10 +19,14 @@ use crate::run::decode::decode_with;
 #[cfg(feature = "rekordbox")]
 pub mod id3_raw;
 #[cfg(feature = "rekordbox")]
+mod images;
+#[cfg(feature = "rekordbox")]
 mod library;
 #[cfg(feature = "rekordbox")]
 mod tagged;
 
+#[cfg(feature = "rekordbox")]
+pub use images::{jpeg_image, png_image};
 #[cfg(feature = "rekordbox")]
 pub use library::{
     fixture_library, fixture_sql, ids, installed_options_json, CueSpec, LibrarySpec, TrackSpec,

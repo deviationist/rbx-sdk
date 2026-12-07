@@ -49,7 +49,7 @@ mod model;
 mod options;
 pub mod path_map;
 mod run;
-#[cfg(any(test, feature = "write"))]
+#[cfg(any(test, feature = "rekordbox"))]
 mod sha256;
 #[cfg(feature = "rekordbox")]
 pub mod tags;
@@ -79,6 +79,11 @@ pub use library::{
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{share_check, ShareProblem, ShareReason};
+#[cfg(feature = "rekordbox")]
+pub use library::{
+    check_artwork_image, ArtworkFormat, ArtworkImage, ArtworkImageReason, ArtworkImageRefusal,
+    MAX_ARTWORK_BYTES,
+};
 #[cfg(feature = "rekordbox")]
 pub use library::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,

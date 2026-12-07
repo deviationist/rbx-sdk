@@ -21,6 +21,10 @@ crates/rbx-sdk/src/library/open.rs | open_flag | 4 | the same two OpenOptions bu
 crates/rbx-sdk/src/library/open.rs | permissions | 2 | mode 0600 on the copy and 0700 on its private temp folder
 crates/rbx-sdk/src/library/open.rs | tempfile | 1 | the private temp folder that holds the copy
 
+# The artwork image check: a read-only open of the image the caller names, with O_NONBLOCK on unix so a FIFO in its place never blocks it. Read, never written.
+crates/rbx-sdk/src/library/artwork_image.rs | open_options | 1 | the image check's read-only open (read(true) only; nothing is written, created or truncated)
+crates/rbx-sdk/src/library/artwork_image.rs | open_flags | 1 | O_NONBLOCK on that read-only open, so a FIFO never blocks the check
+
 # Test-support helpers: ship in the library but are only built with the test-support feature (or under test). They write generated fixtures into a folder the caller gives them.
 crates/rbx-sdk/src/testing.rs | fs_write | 1 | test-support helpers, only built with the test-support feature
 crates/rbx-sdk/src/testing.rs | file_create | 1 | test-support helpers, only built with the test-support feature

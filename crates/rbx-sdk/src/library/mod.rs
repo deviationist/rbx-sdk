@@ -25,6 +25,9 @@
 //! (`LibraryCopy::colors`), and whether `add_track` imports a file's format
 //! (`is_importable`). And the My Tag catalog (`LibraryCopy::my_tags`), which
 //! also names the tags each track's details carry (`TrackDetails::my_tags`).
+//! And the artwork: each track's details carry its artwork path
+//! (`TrackDetails::artwork_path`), and `check_artwork_image` makes the
+//! checks an artwork edit makes on its image, as a read (`artwork_image`).
 //!
 //! Feature `rekordbox`. The JSON shape is `docs/json-shape.md` (*Library*),
 //! the rules are `docs/library.md`. The module tree and the re-exports below
@@ -44,6 +47,7 @@
 //! `write`).
 
 mod apps;
+mod artwork_image;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use apps::stand_in as apps_stand_in;
 mod check;
@@ -66,6 +70,10 @@ mod share_check;
 mod tracks;
 
 pub use apps::apps_running;
+pub use artwork_image::{
+    check_artwork_image, ArtworkFormat, ArtworkImage, ArtworkImageReason, ArtworkImageRefusal,
+    MAX_ARTWORK_BYTES,
+};
 pub use check::check_library;
 pub use copy::LibraryCopy;
 #[cfg(feature = "write")]

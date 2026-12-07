@@ -16,6 +16,7 @@ mod read;
 #[cfg(feature = "write")]
 mod write;
 
+pub(crate) use artwork::sniff_mime;
 pub use fields::TagField;
 pub use key::{read_key, KeyWriteOptions};
 pub use model::{

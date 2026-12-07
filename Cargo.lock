@@ -1030,6 +1030,8 @@ dependencies = [
 name = "rbx-sdk"
 version = "0.11.0"
 dependencies = [
+ "image",
+ "libc",
  "lofty",
  "rbl-analysis",
  "rbl-anlz",

@@ -192,7 +192,10 @@ the member edits: the `op`s `add_tracks`, `remove_tracks` and `reorder`
 (new values of the `#[non_exhaustive]` enum), `before` and `after` as
 arrays of track ids for them, `already_in_playlist` (an add) and
 `not_in_playlist` (a remove, a reorder), absent for the other operations:
-additive, and the edit version stays 1.
+additive, and the edit version stays 1. The library surface then gained
+`artwork_path` on the track details (an additive field that details written
+before it read as `null`) and the artwork image check's `ArtworkImage` and
+`ArtworkImageRefusal` (new types): additive, and the library version stays 1.
 
 ## Tags
 
@@ -293,7 +296,7 @@ are in `library.md`.
 | track page | `total` (before offset and limit), `tracks` (track summaries) |
 | track summary | `schema_version`, `id`, `position` (the list's `#` column), `title`, `artist`, `album`, `genre`, `label`, `key`, `bpm`, `bpm_x100`, `duration_sec`, `rating`, `color` (name), `color_id` (an integer, 0 to 8: the id of the colour `color` names, the value an edit of `color` takes; 0 for none), `date_added`, `file_type` (a tag `format`), `file_size`, `file_name` (as stored), `library_path` (as the library resolves it on this machine), `local_path` (`library_path` through the path map), `mapped` (boolean, **absent** unless a path map is set: whether a pair matched `library_path`; also absent for a track whose library path is empty), `analysis` |
 | `analysis` | `analyzed`, `locked`, `has_analysis_file` (booleans) |
-| track details | every summary field, flattened in, then `album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`, `mix_name`, `comment`, `message`, `year`, `release_date`, `track_number`, `disc_number`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `play_count`, `date_created`, `cues`, `playlists`, `my_tags` (My Tag references, in the catalog's order; `[]` for none) |
+| track details | every summary field, flattened in, then `album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`, `mix_name`, `comment`, `message`, `year`, `release_date`, `track_number`, `disc_number`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `play_count`, `date_created`, `cues`, `playlists`, `my_tags` (My Tag references, in the catalog's order; `[]` for none), `artwork_path` (`ImagePath` as stored, share-relative; `null` for none) |
 | `cues` | `hot_cues`, `hot_letters` (`ABD`), `memory_cues`, `loops`, `active_loop` |
 | playlist reference | `id`, `name`, `path` (names from the root) |
 | My Tag reference | `id` (the tag's, as stored), `name` (the tag's), `category` (its category's name) |
@@ -302,13 +305,16 @@ are in `library.md`.
 | colour choice | `id` (an integer, 0 to 8: 0 is No Color), `name` (the colour's name as a track's `color` gives it; `null` for 0). `LibraryCopy::colors` gives a list of them, 0 first |
 | My Tag category | `schema_version`, `id` (as stored), `name` (as stored; `""` for none), `tags` (My Tags, in their order; `[]` for none). `LibraryCopy::my_tags` gives a list of them, in their order |
 | My Tag | `id` (as stored: what names the tag), `name` (as stored; `""` for none). Two tags can share a name, also in one category |
+| artwork image | `schema_version`, `path` (as given), `format` (`jpeg` \| `png`), `size` (bytes), `mtime_ns` (the file's modification time when read, nanoseconds since the Unix epoch, negative before it), `sha256` (64 lowercase hex digits), `width`, `height` (pixels). `check_artwork_image` gives it for an image it takes |
+| artwork image refusal | `reason` (`not_absolute` \| `not_jpeg_or_png` \| `not_a_file` \| `too_large` \| `wrong_signature` \| `undecodable` \| `unreadable`; the set may grow), `message`. `check_artwork_image` gives it for an image it refuses (`library.md`, *Artwork*) |
 
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
 absent, with two exceptions: `track_ids` (there only when asked for) and
 `mapped` (there only when a path map is set, and the track has a path).
 `mapped` is absent rather than `null` so that output without a path map
 has the keys SDK `0.2.0` wrote, plus `color_id` and, on the details,
-`my_tags` (added since). Both are optional fields, so the version stays 1.
+`my_tags` and `artwork_path` (added since). All are optional fields, so the
+version stays 1.
 Smart-playlist members depend on today's date.
 
 ```json
@@ -321,11 +327,22 @@ Smart-playlist members depend on today's date.
   "cues": { "hot_cues": 3, "hot_letters": "ABD", "memory_cues": 1, "loops": 1,
             "active_loop": true },
   "playlists": [{ "id": "900002", "name": "Warm-up", "path": ["Sets", "Warm-up"] }],
-  "my_tags": [{ "id": "71", "name": "Peak", "category": "Situation" }] }
+  "my_tags": [{ "id": "71", "name": "Peak", "category": "Situation" }],
+  "artwork_path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png" }
 ```
 
 (Abridged: a real outcome carries every field in the table. Read without a
 path map, the same track has no `mapped` key.)
+
+The artwork image check, an image it takes and one it refuses:
+
+```json
+{ "schema_version": 1, "path": "/srv/covers/click.png", "format": "png",
+  "size": 48213, "mtime_ns": 1796000000123456789, "sha256": "9f86d081…",
+  "width": 300, "height": 100 }
+{ "reason": "wrong_signature",
+  "message": "/srv/covers/click.jpg is named as a JPEG but does not start as one" }
+```
 
 The My Tag catalog, one category with two tags of one name:
 

@@ -172,6 +172,13 @@ pub struct TrackDetails {
     /// reports a read that fails.
     #[serde(default)]
     pub my_tags: Vec<MyTagRef>,
+    /// The track's artwork as the library stores it (`ImagePath`),
+    /// share-relative (`/PIONEER/Artwork/…/artwork.jpg`): upstream's
+    /// index's read, the one its app makes for its Artwork tab. `None` for
+    /// a track without (`NULL` or `""`). The file it names is not looked
+    /// at. JSON written before the field existed reads it as `None`.
+    #[serde(default)]
+    pub artwork_path: Option<String>,
 }
 
 /// A track's cues, counted.

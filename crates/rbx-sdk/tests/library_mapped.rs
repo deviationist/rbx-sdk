@@ -55,10 +55,11 @@ const SUMMARY_KEYS: [&str; 22] = [
 ];
 
 /// What track details add to the summary: the details row of
-/// `docs/json-shape.md` (*Library*), `my_tags` (added since, an additive
-/// field) included. Sorted.
-const DETAILS_KEYS: [&str; 20] = [
+/// `docs/json-shape.md` (*Library*), `my_tags` and `artwork_path` (added
+/// since, additive fields) included. Sorted.
+const DETAILS_KEYS: [&str; 21] = [
     "album_artist",
+    "artwork_path",
     "bit_depth",
     "bitrate_kbps",
     "comment",
