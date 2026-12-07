@@ -31,6 +31,10 @@
 //! are frozen by the contract release (path mapping, C0): slice F owns
 //! `tracks.rs` and `lookup.rs`, slice PC owns `paths.rs`.
 //!
+//! The share check (`share_check`) is the share guard of the writes that
+//! write into a copy's share folder, as a read: the folder, and each folder
+//! upstream writes through, is a plain folder (one listing and stats).
+//!
 //! `edit` holds the library edits, adding a track to a library copy
 //! (`add_track`), editing one field of a track (`edit_track`) and removing
 //! tracks from the collection (`delete_tracks`), each feature `write`, and
@@ -58,6 +62,7 @@ pub(crate) use open::{detect_installed, refuse_installed};
 mod paths;
 mod playlists;
 mod query;
+mod share_check;
 mod tracks;
 
 pub use apps::apps_running;
@@ -93,3 +98,4 @@ pub use model::{
     TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix, WriteChecks,
 };
 pub use query::{SearchField, SortKey, TrackQuery, TrackSource};
+pub use share_check::{share_check, ShareProblem, ShareReason};

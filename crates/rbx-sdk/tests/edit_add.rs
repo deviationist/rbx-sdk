@@ -730,6 +730,140 @@ fn a_link_or_a_file_under_the_share_is_refused() {
     }
 }
 
+/// An MP3 in the fixture's audio folder whose tags hold a PNG cover, so
+/// upstream's import files it under `share/PIONEER/Artwork/<b>/<uuid>/`.
+fn covered_mp3(lib: &Lib, name: &str) -> PathBuf {
+    use rbx_sdk::testing::{audio_fixture, tag_with_lofty, Fixture};
+    use rbx_sdk::TagField;
+    let local = audio_fixture(&lib.audio, Fixture::Mp3, name).unwrap();
+    tag_with_lofty(
+        &local,
+        &[(TagField::Title, "Covered")],
+        Some(&edit_common::decodable_png()),
+    )
+    .unwrap();
+    local
+}
+
+/// Links every name upstream can pick for an image's first folder
+/// (`000` to `fff`, lower-case hex) in `artwork` to `outside`.
+fn link_every_artwork_folder(artwork: &Path, outside: &Path) {
+    fs::create_dir_all(artwork).unwrap();
+    for n in 0..0x1000 {
+        std::os::unix::fs::symlink(outside, artwork.join(format!("{n:03x}"))).unwrap();
+    }
+}
+
+/// Upstream pin, why the share guard looks at `Artwork`'s three-character
+/// folders: upstream's own import files a file's embedded cover in
+/// `PIONEER/Artwork/<b>/<uuid>/`, `<b>` the first three characters of a
+/// UUID it picks in the call, and makes the folders with a
+/// `create_dir_all` that follows a link. With every such name a link to a
+/// folder outside the share, the cover lands outside.
+#[test]
+fn upstream_files_a_cover_through_a_linked_artwork_folder() {
+    let lib = library(&LibrarySpec::default());
+    let local = covered_mp3(&lib, "through.mp3");
+    let outside = lib.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    link_every_artwork_folder(&lib.share.join("PIONEER/Artwork"), &outside);
+    let location = rbl_db::LibraryLocation {
+        master_db: lib.master.clone(),
+        share_root: lib.share.clone(),
+        passphrase: FIXTURE_PASSPHRASE.into(),
+        is_real_install: false,
+    };
+    let mut writer =
+        rbl_db::write::Writer::open(location, lib.root.path().join("backups")).unwrap();
+    writer.disable_automatic_backups();
+    let id = writer.import_file(&local).unwrap();
+    drop(writer);
+    let art = lib.copy().row_snapshot(&id).unwrap().image_path.unwrap();
+    let uuid = art
+        .strip_prefix("/PIONEER/Artwork/")
+        .and_then(|rest| rest.split('/').nth(1))
+        .unwrap();
+    assert!(
+        outside.join(uuid).join("artwork.png").is_file(),
+        "the cover went through the link: {art}"
+    );
+}
+
+/// The share guard in front of the add: a link, a file or an upper-case
+/// link among `Artwork`'s three-character entries is refused
+/// `target_unsafe` before anything is written, and the link's target stays
+/// empty; with every name upstream could pick linked (the pin above, where
+/// upstream's own import writes through), the add is refused too. Other
+/// names are not looked at: the add goes ahead and files its cover in a
+/// plain folder.
+#[test]
+fn a_linked_artwork_folder_is_refused() {
+    let lib = library(&LibrarySpec::default());
+    let local = covered_mp3(&lib, "guarded.mp3");
+    let artwork = lib.share.join("PIONEER/Artwork");
+    let outside = lib.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir_all(&artwork).unwrap();
+    for case in ["3f2 link", "0a1 file", "ABC link"] {
+        let (name, kind) = case.split_once(' ').unwrap();
+        let at = artwork.join(name);
+        if kind == "link" {
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+        } else {
+            fs::write(&at, b"a file").unwrap();
+        }
+        let before = lib.state();
+        let r = refused(add_track(&lib.master, &local, &row_only(None)));
+        assert_eq!(
+            r.reason,
+            AddRefusalReason::TargetUnsafe,
+            "{case}: {}",
+            r.message
+        );
+        assert_eq!(
+            r.message,
+            format!(
+                "{} is not a plain folder (a link or a file): upstream files artwork in a \
+                 folder of that name, and nothing is written through it",
+                at.display()
+            ),
+            "{case}"
+        );
+        assert_eq!(lib.state(), before, "{case}");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{case}");
+        fs::remove_file(&at).unwrap();
+    }
+
+    // Every name upstream could pick, linked.
+    link_every_artwork_folder(&artwork, &outside);
+    let before = lib.state();
+    let r = refused(add_track(&lib.master, &local, &row_only(None)));
+    assert_eq!(r.reason, AddRefusalReason::TargetUnsafe, "{}", r.message);
+    assert!(r.message.contains("(and 4095 more)"), "{}", r.message);
+    assert_eq!(lib.state(), before);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    for n in 0..0x1000 {
+        fs::remove_file(artwork.join(format!("{n:03x}"))).unwrap();
+    }
+
+    // Names upstream never picks.
+    for name in ["misc", "abcd"] {
+        std::os::unix::fs::symlink(&outside, artwork.join(name)).unwrap();
+    }
+    let a = added(add_track(&lib.master, &local, &row_only(None)));
+    let art = a.artwork_path.unwrap();
+    let bucket = &art.strip_prefix("/PIONEER/Artwork/").unwrap()[..3];
+    assert!(
+        fs::symlink_metadata(artwork.join(bucket))
+            .unwrap()
+            .file_type()
+            .is_dir(),
+        "{art}"
+    );
+    assert!(lib.share.join(art.trim_start_matches('/')).is_file());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
 /// A path the import already holds as a row (added without a map), added
 /// again through a map: refused before the import, not a failure after it.
 #[test]

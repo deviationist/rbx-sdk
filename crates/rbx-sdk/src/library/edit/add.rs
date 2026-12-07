@@ -34,6 +34,7 @@ use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
 use crate::library::model::{LibraryOptions, RunningApp, WriteChecks};
 use crate::library::open::{self, guard};
+use crate::library::share_check::{share_check, ShareReason};
 use crate::model::{Mode, StepOutcome};
 use crate::path_map::{LibraryPathFor, PathMap};
 use crate::sha256::sha256_hex;
@@ -216,56 +217,19 @@ fn guard_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, St
 }
 
 /// Step 2: the target is a plain copy (the shared guard and the write
-/// checks), and its share folder is there. Gives the share folder and what
-/// the checks found.
+/// checks), then the share guard (`share_check`: the share folder, and each
+/// folder upstream writes through, the artwork's three-character folders
+/// among them). Gives the share folder and what the checks found.
 fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<(PathBuf, WriteChecks), Stop> {
     let found = guard_target(master_db, checks)?;
-    let share = folder_of(master_db).join("share");
-    match fs::symlink_metadata(&share) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        _ => {
-            return Err(refuse(
-                AddRefusalReason::ShareMissing,
-                format!(
-                    "{} is not a folder: make the library's share folder first",
-                    share.display()
-                ),
-            ))
-        }
-    }
-    plain_share_folders(&share)?;
+    let share = share_check(master_db).map_err(|p| {
+        let reason = match p.reason {
+            ShareReason::ShareMissing => AddRefusalReason::ShareMissing,
+            ShareReason::TargetUnsafe => AddRefusalReason::TargetUnsafe,
+        };
+        refuse(reason, p.message)
+    })?;
     Ok((share, found))
-}
-
-/// The share's folders an add writes under (`PIONEER`, `PIONEER/Artwork`,
-/// `PIONEER/USBANLZ`), where they exist, are plain folders: not a link,
-/// which upstream's import (the artwork) would write through, and not a
-/// file. One that does not exist is made later, under the share.
-fn plain_share_folders(share: &Path) -> Result<(), Stop> {
-    for name in ["PIONEER", "PIONEER/Artwork", "PIONEER/USBANLZ"] {
-        let at = share.join(name);
-        match fs::symlink_metadata(&at) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Ok(_) => {
-                return Err(refuse(
-                    AddRefusalReason::TargetUnsafe,
-                    format!(
-                        "{} is not a plain folder (a link or a file): nothing is written \
-                         through it",
-                        at.display()
-                    ),
-                ))
-            }
-            Err(e) => {
-                return Err(refuse(
-                    AddRefusalReason::TargetUnsafe,
-                    format!("{} cannot be read: {e}", at.display()),
-                ))
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The last name of a `/`-separated path.

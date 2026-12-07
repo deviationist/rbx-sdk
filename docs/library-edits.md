@@ -84,12 +84,23 @@ programs that have the file open), in this order, after read-only mode
 | `target_unsafe` | the target is not a plain copy the caller owns (step 2) |
 | `app_running` | tier 2: a program running. The message names each one found, and the programs that have the file open: "rekordbox is running on this machine and may have this library open, though no program of yours on this machine has it open now: quit it, or override the write checks" (`rekordbox's agent`, `rbxport` likewise; "rekordbox and rbxport are running ... quit them, ...") |
 
-And for an add alone, after the guard:
+And for a write into the share folder (an add), after the guard, **the
+share guard**: `share_check` (`library/share_check.rs`, built with
+`rekordbox`, which only lists and stats), the same code as the public read
+of that name (`library.md`, *Share check*), so a caller that checks first
+and the write cannot disagree:
 
 | Reason | When |
 |---|---|
 | `share_missing` | `<folder of master_db>/share` is not a folder (a symlink is not taken) |
 | `target_unsafe` | `share/PIONEER`, `share/PIONEER/Artwork` or `share/PIONEER/USBANLZ` exists and is not a plain folder (a link, which the import's artwork would be written through, or a file). One that does not exist is made later, under the share |
+| `target_unsafe` | an entry of `share/PIONEER/Artwork` whose name is three hexadecimal characters, in any letter case (`3f2`, `ABC`), is not a plain folder (a link, to anything or to nothing, or a file); or that folder cannot be listed. Upstream files an image (an add's embedded cover) in `PIONEER/Artwork/<b>/<uuid>/`, `<b>` the first three characters of a new UUID it picks inside its call, and makes the folders with a `create_dir_all` that follows a link: the SDK cannot know `<b>` first, so it checks every name upstream could pick. Any case, because on a case-insensitive file system `ABC` is the folder `abc`; a name is compared compatibility-normalised (NFKC) and lower-cased, so a name another file system may take for one of them is checked too. Other names (`misc`, `abcd`) are not looked at |
+
+The last row is new in SDK `0.12.0`: an add refuses a copy it took
+before when such an entry is a link or a file. The message names the first
+in name order and how many more there are: "`<share>/PIONEER/Artwork/3f2`
+is not a plain folder (a link or a file): upstream files artwork in a
+folder of that name, and nothing is written through it".
 
 **The add checks again** (steps 1 to 3, the same rules) just before
 upstream's writer opens the copy (its step 7): its analysis (step 6) can
@@ -204,6 +215,11 @@ first (`write_checks` gives what to show).
 - A thread counts as a program: on Linux the process list also has each
   thread under its own name, so a thread named `rbxport` or `rekordbox`
   refuses a write (the safe direction).
+- A link made in the share after the share guard's listing and before
+  upstream's call, by another program on the same copy (which the write
+  checks look for), and a mount point under the share: the guard is a
+  listing of what the share holds when it runs, and does not look for
+  mount points.
 
 ### A library synced from the machine rekordbox runs on
 
