@@ -1023,12 +1023,15 @@ fn create_refuses_a_parent_that_is_not_live_before_it_writes() {
 
 /// A create at an index is two transactions: the node, then upstream's move
 /// to the index. The move walks the parent's parents (`is_descendant`) and
-/// fails on a tree deeper than 256 levels and on one whose parents loop,
-/// after the first transaction committed: the create is an error, yet the
-/// node is in the library, last under its parent. Why `edit_playlist`
-/// names the node a failed create made (`library_changed: true`), and
-/// refuses an index under a parent whose parents loop. Without an index the
-/// same parents take the node in one transaction.
+/// fails after the first transaction committed: the create is an error, yet
+/// the node is in the library, last under its parent. It fails at 256 rows
+/// or more from the parent up (255 walk), on parents that loop, on a
+/// `ParentID` that is not text (NULL or a blob: it reads them as text), and
+/// when the update counter overflows between the two (one short of its
+/// maximum before). Why `edit_playlist` refuses an index under such a
+/// parent, its bound being upstream's 256, and names the node a failed
+/// create made (`library_changed: true`). Without an index the same parents
+/// take the node in one transaction.
 #[test]
 fn a_create_at_an_index_is_two_transactions() {
     use rbl_db::write::ATTRIBUTE_PLAYLIST;
@@ -1036,7 +1039,7 @@ fn a_create_at_an_index_is_two_transactions() {
     let lib = library(&LibrarySpec::default());
     let stamp = "'2026-01-01 00:00:00.000 +00:00'";
     let mut sql = String::from("BEGIN;\n");
-    for level in 1..=300_u32 {
+    for level in 1..=256_u32 {
         let parent = if level == 1 {
             "root".to_string()
         } else {
@@ -1051,22 +1054,48 @@ fn a_create_at_an_index_is_two_transactions() {
         )
         .unwrap();
     }
-    sql.push_str("UPDATE djmdPlaylist SET ParentID = '900004' WHERE ID = '900004';\nCOMMIT;\n");
+    writeln!(
+        sql,
+        "UPDATE djmdPlaylist SET ParentID = '900004' WHERE ID = '900004';
+         INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, UUID, \
+             rb_local_deleted, rb_local_usn, created_at, updated_at) VALUES \
+             ('700004', 7, 'D', 1, NULL, 'no-parent', 0, 1000, {stamp}, {stamp}), \
+             ('700005', 8, 'E', 1, X'726F6F74', 'blob-parent', 0, 1000, {stamp}, {stamp});
+         COMMIT;"
+    )
+    .unwrap();
     fixture_sql(&lib.master, &sql).unwrap();
 
-    for (parent, says) in [
-        ("600300", "cyclic or excessively deep playlist tree"),
-        ("900004", "cyclic or excessively deep playlist tree"),
+    // 255 rows from the parent up walk; the node goes to its index.
+    let mut w = writer(&lib);
+    let (walked, _) = w
+        .create_with_undo("Walks", "600255", ATTRIBUTE_PLAYLIST, Some(0))
+        .unwrap();
+    drop(w);
+    assert_eq!(kids(&lib, "600255")[0].0, walked);
+
+    // `true`: upstream's own refusal of a walk too deep or looping;
+    // `false`: its read of a `ParentID` that is not text.
+    for (parent, refused) in [
+        ("600256", true),
+        ("900004", true),
+        ("700004", false),
+        ("700005", false),
     ] {
         let before: Vec<String> = kids(&lib, parent).into_iter().map(|(id, _)| id).collect();
         let mut w = writer(&lib);
-        let Err(rbl_db::DbError::WriteRefused(message)) =
-            w.create_with_undo("Partial", parent, ATTRIBUTE_PLAYLIST, Some(0))
-        else {
+        let Err(e) = w.create_with_undo("Partial", parent, ATTRIBUTE_PLAYLIST, Some(0)) else {
             panic!("{parent}: the move did not fail");
         };
         drop(w);
-        assert_eq!(message, says, "{parent}");
+        let as_said = if refused {
+            matches!(&e, rbl_db::DbError::WriteRefused(m)
+                if m == "cyclic or excessively deep playlist tree")
+        } else {
+            matches!(&e, rbl_db::DbError::Sqlite(e)
+                if e.to_string().contains("Invalid column type"))
+        };
+        assert!(as_said, "{parent}: {e}");
         let after: Vec<String> = kids(&lib, parent).into_iter().map(|(id, _)| id).collect();
         assert_eq!(after.len(), before.len() + 1, "{parent}: the node is made");
         let made = after.last().unwrap();
@@ -1077,12 +1106,34 @@ fn a_create_at_an_index_is_two_transactions() {
         w.create_with_undo("Whole", parent, ATTRIBUTE_PLAYLIST, None)
             .unwrap();
     }
+
+    // The update counter one short of its maximum: the node takes the last
+    // USN, the move overflows.
+    fixture_sql(
+        &lib.master,
+        "UPDATE agentRegistry SET int_1 = 9223372036854775806 \
+         WHERE registry_id = 'localUpdateCount';",
+    )
+    .unwrap();
+    let before: Vec<String> = kids(&lib, "900001").into_iter().map(|(id, _)| id).collect();
+    let mut w = writer(&lib);
+    let Err(rbl_db::DbError::WriteRefused(message)) =
+        w.create_with_undo("Overflow", "900001", ATTRIBUTE_PLAYLIST, Some(0))
+    else {
+        panic!("the move did not overflow");
+    };
+    drop(w);
+    assert_eq!(message, "local update counter overflow");
+    let after: Vec<String> = kids(&lib, "900001").into_iter().map(|(id, _)| id).collect();
+    assert_eq!(after.len(), before.len() + 1, "the node is made");
+    assert_eq!(counter(&lib), i64::MAX);
 }
 
 /// `rename_with_undo`: one transaction that writes `Name`, `rb_local_usn`
 /// and `updated_at` and moves the counter, **also when the name is the
-/// same**: the SDK says `changed: false` and expects the row written. One
-/// row. Nothing else on the row or in any other table.
+/// same**. One row. Nothing else on the row or in any other table. A fact
+/// about the crate: `edit_playlist` does not call it for the name a node
+/// has, as upstream's app does not.
 #[test]
 fn rename_with_undo_always_writes_the_row() {
     let lib = library(&LibrarySpec::default());

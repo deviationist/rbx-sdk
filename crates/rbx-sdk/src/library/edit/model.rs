@@ -897,14 +897,16 @@ pub enum PlaylistChange {
     /// Creates a playlist or folder named `name` under `parent` (a folder;
     /// `None` is the top of the tree), at `index` among the parent's
     /// children counted from 0 (`None`, or an index past the last, puts it
-    /// last).
+    /// last). The name is one upstream's app sends: not empty, no control
+    /// character, no white space at either end.
     Create {
         name: String,
         parent: Option<String>,
         kind: NewPlaylistKind,
         index: Option<usize>,
     },
-    /// Renames a playlist, folder or intelligent playlist.
+    /// Renames a playlist, folder or intelligent playlist (the name as for
+    /// a create). The name it has already writes nothing.
     Rename { id: String, name: String },
     /// Deletes a playlist, folder or intelligent playlist, everything under
     /// it and every track entry of each. The tracks stay in the collection.
@@ -1010,13 +1012,14 @@ pub struct PlaylistEdited {
     /// renamed (with its new name), the one deleted (as it was).
     pub playlist: EditedPlaylist,
     /// Whether the tree changed: always for a create and a delete; for a
-    /// rename, whether the name differs. Upstream writes a rename's row
-    /// either way, so its `rb_local_usn` moves also when this is false.
+    /// rename, whether the name differs. A rename to the name the node has
+    /// is not called, so nothing is written (`rows` 0), as upstream's app
+    /// leaves it.
     pub changed: bool,
     /// The `djmdPlaylist` and `djmdSongPlaylist` rows written: a create's
     /// node, and with an index each of its parent's other children (all
-    /// numbered again); a rename's node; a delete's nodes and their track
-    /// entries.
+    /// numbered again); a rename's node (none for the name it has); a
+    /// delete's nodes and their track entries.
     pub rows: usize,
     /// A create: where the node is among its parent's children, from 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1060,10 +1063,12 @@ pub enum PlaylistRefusalReason {
     /// A create's parent is a playlist or an intelligent playlist, not a
     /// folder.
     WrongKind,
-    /// The tree is damaged where upstream's call would not survive it: a
-    /// delete whose walk of the nodes under it would never end, a create at
-    /// an index under a parent whose parents upstream's move cannot walk to
-    /// the top, a rename of a node whose name is not stored as text.
+    /// A name upstream's app never sends (empty, a control character,
+    /// white space at either end); or the tree is damaged where upstream's
+    /// call would not survive it: a delete whose walk of the nodes under it
+    /// would never end, a create at an index under a parent whose parents
+    /// upstream's move cannot walk to the top, a rename of a node whose name
+    /// is not stored as text.
     InvalidValue,
 }
 

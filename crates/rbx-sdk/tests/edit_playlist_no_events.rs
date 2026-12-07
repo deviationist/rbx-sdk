@@ -5,7 +5,8 @@
 //! folder that is watched (its private temp copies are elsewhere), and the
 //! share folder (with its artwork and analysis files) and the audio files
 //! not even opened. A change refused after the writer opened the copy
-//! (`wrong_kind`, `not_found`) does not modify `master.db`. Own binary on
+//! (`wrong_kind`, `not_found`), and a rename to the name the node has, do
+//! not modify `master.db`. Own binary on
 //! purpose (see `library_paths_no_open.rs`): the claim is about everything
 //! the process does while the watch is on. Keep it the only test here.
 //!
@@ -205,6 +206,7 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
         sunrise.clone(),
         outside.clone(),
     ];
+    // (the change, whether it is `edited`, whether it modifies the copy)
     let rounds = [
         (
             create(
@@ -214,17 +216,20 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
                 None,
             ),
             false,
+            false,
         ),
-        (rename("424242", "x"), false),
-        (changes[0].clone(), true),
-        (changes[1].clone(), true),
-        (changes[2].clone(), true),
+        (rename("424242", "x"), false, false),
+        (changes[0].clone(), true, true),
+        (changes[1].clone(), true, true),
+        // The name it has now: edited, nothing written.
+        (changes[1].clone(), true, false),
+        (changes[2].clone(), true, true),
         // Gone now: found nowhere, nothing written.
-        (delete(playlist::SETS), false),
+        (delete(playlist::SETS), false, false),
     ];
-    for (round, (change, writes)) in rounds.into_iter().enumerate() {
+    for (round, (change, edited, writes)) in rounds.into_iter().enumerate() {
         let outcome = edit_playlist(&lib.master, &change, &options);
-        if writes {
+        if edited {
             playlist_edited(outcome);
         } else {
             playlist_refused(outcome);

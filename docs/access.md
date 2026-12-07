@@ -102,7 +102,7 @@ check counts the calls.
   per imported item, one `E0425` per full-path call, naming those items) and
   nothing else; with `write` it must compile (the control). The probe names
   `write_key`, `swap_key`, `add_track`, `edit_track`, `delete_tracks` and
-  `edit_playlist`: six of each error. It
+  `edit_playlist`: one of each error per entry point. It
   also requires that `rbx-analyze` and `rbx-golden` do not
   turn `write` on, and that the add-track dev tool (`tools/rbx-addtrack`,
   never published; `library-edits.md`, *Test copies*) does: it is the one

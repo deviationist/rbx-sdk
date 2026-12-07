@@ -499,12 +499,22 @@ fn a_parent_that_is_not_a_live_folder_is_not_found() {
     assert_eq!(lib.state(), before);
 }
 
-/// Names are stored as given, as upstream stores them: empty, repeated,
-/// spaced, any script.
+/// A name upstream's app sends is stored as given: a sibling's name, any
+/// script, slashes, a long one. One it never sends is refused,
+/// `invalid_value`, for a create and a rename, with the copy's bytes as
+/// they were: empty, a control character (a line break, a tab, NUL, DEL),
+/// white space at either end (the app trims it).
 #[test]
-fn names_are_stored_as_given() {
+fn names_the_app_sends_are_stored_as_given_and_others_refused() {
     let lib = library(&LibrarySpec::default());
-    for name in ["", "Loose", "  padded  ", "Caf\u{e9} \u{1F3B5}", "a/b\\c"] {
+    let long = "Long ".repeat(200).trim_end().to_string();
+    for name in [
+        "Loose",
+        "Caf\u{e9} \u{1F3B5}",
+        "a/b\\c",
+        "In  side",
+        long.as_str(),
+    ] {
         let e = playlist_edited(edit_playlist(
             &lib.master,
             &create(name, None, NewPlaylistKind::Playlist, None),
@@ -518,6 +528,28 @@ fn names_are_stored_as_given() {
             Some(name)
         );
     }
+    let before = lib.state();
+    for (name, says) in [
+        ("", "is empty"),
+        ("two\nlines", "holds a control character"),
+        ("cr\r", "holds a control character"),
+        ("tab\there", "holds a control character"),
+        ("nul\0", "holds a control character"),
+        ("del\u{7f}", "holds a control character"),
+        (" padded", "begins or ends with white space"),
+        ("padded ", "begins or ends with white space"),
+        ("\u{a0}nbsp", "begins or ends with white space"),
+    ] {
+        for change in [
+            create(name, Some(playlist::SETS), NewPlaylistKind::Folder, Some(0)),
+            rename(playlist::LOOSE, name),
+        ] {
+            let r = playlist_refused(edit_playlist(&lib.master, &change, &playlist_granted()));
+            assert_eq!(r.reason, PlaylistRefusalReason::InvalidValue, "{name:?}");
+            assert!(r.message.contains(says), "{name:?}: {}", r.message);
+        }
+    }
+    assert_eq!(lib.state(), before, "nothing written");
 }
 
 /// A rename: the name, before and after; the reads show it, and the paths
@@ -589,39 +621,38 @@ fn a_rename_names_the_node_and_the_paths_under_it() {
         rows_by_id(&copy, "djmdPlaylist")[playlist::FAST]["SmartList"],
         rows[playlist::FAST]["SmartList"]
     );
-    // An empty name is stored as given too.
-    let e = playlist_edited(edit_playlist(
+    // An empty name is one upstream's app never sends.
+    let r = playlist_refused(edit_playlist(
         &lib.master,
         &rename(playlist::LOOSE, ""),
         &options,
     ));
-    assert_eq!(e.after, Some(PlaylistValue::Name(String::new())));
-    assert_eq!(node(&still_opens(&lib), playlist::LOOSE).unwrap().name, "");
+    assert_eq!(r.reason, PlaylistRefusalReason::InvalidValue);
 }
 
-/// A rename to the name the node has: `changed: false`, and the row is
-/// written all the same (its USN and the counter move), as upstream writes
-/// it.
+/// A rename to the name the node has is not called, as upstream's app
+/// calls nothing for it: `edited`, `changed: false`, `rows: 0`, and the
+/// copy's bytes as they were (upstream's crate would write the row: the
+/// pin `rename_with_undo_always_writes_the_row`).
 #[test]
-fn a_rename_to_the_same_name_still_writes_the_row() {
+fn a_rename_to_the_name_it_has_writes_nothing() {
     let lib = library(&LibrarySpec::default());
-    let start = lib.copy();
-    let usn_before = counter(&start);
-    let row = rows_by_id(&start, "djmdPlaylist")[playlist::LOOSE].clone();
+    let before = lib.state();
     let e = playlist_edited(edit_playlist(
         &lib.master,
         &rename(playlist::LOOSE, "Loose"),
         &playlist_granted(),
     ));
     assert!(!e.changed);
+    assert_eq!(e.before, Some(PlaylistValue::Name("Loose".into())));
     assert_eq!(e.before, e.after);
-    assert_eq!(e.rows, 1);
-    let copy = still_opens(&lib);
-    let now = &rows_by_id(&copy, "djmdPlaylist")[playlist::LOOSE];
-    assert_eq!(moved(&row, now), ["rb_local_usn", "updated_at"]);
-    let usn: i64 = now["rb_local_usn"].as_deref().unwrap().parse().unwrap();
-    assert!(usn > usn_before);
-    assert_eq!(counter(&copy), usn);
+    assert_eq!(e.rows, 0);
+    assert_eq!(
+        e.playlist,
+        edited_node(playlist::LOOSE, "Loose", PlaylistKind::Playlist, &["Loose"])
+    );
+    assert_eq!(lib.state(), before, "the copy's bytes are as they were");
+    still_opens(&lib);
 }
 
 /// A rename's node that is not a live node (not there, deleted, not a
@@ -900,14 +931,15 @@ fn a_delete_of_what_is_not_there_is_not_found() {
 
 /// A damaged tree: a folder that is its own parent (the reads show it at
 /// the top), a node under it, two folders each the other's parent (the
-/// reads cannot show them), and a folder with no `ParentID` (the reads show
-/// it at the top). Refused where upstream's call would not survive it, the
-/// copy's bytes as they were: a delete of the folder that is its own parent
-/// (upstream's walk of what is under it would never end), a create at an
-/// index under it or under the folder with no `ParentID` (upstream's move
-/// walks the parents and fails after making the node): `invalid_value`. A
-/// node the reads cannot show: `not_found`. The rest goes ahead: a rename,
-/// a create last, the delete of the node under it.
+/// reads cannot show them), a folder with no `ParentID` and one whose
+/// `ParentID` is a blob (the reads show both at the top). Refused where
+/// upstream's call would not survive it, the copy's bytes as they were: a
+/// delete of the folder that is its own parent (upstream's walk of what is
+/// under it would never end), a create at an index under it or under a
+/// folder whose `ParentID` is not text (upstream's move walks the parents
+/// and fails after making the node): `invalid_value`. A node the reads
+/// cannot show: `not_found`. The rest goes ahead: a rename, a create last,
+/// the delete of the node under it.
 #[test]
 fn a_damaged_tree_is_refused_where_upstream_would_not_survive_it() {
     let lib = library(&LibrarySpec::default());
@@ -921,7 +953,8 @@ fn a_damaged_tree_is_refused_where_upstream_would_not_survive_it() {
                  ('700001', 1, 'A', 1, '700002', 'loop-a', 0, 1000, {stamp}, {stamp}), \
                  ('700002', 1, 'B', 1, '700001', 'loop-b', 0, 1000, {stamp}, {stamp}), \
                  ('700003', 1, 'C', 0, '900004', 'loop-c', 0, 1000, {stamp}, {stamp}), \
-                 ('700004', 7, 'D', 1, NULL, 'no-parent', 0, 1000, {stamp}, {stamp});"
+                 ('700004', 7, 'D', 1, NULL, 'no-parent', 0, 1000, {stamp}, {stamp}), \
+                 ('700005', 8, 'E', 1, X'726F6F74', 'blob-parent', 0, 1000, {stamp}, {stamp});"
         ),
     );
     let before = lib.state();
@@ -946,7 +979,11 @@ fn a_damaged_tree_is_refused_where_upstream_would_not_survive_it() {
         ),
         (
             create("x", Some("700004"), NewPlaylistKind::Folder, Some(1)),
-            "its parents (700004) end at a row with no ParentID",
+            "its parents (700004) reach a row whose ParentID is not text",
+        ),
+        (
+            create("x", Some("700005"), NewPlaylistKind::Folder, Some(0)),
+            "its parents (700005) reach a row whose ParentID is not text",
         ),
     ] {
         let r = playlist_refused(edit_playlist(&lib.master, &change, &options));
@@ -1019,16 +1056,69 @@ fn a_damaged_tree_is_refused_where_upstream_would_not_survive_it() {
 }
 
 /// A create at an index is two upstream transactions: the node, then its
-/// move to the index. Under a folder deeper than upstream's walk goes (256
-/// levels) the move fails after the node is made: `failed`,
-/// `library_changed: true`, the outcome's `id` the node made, which the
-/// copy holds last under the parent; the copy still opens.
+/// move to the index. With the update counter one short of its maximum the
+/// first takes the last USN and the move overflows after the node is made:
+/// `failed`, `library_changed: true`, the outcome's `id` the node made,
+/// which the copy holds last under the parent; the copy still opens.
 #[test]
 fn a_create_whose_move_fails_names_the_node_it_made() {
     let lib = library(&LibrarySpec::default());
+    raw_sql(
+        &lib,
+        "UPDATE agentRegistry SET int_1 = 9223372036854775806 \
+         WHERE registry_id = 'localUpdateCount';",
+    );
+    let f = playlist_failed(edit_playlist(
+        &lib.master,
+        &create(
+            "Late",
+            Some(playlist::SETS),
+            NewPlaylistKind::Playlist,
+            Some(0),
+        ),
+        &playlist_granted(),
+    ));
+    assert!(f.library_changed);
+    assert_eq!(f.error.kind, ErrorKind::Internal);
+    assert_eq!(f.op, PlaylistOp::Create);
+    assert_eq!(f.parent.as_deref(), Some(playlist::SETS));
+    let made = f.id.clone().expect("the node made is named");
+    assert_eq!(
+        f.error.message,
+        format!(
+            "creating the playlist: upstream refused: local update counter overflow; the copy \
+             holds the new node `{made}`, last under `900001`, not at index 0: upstream made it, \
+             then failed to move it there (the create is partial)"
+        )
+    );
+    let copy = still_opens(&lib);
+    assert_eq!(
+        children(&copy, playlist::SETS),
+        [
+            (playlist::WARM_UP.to_string(), "1".to_string()),
+            (playlist::PEAK.into(), "2".into()),
+            (made.clone(), "3".into()),
+        ]
+    );
+    assert_eq!(node(&copy, &made).unwrap().name, "Late");
+    assert_eq!(
+        counter(&copy),
+        i64::MAX,
+        "the first transaction took the last USN"
+    );
+}
+
+/// A parent with 256 rows or more from it up (it included) is past what
+/// upstream's move walks: a create at an index under it would fail after
+/// the node is made, so it is refused, `invalid_value`, nothing written.
+/// 255 rows walk; without an index nothing is walked, and the same parent
+/// takes the node.
+#[test]
+fn a_parent_deeper_than_upstreams_walk_takes_no_index() {
+    let lib = library(&LibrarySpec::default());
     let stamp = "'2026-01-01 00:00:00.000 +00:00'";
     let mut sql = String::from("BEGIN;\n");
-    let depth = 300;
+    let depth = 256;
     for level in 1..=depth {
         let parent = if level == 1 {
             "root".to_string()
@@ -1044,59 +1134,46 @@ fn a_create_whose_move_fails_names_the_node_it_made() {
         )
         .unwrap();
     }
-    let deepest = format!("{}", 600_000 + depth);
-    for (n, id) in ["500001", "500002"].iter().enumerate() {
-        writeln!(
-            sql,
-            "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, UUID, \
-             rb_local_deleted, rb_local_usn, created_at, updated_at) VALUES \
-             ('{id}', {n}, 'Kid {n}', 0, '{deepest}', 'kid-{n}', 0, 1000, {stamp}, {stamp});"
-        )
-        .unwrap();
-    }
     sql.push_str("COMMIT;\n");
     raw_sql(&lib, &sql);
-    let start = still_opens(&lib);
-    assert_eq!(node(&start, &deepest).unwrap().path.len(), depth);
-
-    let f = playlist_failed(edit_playlist(
+    let deepest = format!("{}", 600_000 + depth);
+    let above = format!("{}", 600_000 + depth - 1);
+    assert_eq!(
+        node(&still_opens(&lib), &deepest).unwrap().path.len(),
+        depth
+    );
+    let before = lib.state();
+    let r = playlist_refused(edit_playlist(
         &lib.master,
         &create("Late", Some(&deepest), NewPlaylistKind::Playlist, Some(0)),
         &playlist_granted(),
     ));
-    assert!(f.library_changed);
-    assert_eq!(f.error.kind, ErrorKind::Internal);
-    assert_eq!(f.op, PlaylistOp::Create);
-    assert_eq!(f.parent.as_deref(), Some(deepest.as_str()));
-    let made = f.id.clone().expect("the node made is named");
-    assert!(
-        f.error
-            .message
-            .contains("cyclic or excessively deep playlist tree")
-            && f.error.message.contains(&format!(
-                "the copy holds the new node `{made}`, last under `{deepest}`, not at index 0"
-            ))
-            && f.error.message.contains("the create is partial"),
-        "{}",
-        f.error.message
-    );
-    let copy = still_opens(&lib);
     assert_eq!(
-        children(&copy, &deepest)
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>(),
-        ["500001", "500002", made.as_str()]
+        r.reason,
+        PlaylistRefusalReason::InvalidValue,
+        "{}",
+        r.message
     );
-    assert_eq!(node(&copy, &made).unwrap().name, "Late");
-    // Without an index it is one transaction: the same parent takes it.
+    assert!(
+        r.message
+            .contains("it and the rows above it number 256 or more"),
+        "{}",
+        r.message
+    );
+    assert_eq!(lib.state(), before, "nothing written");
     let e = playlist_edited(edit_playlist(
         &lib.master,
-        &create("Later", Some(&deepest), NewPlaylistKind::Playlist, None),
+        &create("Walks", Some(&above), NewPlaylistKind::Playlist, Some(0)),
         &playlist_granted(),
     ));
-    assert_eq!(e.index, Some(3));
-    assert_eq!(e.playlist.path.len(), depth + 1);
+    assert_eq!((e.index, e.playlist.path.len()), (Some(0), depth));
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &create("Last", Some(&deepest), NewPlaylistKind::Playlist, None),
+        &playlist_granted(),
+    ));
+    assert_eq!((e.index, e.playlist.path.len()), (Some(0), depth + 1));
+    still_opens(&lib);
 }
 
 /// An error from upstream's call itself (step 7), end to end: an update

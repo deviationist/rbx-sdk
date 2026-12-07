@@ -534,7 +534,7 @@
     "playlist_failed_partial_create": {
       "error": {
         "kind": "internal",
-        "message": "creating the playlist: upstream refused: cyclic or excessively deep playlist tree; the copy holds the new node `88`, last under `12`, not at index 0: upstream made it, then failed to move it there (the create is partial)"
+        "message": "creating the playlist: upstream refused: local update counter overflow; the copy holds the new node `88`, last under `12`, not at index 0: upstream made it, then failed to move it there (the create is partial)"
       },
       "id": "88",
       "library_changed": true,
@@ -603,7 +603,7 @@
           "Warm-up"
         ]
       },
-      "rows": 1,
+      "rows": 0,
       "schema_version": 1,
       "status": "edited"
     },

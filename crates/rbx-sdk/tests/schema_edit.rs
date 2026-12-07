@@ -297,14 +297,14 @@ fn playlist_created() -> PlaylistEdited {
 }
 
 /// A rename to the name the playlist had, with the write checks
-/// overridden: not changed, the row written.
+/// overridden: not changed, not called, nothing written.
 fn playlist_renamed_unchanged() -> PlaylistEdited {
     PlaylistEdited {
         schema_version: EDIT_SCHEMA_VERSION,
         op: PlaylistOp::Rename,
         playlist: warm_up(),
         changed: false,
-        rows: 1,
+        rows: 0,
         index: None,
         before: Some(PlaylistValue::Name("Warm-up".into())),
         after: Some(PlaylistValue::Name("Warm-up".into())),
@@ -567,10 +567,10 @@ fn built() -> Value {
                 parent: Some("12".into()),
                 error: ErrorInfo {
                     kind: ErrorKind::Internal,
-                    message: "creating the playlist: upstream refused: cyclic or excessively \
-                              deep playlist tree; the copy holds the new node `88`, last under \
-                              `12`, not at index 0: upstream made it, then failed to move it \
-                              there (the create is partial)"
+                    message: "creating the playlist: upstream refused: local update counter \
+                              overflow; the copy holds the new node `88`, last under `12`, not \
+                              at index 0: upstream made it, then failed to move it there (the \
+                              create is partial)"
                         .into(),
                 },
                 library_changed: true,

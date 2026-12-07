@@ -682,8 +682,8 @@ the Rust enum is `#[non_exhaustive]`).
 | `schema_version` | integer | `1` |
 | `op` | string | `create`, `rename` or `delete` |
 | `playlist` | object | `{ id, name, kind, path }`, as the library reads give it (`kind` `folder`, `playlist` or `smart`; `path` the names from the top, this one last): the node made, the node renamed (its new name), the node deleted (as it was) |
-| `changed` | bool | the tree changed: always for a create and a delete; for a rename, whether the name differs. Upstream writes a rename's row either way, so its `rb_local_usn` moves also when this is `false` (`library-edits.md`, *Playlists*) |
-| `rows` | integer | the rows written: a create's node, and with an index each of its parent's other children; a rename's node; a delete's nodes and their track entries |
+| `changed` | bool | the tree changed: always for a create and a delete; for a rename, whether the name differs. A rename to the name the node has is not called, as upstream's app does not call it: nothing is written (`library-edits.md`, *Playlists*) |
+| `rows` | integer | the rows written: a create's node, and with an index each of its parent's other children; a rename's node (0 for the name it has); a delete's nodes and their track entries |
 | `index` | integer, absent | a create: where the node is among its parent's children, from 0 |
 | `before`, `after` | string, absent | a rename: the name before and after |
 | `removed` | array, absent | a delete: `{ id, name, kind, path, track_count }` for the node and every node under it, in the order of the tree, the node first. `track_count` is the track entries it held, each taken out with it (a track in it twice counts twice; a folder and an intelligent playlist hold none). The tracks stay in the collection |
@@ -701,7 +701,7 @@ the Rust enum is `#[non_exhaustive]`).
               { "id": "57", "name": "Fast", "kind": "smart", "path": ["Sets", "Fast"], "track_count": 0 }],
   "overridden_checks": null }
 { "status": "failed", "schema_version": 1, "op": "create", "id": "88", "parent": "12",
-  "error": { "kind": "internal", "message": "creating the playlist: upstream refused: cyclic or excessively deep playlist tree; the copy holds the new node `88`, last under `12`, not at index 0: upstream made it, then failed to move it there (the create is partial)" },
+  "error": { "kind": "internal", "message": "creating the playlist: upstream refused: local update counter overflow; the copy holds the new node `88`, last under `12`, not at index 0: upstream made it, then failed to move it there (the create is partial)" },
   "library_changed": true }
 ```
 

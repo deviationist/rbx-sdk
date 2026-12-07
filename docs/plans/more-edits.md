@@ -175,7 +175,7 @@ it (`library-undo.md`, *Audit*).
 |---|---|---|---|---|
 | Create a playlist or folder | `create_with_undo(name, parent, attribute, index)` `:1157` → `create_node` `:1108`, then `move_to` `:1441` when an index is given | a new `djmdPlaylist` row (new id, `UUID`, `Seq` one past the parent's highest, `Attribute` 0 or 1, `ImagePath` NULL); with an index, `Seq` of every child of the parent, one USN each | a parent that is not a live node (`no playlist or folder <parent>`); an attribute other than 0 or 1 | always a new row |
 | Rename | `rename_with_undo(id, name)` `:1395` → `rename` `:1390` → `touch` `:5631` | `Name` | a node that is not live: its first read fails with SQLite's "no rows" (not a `WriteRefused`) | yes: `touch` always writes |
-| Delete | `delete_playlist_with_undo(id)` `:1662` → `tombstone_subtree` `:6422` | the node, every node under it and every live `djmdSongPlaylist` row of each: `rb_local_deleted = 1`, one USN each. The parent's other children keep their `Seq` | `no playlist or folder <id>` | always |
+| Delete | `delete_playlist_with_undo(id)` `:1662` → `tombstone_subtree` `:6422` | the node, every node under it and every live `djmdSongPlaylist` row of each: `rb_local_deleted = 1`; per node, its live entries take one USN together, then the node the next (pinned). The parent's other children keep their `Seq` | `no playlist or folder <id>` | always |
 | Add tracks | `add_tracks_with_undo(id, tracks, allow_duplicates)` `:2606` → `add_tracks_allowing` `:1767` | new `djmdSongPlaylist` rows at the end, numbered on from the last; a track already there is passed over unless `allow_duplicates` | `no playlist <id>`; an intelligent playlist (`refuse_if_smart` `:6790`); a track that is not live, which refuses the whole call (`:1810`) | no: nothing to add writes nothing |
 | Remove tracks | `remove_tracks_with_undo(id, tracks)` `:2525` → `remove_tracks` `:2497` | every live row of each track in the playlist (a second copy too) tombstoned, then the rest numbered 1..n, only the rows whose number moves (`renumber` `:7067`) | an intelligent playlist | no: nothing found writes nothing |
 | Reorder | `reorder_with_undo(id, order)` `:2913` → `reorder` `:2870` | the tracks named first, in the order given, then the rest in their order; every member's `TrackNo` rewritten, one USN each | an intelligent playlist | yes: every row, also those whose number stays |
@@ -187,7 +187,9 @@ it (`library-undo.md`, *Audit*).
   "not intelligent" only); an order that names a track twice (it is written
   twice and the numbering gets a gap); a playlist that holds a track twice
   (`reorder` updates by track id, so both rows get the same number,
-  `:2898-2901`); an empty or repeated name.
+  `:2898-2901`); a name the app never sends (empty, a control character,
+  white space at either end: its rename field trims, takes an empty name as
+  a cancel and is one line; its creates use fixed names).
 - **Two transactions**: a create at an index is `create_node` and then
   `move_to` (`:1168-1170`); a failure in the second leaves the new node at
   the end.
@@ -604,20 +606,24 @@ counts it, and `None` puts the node last. The type is `PlaylistChange`, not
 
 | Change | Upstream call | The SDK refuses first | Upstream's refusals (pinned) | The read-back |
 |---|---|---|---|---|
-| `Create` | `create_with_undo` | a parent that is not a live folder: `not_found`, or `wrong_kind` for a playlist or an intelligent playlist | `no playlist or folder <parent>` | one node more under the parent, of the kind asked, named as given, at `index` (or last); every other node as it was, by id, name, parent and order; no membership changed |
-| `Rename` | `rename_with_undo` | a node that is not live: `not_found` | — | the node's name; nothing else in the tree |
+| `Create` | `create_with_undo` | a parent that is not a live folder: `not_found`, or `wrong_kind` for a playlist or an intelligent playlist; a name the app never sends: `invalid_value` | `no playlist or folder <parent>` | one node more under the parent, of the kind asked, named as given, at `index` (or last); every other node as it was, by id, name, parent and order; no membership changed |
+| `Rename` | `rename_with_undo` | a node that is not live: `not_found`; a name the app never sends: `invalid_value`. The name the node has: not called (as the app) | — | the node's name; nothing else in the tree |
 | `Delete` | `delete_playlist_with_undo` | a node that is not live: `not_found` | `no playlist or folder <id>` | the node and every node under it gone, their memberships gone, the other nodes as they were (siblings keep their `Seq`), the live track count unchanged |
 | `AddTracks` | `add_tracks_with_undo` | no tracks: `failed`, `invalid_options`; a target that is not live (`not_found`) or not a playlist (`wrong_kind`, a folder); a track id not in its decimal spelling or not a live track: `not_found`, naming them, and nothing is added, as upstream refuses the whole call | an intelligent playlist (`refuse_if_smart`'s message): `wrong_kind` | the members before, then the tracks added, numbered on from the last; a track already there passed over unless `allow_duplicates` |
 | `RemoveTracks` | `remove_tracks_with_undo` | no tracks: `invalid_options`; a target that is not live or not a playlist | as above | the members before less every row of those tracks, in their order, numbered 1..n; ids not in the playlist in `not_in_playlist` (upstream passes them over) |
 | `Reorder` | `reorder_with_undo` | a target that is not live or not a playlist; an order that names a track twice, or a playlist that holds a track twice: `invalid_value` (upstream would number them wrongly) | as above | the tracks named first in the order given, then the rest in their order, numbered 1..n; ids not in the playlist in `not_in_playlist` |
 
-- `rename` and `reorder` write on no change (*What "unchanged" means*):
-  `changed: false`, and the read-back expects the rows written. An add with
-  nothing new and a remove with nothing found write nothing.
+- `reorder` writes on no change (*What "unchanged" means*): `changed:
+  false`, and the read-back expects the rows written. A rename to the name
+  the node has is not called, as upstream's app does not call it (its
+  rename field takes it as a cancel): `changed: false`, `rows: 0`, nothing
+  written (S4's review). An add with nothing new and a remove with nothing
+  found write nothing.
 - A create at an index is two upstream transactions: a failure in the
   second is `failed`, `library_changed: true`.
-- Names are stored as given, as upstream stores them (an empty or repeated
-  name included); rb refuses an empty name itself.
+- A name upstream's app never sends is refused, `invalid_value`: empty, a
+  control character (C0 or DEL), white space at either end. A repeated or
+  long name is stored as given, as the app stores it (S4's review).
 - Every refusal, as for the other writes, comes before step 7.
 
 **Outcome**: `status` `edited` with `op`:
@@ -669,8 +675,8 @@ rb library playlist reorder [OPTIONS] <PLAYLIST> (<TRACK>... | --local-path <PAT
   as I3's) for a left-out `<PLAYLIST>` is a follow-up.
 - `--dry-run`: reads the tree and the members through a private copy and
   says what the change would do: `would create playlist "Warm-up" under
-  Sets at 3`; `would rename "Old" to "New"` (or `unchanged (written
-  again)`); `would delete folder "Sets": 2 playlists, 14 entries; the
+  Sets at 3`; `would rename "Old" to "New"` (or `unchanged`, nothing
+  written); `would delete folder "Sets": 2 playlists, 14 entries; the
   tracks stay in the collection`; `would add 3 (2 already in it)`; `would
   remove 2 (1 not in it)`; the new order. Each SDK refusal the reads can
   foresee is `would refuse (<reason>)`. JSON: rb's dry-run shape, as edit's
@@ -695,7 +701,7 @@ rb library playlist reorder [OPTIONS] <PLAYLIST> (<TRACK>... | --local-path <PAT
 | `edit_track`, `analysis_lock` | the track's `Analysed` (bit 7), `rb_local_usn`, `updated_at`; the counter | every other column and row; the share folder; every audio file |
 | `edit_my_tags` | the track's `djmdSongMyTag` rows (new, tombstoned); the counter | `djmdMyTag`; `djmdContent`; other tracks' memberships; the share folder; every audio file |
 | `edit_playlist`, create | one new `djmdPlaylist` row; with an index, `Seq`, `rb_local_usn`, `updated_at` of the parent's other children; the counter | every other row and table; the share folder; every audio file |
-| rename | the node's `Name`, `rb_local_usn`, `updated_at`; the counter | as above |
+| rename | the node's `Name`, `rb_local_usn`, `updated_at`; the counter (nothing for the name the node has) | as above |
 | delete | `rb_local_deleted`, `rb_local_usn`, `updated_at` of the node, the nodes under it and their live `djmdSongPlaylist` rows; the counter | `djmdContent`; other nodes and their members; as above |
 | add tracks | new `djmdSongPlaylist` rows of that playlist; the counter | the playlist's other rows; as above |
 | remove tracks | the tracks' rows in that playlist (tombstoned); `TrackNo`, `rb_local_usn`, `updated_at` of its members whose number moves; the counter | other playlists; as above |
@@ -713,7 +719,7 @@ and the share folder by SHA-256 before and after.
 | The lock | set and clear on a fixture track whose `Analysed` has other bits set (kept); the same value again: `changed: false`, the row written once; `2`, `yes`: `invalid_value`, nothing written |
 | My Tags | Replace, Add and Remove with the fixture's Situation tags; the same set again: no row, the counter unchanged; an unknown id, a category id and a deleted tag on each operation: `invalid_value` with upstream's message, the copy's SHA-256 unchanged; other tracks' memberships unchanged; `TrackNo` continues per tag |
 | My Tag reads | the catalog in upstream's order; two tags with one name both listed; `TrackDetails.my_tags` |
-| Playlist tree | create a playlist and a folder at the top and in a folder, at an index (siblings renumbered) and last; a playlist or intelligent playlist as the parent: `wrong_kind`; a missing parent: `not_found`; rename, and rename to the same name (`changed: false`, written); delete a playlist with members, and a folder with a nested playlist: all tombstoned, the tracks live, the siblings' `Seq` kept |
+| Playlist tree | create a playlist and a folder at the top and in a folder, at an index (siblings renumbered) and last; a playlist or intelligent playlist as the parent: `wrong_kind`; a missing parent: `not_found`; rename, and rename to the same name (`changed: false`, not written); delete a playlist with members, and a folder with a nested playlist: all tombstoned, the tracks live, the siblings' `Seq` kept |
 | Members | add (at the end; already there passed over; with `allow_duplicates` added again; a track not live refuses the whole call; a folder or intelligent playlist refused); remove (every copy; renumbered; an id not in it in `not_in_playlist`); reorder (a partial order; a repeated id and a playlist with a track twice refused; the same order: `changed: false`, written) |
 | Write checks | each new call: `not_at_rest` and `app_running` without the override, written with it (`tests/write_checks.rs`) |
 | In use, still opens | each new call: each sidecar file refuses with no write event; after every write the copy reopens, passes `quick_check` and reads back |
@@ -1137,10 +1143,11 @@ S3 and S4 are built.
    a second cue on a pad: the crate writes them, upstream's app never sends
    them. The SDK refuses each before the call, and a pin test shows the
    crate would write it, so an upstream that adds its own check shows up.
-2. **Calls that always write.** The lock, a rename, a reorder, an artwork
-   clear, Reload Tag and three cue edits move the row's USN on no change, so
+2. **Calls that always write.** The lock, a reorder, an artwork clear,
+   Reload Tag and three cue edits move the row's USN on no change, so
    rekordbox's sync sees a change. The SDK says `changed: false` and the docs
-   and rb say the row was written again.
+   and rb say the row was written again. A rename would too, but upstream's
+   app does not call it for the name a node has, and neither does the SDK.
 3. **Two-transaction calls.** A create at an index and a loop are two
    upstream transactions; a failure between them leaves a partial edit
    (`library_changed: true`: discard the copy).
@@ -1185,8 +1192,8 @@ may change any before its slice starts.
 | My Tags' home | Its own call, `edit_my_tags`, with upstream's three operations | A set, not a value; `update_my_tags_with_undo` is upstream's one call for all three |
 | Playlists' home | One call, `edit_playlist`, with a change enum | One guard, one read-back framework, one write-site file, one probe entry |
 | Artwork's home (cycle 2) | A field of `edit_track` (`artwork`), the image path its value | One track per call, as upstream's app files the image per track; one output stream in rb; the share checks and the file read-back in a module of their own |
-| Calls upstream always writes | Called anyway; `changed` says whether the value changed; the read-back expects the row written | Skipping would be a rule upstream does not have |
-| Checks where the crate writes what the app never sends | Refused first: a parent that is not a folder, a target that is not a playlist, a repeated or doubled track in a reorder; in cycle 3 a taken pad | The crate would write a tree, a numbering or a pad rekordbox never makes; the same footing as `color` 0 to 8 |
+| Calls upstream always writes | Called anyway; `changed` says whether the value changed; the read-back expects the row written. But a rename to the name the node has: not called (S4's review) | Skipping would be a rule upstream does not have; upstream's app does have it for a rename |
+| Checks where the crate writes what the app never sends | Refused first: a parent that is not a folder, a name the app never sends, a target that is not a playlist, a repeated or doubled track in a reorder; in cycle 3 a taken pad | The crate would write a tree, a numbering or a pad rekordbox never makes; the same footing as `color` 0 to 8 |
 | A track not live in an add | The whole call refused, naming the ids | Upstream refuses the whole call (`write.rs:1810`) |
 | The My Tag comment preference | Not taken | The app's preference; upstream's automation leaves the comment |
 | The cue panel's 20 ms and ten-cue rules (cycle 3) | Not taken; the taken-pad refusal is | The pad refusal keeps the library whole; the others are the panel's policy. Revisited when cycle 3 is planned |

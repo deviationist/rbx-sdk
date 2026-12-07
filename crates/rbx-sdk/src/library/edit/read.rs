@@ -4,11 +4,11 @@
 //! before and after its write (one column as stored, the key names, which
 //! `LibraryCopy::key_names` gives too), what a delete reads before and
 //! after (the raw row, the playlist entries of a track and of a playlist),
-//! and what a playlist edit reads (the tree's rows, a node's children, the
-//! entries' marks, the tree as the reads show it). The copy's queries run
-//! on its own read-only connection; an edit's or a delete's before and
-//! after run on upstream's writer's connection, between its writes. Every
-//! query only selects; nothing here writes.
+//! and what a playlist edit reads (the tree's rows, a node's children, a
+//! playlist's entry rows, the entries' marks, the tree as the reads show
+//! it). The copy's queries run on its own read-only connection; an edit's
+//! or a delete's before and after run on upstream's writer's connection,
+//! between its writes. Every query only selects; nothing here writes.
 
 use super::model::{FieldValue, RowSnapshot, TableDump};
 use super::names::{KeyRow, LibraryKeys};
@@ -358,16 +358,19 @@ pub(crate) struct NodeRow {
     pub live: bool,
     pub seq: Option<String>,
     pub name: Option<String>,
-    /// SQLite's type of `Name` (`text`, `null`, `integer`, ...).
+    /// SQLite's type of `Name` (`text`, `null`, `blob`, ...).
     pub name_type: Option<String>,
     pub attribute: Option<String>,
     pub parent: Option<String>,
+    /// SQLite's type of `ParentID` (`text`, `null`, `blob`, ...).
+    pub parent_type: Option<String>,
     pub deleted: Option<String>,
     pub usn: Option<String>,
     pub updated_at: Option<String>,
-    /// `ImagePath`, `SmartList`, `UUID`, `rb_data_status`,
-    /// `rb_local_data_status`, `rb_local_synced`, `usn`, `created_at`: what
-    /// no rename, renumbering or delete writes.
+    pub image_path: Option<String>,
+    pub smart_list: Option<String>,
+    /// `UUID`, `rb_data_status`, `rb_local_data_status`, `rb_local_synced`,
+    /// `usn`, `created_at`: what no rename, renumbering or delete writes.
     pub rest: Vec<Option<String>>,
 }
 
@@ -382,14 +385,14 @@ pub(crate) fn tree_rows(
         lib.connection(),
         "SELECT CAST(ID AS TEXT), CAST(rb_local_deleted = 0 AS TEXT), CAST(Seq AS TEXT), \
                 CAST(Name AS TEXT), typeof(Name), CAST(Attribute AS TEXT), \
-                CAST(ParentID AS TEXT), CAST(rb_local_deleted AS TEXT), \
+                CAST(ParentID AS TEXT), typeof(ParentID), CAST(rb_local_deleted AS TEXT), \
                 CAST(rb_local_usn AS TEXT), CAST(updated_at AS TEXT), CAST(ImagePath AS TEXT), \
                 CAST(SmartList AS TEXT), CAST(UUID AS TEXT), CAST(rb_data_status AS TEXT), \
                 CAST(rb_local_data_status AS TEXT), CAST(rb_local_synced AS TEXT), \
                 CAST(usn AS TEXT), CAST(created_at AS TEXT) \
          FROM djmdPlaylist",
         (),
-        18
+        19
     )?;
     Ok(found
         .into_iter()
@@ -404,10 +407,71 @@ pub(crate) fn tree_rows(
                     name_type: text(&row, 4),
                     attribute: text(&row, 5),
                     parent: text(&row, 6),
-                    deleted: text(&row, 7),
-                    usn: text(&row, 8),
-                    updated_at: text(&row, 9),
-                    rest: row[10..].to_vec(),
+                    parent_type: text(&row, 7),
+                    deleted: text(&row, 8),
+                    usn: text(&row, 9),
+                    updated_at: text(&row, 10),
+                    image_path: text(&row, 11),
+                    smart_list: text(&row, 12),
+                    rest: row[13..].to_vec(),
+                },
+            ))
+        })
+        .collect())
+}
+
+/// One `djmdSongPlaylist` row as stored, live or not: what a playlist
+/// delete reads before and after it tombstones the row. Every column as
+/// text, NULL as `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EntryRow {
+    /// `rb_local_deleted = 0`, as upstream's writer asks it.
+    pub live: bool,
+    pub playlist_id: Option<String>,
+    pub content_id: Option<String>,
+    pub track_no: Option<String>,
+    pub deleted: Option<String>,
+    pub usn: Option<String>,
+    pub updated_at: Option<String>,
+    /// `UUID`, `rb_data_status`, `rb_local_data_status`, `rb_local_synced`,
+    /// `usn`, `created_at`: what a delete does not write.
+    pub rest: Vec<Option<String>>,
+}
+
+/// Every `djmdSongPlaylist` row of the playlist `playlist_id`, live or
+/// not, by its `ID` as text, on any connection to the library. A row with
+/// no `ID` is left out.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn entry_rows(
+    lib: &rbl_db::Library,
+    playlist_id: &str,
+) -> Result<std::collections::BTreeMap<String, EntryRow>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT), CAST(rb_local_deleted = 0 AS TEXT), CAST(PlaylistID AS TEXT), \
+                CAST(ContentID AS TEXT), CAST(TrackNo AS TEXT), CAST(rb_local_deleted AS TEXT), \
+                CAST(rb_local_usn AS TEXT), CAST(updated_at AS TEXT), CAST(UUID AS TEXT), \
+                CAST(rb_data_status AS TEXT), CAST(rb_local_data_status AS TEXT), \
+                CAST(rb_local_synced AS TEXT), CAST(usn AS TEXT), CAST(created_at AS TEXT) \
+         FROM djmdSongPlaylist WHERE PlaylistID = ?1",
+        [playlist_id],
+        14
+    )?;
+    Ok(found
+        .into_iter()
+        .filter_map(|row| {
+            let id = text(&row, 0)?;
+            Some((
+                id,
+                EntryRow {
+                    live: row[1].as_deref() == Some("1"),
+                    playlist_id: text(&row, 2),
+                    content_id: text(&row, 3),
+                    track_no: text(&row, 4),
+                    deleted: text(&row, 5),
+                    usn: text(&row, 6),
+                    updated_at: text(&row, 7),
+                    rest: row[8..].to_vec(),
                 },
             ))
         })

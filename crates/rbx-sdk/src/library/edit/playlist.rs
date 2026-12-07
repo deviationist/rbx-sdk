@@ -15,16 +15,19 @@
 //! for Undo is read (a delete's rows) and dropped: no Undo is kept. A create
 //! at an index is two upstream transactions (the node, then the move to its
 //! place): a failure in the second leaves the node in the copy, last, which
-//! the failure names. The SDK writes no SQL of its own.
+//! the failure names. A rename to the name the node has is not called, as
+//! upstream's app does not call it. The SDK writes no SQL of its own.
 //!
 //! What upstream's crate would write and its app never sends is refused
 //! first: a child under a playlist or an intelligent playlist (the crate
-//! checks only that the parent exists). So is a change upstream's call
-//! does not survive in a damaged tree: a delete whose walk of the nodes
-//! under it would not end (parents that loop), a create at an index whose
-//! parents upstream's move cannot walk to the top (it fails after making
-//! the node), and a rename of a node whose name is not stored as text
-//! (upstream reads the old name first, and fails).
+//! checks only that the parent exists), and a name the app never sends
+//! (empty, a control character, white space it trims at either end). So is
+//! a change upstream's call does not survive in a damaged tree: a delete
+//! whose walk of the nodes under it would not end (parents that loop), a
+//! create at an index whose parents upstream's move cannot walk to the top
+//! (a loop, a `ParentID` that is not text, past the 256 rows it walks: it
+//! fails after making the node), and a rename of a node whose name is not
+//! stored as text (upstream reads the old name first, and fails).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -37,7 +40,7 @@ use super::model::{
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
     PlaylistRefusalReason, PlaylistValue,
 };
-use super::read::{self, EntryMarks, NodeRow, PlaylistEntry};
+use super::read::{self, EntryMarks, EntryRow, NodeRow};
 use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
@@ -123,10 +126,12 @@ fn broken(message: impl Into<String>) -> Stop {
 /// Ids are the library reads' (`LibraryCopy::playlists`). A create's parent
 /// must be a live folder (`None` is the top of the tree): a playlist or an
 /// intelligent playlist is refused (`wrong_kind`), as upstream's app never
-/// puts a node in one, though upstream's crate would. Names are stored as
-/// given, as upstream stores them (an empty or repeated name included). A
-/// rename writes the node's row also when the name stays (`changed:
-/// false`), as upstream does. A delete takes the node, every node under
+/// puts a node in one, though upstream's crate would. A name is stored as
+/// given, but one upstream's app never sends is refused (`invalid_value`):
+/// empty, holding a control character, or with white space at either end;
+/// a repeated name is taken, as the app takes it. A rename to the name the
+/// node has writes nothing (`changed: false`, `rows: 0`), as the app calls
+/// nothing for it. A delete takes the node, every node under
 /// it and every track entry of each out of the tree, as upstream's app's
 /// Delete does; the tracks stay in the collection. There is no Undo: the
 /// way back is the copy the caller keeps.
@@ -255,29 +260,58 @@ fn addressable(id: &str) -> bool {
     id.parse::<u64>().is_ok_and(|n| n.to_string() == id)
 }
 
-/// Step 3: the ids, which need no library. One that is not a number in its
-/// own decimal spelling could be written but not read back, so it is
-/// refused (`not_found`) before upstream's writer opens the copy.
-fn check_ids(change: &PlaylistChange) -> Result<(), Stop> {
-    let (id, what) = match change {
-        PlaylistChange::Create {
-            parent: Some(parent),
-            ..
-        } => (parent, "the parent"),
-        PlaylistChange::Create { parent: None, .. } => return Ok(()),
-        PlaylistChange::Rename { id, .. } | PlaylistChange::Delete { id } => {
-            (id, "the playlist or folder")
-        }
+/// Step 3: the ids and the names, which need no library. An id that is
+/// not a number in its own decimal spelling could be written but not read
+/// back, so it is refused (`not_found`); a name upstream's app never sends
+/// is refused (`invalid_value`, [`check_name`]). Both before upstream's
+/// writer opens the copy.
+fn check_input(change: &PlaylistChange) -> Result<(), Stop> {
+    let (id, what, name) = match change {
+        PlaylistChange::Create { parent, name, .. } => (parent.as_ref(), "the parent", Some(name)),
+        PlaylistChange::Rename { id, name } => (Some(id), "the playlist or folder", Some(name)),
+        PlaylistChange::Delete { id } => (Some(id), "the playlist or folder", None),
     };
-    if addressable(id) {
-        return Ok(());
+    if let Some(id) = id.filter(|id| !addressable(id)) {
+        return Err(refuse(
+            PlaylistRefusalReason::NotFound,
+            format!(
+                "{what} `{id}` is not a number: the library reads cannot address such a node, so \
+                 the edit could not be read back"
+            ),
+        ));
     }
+    name.map_or(Ok(()), |name| check_name(name))
+}
+
+/// What upstream's app trims off a name before it sends it (JavaScript's
+/// `String.prototype.trim`: its white space and line terminators): Unicode
+/// white space but U+0085, and U+FEFF.
+fn trimmed_by_the_app(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// A name upstream's app sends, for a create or a rename: not empty (its
+/// rename takes an empty name as a cancel; its creates use fixed names), no
+/// control character (C0, NUL to U+001F, and DEL: its name field is one
+/// line of text), and nothing its trim takes off at either end. Upstream's
+/// crate stores any text; the SDK refuses, `invalid_value`, what the app
+/// never sends. A repeated or long name is the app's too, and taken.
+fn check_name(name: &str) -> Result<(), Stop> {
+    let why = if name.is_empty() {
+        "is empty: upstream's app never names a node with nothing (its rename takes an empty name \
+         as a cancel)"
+    } else if name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
+        "holds a control character: upstream's app never sends one (its name field is one line \
+         of text)"
+    } else if name.starts_with(trimmed_by_the_app) || name.ends_with(trimmed_by_the_app) {
+        "begins or ends with white space, which upstream's app trims off before it sends a name: \
+         pass it trimmed"
+    } else {
+        return Ok(());
+    };
     Err(refuse(
-        PlaylistRefusalReason::NotFound,
-        format!(
-            "{what} `{id}` is not a number: the library reads cannot address such a node, so the \
-             edit could not be read back"
-        ),
+        PlaylistRefusalReason::InvalidValue,
+        format!("the name {name:?} {why}"),
     ))
 }
 
@@ -352,29 +386,45 @@ fn row_of<'r>(
     })
 }
 
-/// Why upstream's move cannot walk a node's parents to the top, with the
-/// walk.
+/// How far upstream's move to an index walks up from the parent
+/// (`is_descendant`): 256 steps, one row each, the last only to find
+/// upstream's `root` or an id no row has. A parent with 256 rows or more
+/// from it up (it included) makes the move fail, after the create has made
+/// its node. Pinned by behaviour (`tests/edit_upstream_pins.rs`).
+const UPSTREAM_WALK: usize = 256;
+
+/// Why upstream's move cannot walk a node's parents to the top.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Damage {
-    /// The walk comes back to a node it went through.
+    /// The walk comes back to a node it went through (the walk given).
     Loop(Vec<String>),
-    /// The walk reaches a row with no `ParentID`.
-    NoParent(Vec<String>),
+    /// The walk reaches a row whose `ParentID` is not text (NULL, a blob),
+    /// which upstream reads as text and fails on (the walk given).
+    NotText(Vec<String>),
+    /// [`UPSTREAM_WALK`] rows or more from the parent up.
+    TooDeep,
 }
 
 /// The parents of `id` as upstream's move to an index walks them
 /// (`is_descendant`): through every row, live or not, by `ParentID`, until
-/// upstream's `root` or an id no row has. Upstream's walk fails on a loop
-/// and on a row with no `ParentID`, after the create has made its node.
+/// upstream's `root` or an id no row has. Upstream's walk fails on a loop,
+/// on a `ParentID` that is not text, and past [`UPSTREAM_WALK`] rows, each
+/// after the create has made its node.
 fn upward(rows: &BTreeMap<String, NodeRow>, id: &str) -> Result<Vec<String>, Damage> {
     let mut seen = vec![id.to_string()];
     let mut at = id;
+    let mut walked = 0;
     while at != ROOT {
         let Some(row) = rows.get(at) else {
             break;
         };
-        let Some(parent) = row.parent.as_deref() else {
-            return Err(Damage::NoParent(seen));
+        walked += 1;
+        if walked >= UPSTREAM_WALK {
+            return Err(Damage::TooDeep);
+        }
+        let (Some("text"), Some(parent)) = (row.parent_type.as_deref(), row.parent.as_deref())
+        else {
+            return Err(Damage::NotText(seen));
         };
         let looped = seen.iter().any(|s| s == parent);
         seen.push(parent.to_string());
@@ -482,15 +532,18 @@ enum Done {
         id: String,
         before: String,
         name: String,
-        /// Upstream's count of the rows it changed.
+        /// Upstream's count of the rows it changed; 0 when not called.
         rows: usize,
+        /// Whether upstream's rename was called: not for the name the node
+        /// has.
+        called: bool,
     },
     Deleted {
         id: String,
         /// The node and every node under it, in the tree's order.
         nodes: Vec<String>,
-        /// The live entries of each, before.
-        entries: BTreeMap<String, Vec<PlaylistEntry>>,
+        /// The live entry rows of each, before, by entry id.
+        entries: BTreeMap<String, BTreeMap<String, EntryRow>>,
         /// Upstream's count of the rows it changed, and the rows it says it
         /// tombstoned (its `PlaylistDeletion`).
         rows: usize,
@@ -548,83 +601,152 @@ fn refuses_the_node(message: &str, id: &str) -> bool {
     message.strip_prefix(NO_NODE) == Some(id)
 }
 
-/// Step 7 for a create, with what step 5 and 6 read. A failure is looked
-/// into in the same session: the parent's live children are read again,
-/// and a node among them that was not there before is the one the create
-/// made (its first transaction committed, its move to the index did not).
+/// Whether a create's error is upstream's refusal of the parent with
+/// nothing written: the pinned message, for exactly that parent, and no row
+/// in the whole `djmdPlaylist` table that was not there before, live or not
+/// (`made`, read in the same session; `None` when it could not be read).
+/// Upstream refuses inside its first transaction, before it writes; a row
+/// made and then tombstoned meanwhile (another program deleting the parent
+/// between the two transactions) is still a write. Gives upstream's message.
+fn refused_with_nothing_written(
+    e: &rbl_db::DbError,
+    parent: &str,
+    made: Option<&[String]>,
+) -> Option<String> {
+    match (e, made) {
+        (rbl_db::DbError::WriteRefused(message), Some([])) if refuses_the_node(message, parent) => {
+            Some(message.clone())
+        }
+        _ => None,
+    }
+}
+
+/// A row a failed create made, in words, for the failure's message.
+fn made_in_words(
+    id: &str,
+    row: &NodeRow,
+    parent: &str,
+    shown: &str,
+    index: Option<usize>,
+) -> String {
+    let under = row.live && row.parent.as_deref() == Some(parent);
+    match (under, index) {
+        (true, Some(index)) => format!(
+            "the new node `{id}`, last under {shown}, not at index {index}: upstream made it, \
+             then failed to move it there (the create is partial)"
+        ),
+        (true, None) => format!("the new node `{id}` under {shown}"),
+        (false, _) => format!(
+            "a row `{id}` the create made, not live under {shown}: the tree changed meanwhile \
+             (the create is partial)"
+        ),
+    }
+}
+
+/// Step 7 for a create. When upstream's call fails, or panics, the same
+/// session looks at what it left ([`create_failed`]).
 fn create(
     writer: &mut Writer,
     name: &str,
     parent: &str,
     kind: NewPlaylistKind,
     index: Option<usize>,
-    siblings: &[String],
+    before: &BTreeMap<String, NodeRow>,
 ) -> Result<String, Stop> {
     let what = format!("creating the {}", kind_named(kind_shown(kind)));
-    let called = guard(&what, || {
+    let failure = match guard(&what, || {
         writer.create_with_undo(name, parent, attribute(kind), index)
-    })
-    .map_err(|e| fail_library(&e, true))?;
-    let e = match called {
-        Ok((id, _creation)) => return Ok(id),
-        Err(e) => e,
+    }) {
+        Ok(Ok((id, _creation))) => return Ok(id),
+        Ok(Err(e)) => Ok(e),
+        Err(panicked) => Err(panicked),
     };
-    let after = guard("looking for the node the create made", || {
-        read::children_of(writer.library(), parent)
+    Err(create_failed(
+        writer.library(),
+        &failure,
+        &what,
+        parent,
+        index,
+        before,
+    ))
+}
+
+/// What a create that failed (upstream's error, or a panic in its call)
+/// left, read in the same session: the whole `djmdPlaylist` table again,
+/// compared with step 5's (every row, live or not). A row that was not
+/// there is one the create made (its first transaction committed, its move
+/// to the index did not): the failure names it (`library_changed: true`).
+/// Upstream's refusal of the parent is `not_found` only when no such row is
+/// found ([`refused_with_nothing_written`]).
+fn create_failed(
+    lib: &rbl_db::Library,
+    failure: &Result<rbl_db::DbError, LibraryError>,
+    what: &str,
+    parent: &str,
+    index: Option<usize>,
+    before: &BTreeMap<String, NodeRow>,
+) -> Stop {
+    let now = guard("looking for the node the create made", || {
+        read::tree_rows(lib)
     })
     .and_then(|read| read);
-    let made: Vec<String> = match &after {
-        Ok(children) => children
-            .iter()
-            .filter(|child| !siblings.contains(child))
-            .cloned()
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    if let (rbl_db::DbError::WriteRefused(message), Ok(_), true) = (&e, &after, made.is_empty()) {
-        if refuses_the_node(message, parent) {
-            return Err(refuse(PlaylistRefusalReason::NotFound, message.clone()));
+    let made: Option<Vec<(&String, &NodeRow)>> = now.as_ref().ok().map(|rows| {
+        rows.iter()
+            .filter(|(id, _)| !before.contains_key(*id))
+            .collect()
+    });
+    let made_ids: Option<Vec<String>> = made
+        .as_ref()
+        .map(|rows| rows.iter().map(|(id, _)| (*id).clone()).collect());
+    if let Ok(e) = failure {
+        if let Some(message) = refused_with_nothing_written(e, parent, made_ids.as_deref()) {
+            return refuse(PlaylistRefusalReason::NotFound, message);
         }
     }
-    let base = match &e {
-        rbl_db::DbError::WriteRefused(message) => format!("{what}: upstream refused: {message}"),
-        e => format!("{what}: {e}"),
+    let base = match failure {
+        Ok(rbl_db::DbError::WriteRefused(message)) => {
+            format!("{what}: upstream refused: {message}")
+        }
+        Ok(e) => format!("{what}: {e}"),
+        Err(panicked) => panicked.info().message,
     };
     let shown = if parent == ROOT {
         "the top of the tree".to_string()
     } else {
         format!("`{parent}`")
     };
-    let message = match (&after, made.as_slice()) {
+    let message = match (&now, &made) {
         (Err(read), _) => {
             format!("{base}; whether the copy holds a new node is not known ({read})")
         }
-        (Ok(_), []) => format!("{base}; the copy holds no new node under {shown}"),
-        (Ok(_), [one]) => match index {
-            Some(index) => format!(
-                "{base}; the copy holds the new node `{one}`, last under {shown}, not at index \
-                 {index}: upstream made it, then failed to move it there (the create is partial)"
-            ),
-            None => format!("{base}; the copy holds the new node `{one}` under {shown}"),
-        },
-        (Ok(_), many) => format!(
-            "{base}; the copy holds new nodes under {shown}: {}",
-            many.join(", ")
-        ),
+        (Ok(_), Some(rows)) if !rows.is_empty() => {
+            let said: Vec<String> = rows
+                .iter()
+                .map(|(id, row)| made_in_words(id, row, parent, &shown, index))
+                .collect();
+            format!("{base}; the copy holds {}", said.join(", and "))
+        }
+        (Ok(_), _) => format!("{base}; the copy holds no new node under {shown}"),
     };
-    let error_kind = match e {
-        rbl_db::DbError::Io(io) if io.kind() == io::ErrorKind::NotFound => ErrorKind::NotFound,
-        rbl_db::DbError::Io(_) | rbl_db::DbError::Open(_) => ErrorKind::Unreadable,
+    let named = made.as_ref().and_then(|rows| {
+        rows.iter()
+            .find(|(_, row)| row.live && row.parent.as_deref() == Some(parent))
+            .or_else(|| rows.first())
+            .map(|(id, _)| (*id).clone())
+    });
+    let error_kind = match failure {
+        Ok(rbl_db::DbError::Io(io)) if io.kind() == io::ErrorKind::NotFound => ErrorKind::NotFound,
+        Ok(rbl_db::DbError::Io(_) | rbl_db::DbError::Open(_)) => ErrorKind::Unreadable,
         _ => ErrorKind::Internal,
     };
-    Err(Stop::Failed {
+    Stop::Failed {
         error: ErrorInfo {
             kind: error_kind,
             message,
         },
         library_changed: true,
-        made: made.into_iter().next(),
-    })
+        made: named,
+    }
 }
 
 /// Any other upstream error at step 7: `failed`, `library_changed: true`.
@@ -672,18 +794,26 @@ fn create_step(
     }
     if let (Some(parent), Some(_)) = (parent, index) {
         if let Err(damage) = upward(&tree.rows, parent) {
-            let (walk, why) = match damage {
-                Damage::Loop(walk) => (walk, "come back instead of reaching the top"),
-                Damage::NoParent(walk) => (walk, "end at a row with no ParentID"),
+            let why = match damage {
+                Damage::Loop(walk) => format!(
+                    "its parents ({}) come back instead of reaching the top",
+                    walk.join(" -> ")
+                ),
+                Damage::NotText(walk) => format!(
+                    "its parents ({}) reach a row whose ParentID is not text (NULL or a blob)",
+                    walk.join(" -> ")
+                ),
+                Damage::TooDeep => format!(
+                    "it and the rows above it number {UPSTREAM_WALK} or more, past what \
+                     upstream's move walks"
+                ),
             };
             return Err(refuse(
                 PlaylistRefusalReason::InvalidValue,
                 format!(
-                    "the playlist tree is damaged above the parent `{parent}`: its parents ({}) \
-                     {why}; upstream's move to an index walks them and fails after making the \
-                     node, so nothing is written: repair the tree, or make the node last (no \
-                     index)",
-                    walk.join(" -> ")
+                    "the playlist tree is damaged above the parent `{parent}`: {why}; upstream's \
+                     move to an index walks them and fails after making the node, so nothing is \
+                     written: repair the tree, or make the node last (no index)"
                 ),
             ));
         }
@@ -693,7 +823,7 @@ fn create_step(
     let siblings =
         read::children_of(writer.library(), parent).map_err(|e| fail_library(&e, false))?;
     // Step 7. From here on the library may have changed.
-    let id = create(writer, name, parent, kind, index, &siblings)?;
+    let id = create(writer, name, parent, kind, index, &tree.rows)?;
     Ok(Done::Created {
         id,
         parent: parent.to_string(),
@@ -706,7 +836,9 @@ fn create_step(
 
 /// Steps 5 to 7 for a rename: the node live and shown by the reads, its
 /// name stored as text (upstream reads the name it replaces as text first),
-/// the call.
+/// the call. A node that already has the name is not written: upstream's
+/// app does not call for an unchanged name (its rename field takes it as a
+/// cancel), though upstream's crate would write the row.
 fn rename_step(writer: &mut Writer, tree: &Tree, id: &str, name: &str) -> Result<Done, Stop> {
     find(tree, id, "the playlist or folder")?;
     // Step 6.
@@ -725,6 +857,15 @@ fn rename_step(writer: &mut Writer, tree: &Tree, id: &str, name: &str) -> Result
             ))
         }
     };
+    if before == name {
+        return Ok(Done::Renamed {
+            id: id.to_string(),
+            before,
+            name: name.to_string(),
+            rows: 0,
+            called: false,
+        });
+    }
     // Step 7. From here on the library may have changed.
     let what = "renaming the playlist or folder";
     let (changed, _rename) = guard(what, || writer.rename_with_undo(id, name))
@@ -735,6 +876,7 @@ fn rename_step(writer: &mut Writer, tree: &Tree, id: &str, name: &str) -> Result
         before,
         name: name.to_string(),
         rows: changed.rows,
+        called: true,
     })
 }
 
@@ -746,11 +888,12 @@ fn rename_step(writer: &mut Writer, tree: &Tree, id: &str, name: &str) -> Result
 fn delete_step(writer: &mut Writer, tree: &Tree, id: &str) -> Result<Done, Stop> {
     find(tree, id, "the playlist or folder")?;
     let nodes = subtree(tree, id)?;
-    // Step 6.
+    // Step 6: the live entry rows of each, as stored.
     let mut entries = BTreeMap::new();
     for node in &nodes {
-        let live = read::entries_of_playlist(writer.library(), node)
-            .map_err(|e| fail_library(&e, false))?;
+        let mut live =
+            read::entry_rows(writer.library(), node).map_err(|e| fail_library(&e, false))?;
+        live.retain(|_, row| row.live);
         entries.insert(node.clone(), live);
     }
     // Step 7. From here on the library may have changed.
@@ -813,15 +956,32 @@ fn write(
     })
 }
 
-/// A row's `rb_local_usn` moved on: a number, above the one before (or
-/// where there was none).
-fn rewritten(before: &NodeRow, after: &NodeRow) -> bool {
-    let usn = |row: &NodeRow| row.usn.as_deref()?.trim().parse::<i64>().ok();
+/// An `rb_local_usn` moved on: a number, above the one before (or where
+/// there was none).
+fn usn_moved(before: Option<&str>, after: Option<&str>) -> bool {
+    let usn = |usn: Option<&str>| usn?.trim().parse::<i64>().ok();
     match (usn(before), usn(after)) {
         (Some(was), Some(is)) => is > was,
         (None, Some(_)) => true,
         _ => false,
     }
+}
+
+/// A tree row written: its `rb_local_usn` moved on.
+fn rewritten(before: &NodeRow, after: &NodeRow) -> bool {
+    usn_moved(before.usn.as_deref(), after.usn.as_deref())
+}
+
+/// A track entry tombstoned as upstream's delete does it: no longer live,
+/// its `rb_local_usn` moved on, and nothing else changed but
+/// `rb_local_deleted` and `updated_at`.
+fn entry_tombstoned(before: &EntryRow, after: &EntryRow) -> bool {
+    let mut want = before.clone();
+    want.live = after.live;
+    want.deleted.clone_from(&after.deleted);
+    want.usn.clone_from(&after.usn);
+    want.updated_at.clone_from(&after.updated_at);
+    !after.live && usn_moved(before.usn.as_deref(), after.usn.as_deref()) && &want == after
 }
 
 /// A row as it was but for its bookkeeping (`rb_local_usn`, `updated_at`)
@@ -942,8 +1102,8 @@ fn created_read_back(
         || row.name.as_deref() != Some(name)
         || row.parent.as_deref() != Some(parent)
         || row.attribute.as_deref() != Some(want_attribute.as_str())
-        || row.rest.first().is_some_and(Option::is_some)
-        || row.rest.get(1).is_some_and(Option::is_some)
+        || row.image_path.is_some()
+        || row.smart_list.is_some()
     {
         return Err(broken(format!(
             "after the create the new node `{id}` reads {row:?}, not a live {} named `{name}` \
@@ -1017,15 +1177,17 @@ fn created_read_back(
     Ok((edited_playlist(node), at, rows))
 }
 
-/// The renamed node's read-back: its name, its row written (also when the
-/// name stays), every other row as it was; the reads show the tree before
-/// with the name (and the paths under it) changed. Gives the node.
+/// The renamed node's read-back: its name; its row written when upstream
+/// was called, as it was when the node had the name already (not called);
+/// every other row as it was; the reads show the tree before with the name
+/// (and the paths under it) changed. Gives the node.
 fn renamed_read_back(
     written: &Written,
     after: &After,
     id: &str,
     name: &str,
     rows: usize,
+    called: bool,
 ) -> Result<EditedPlaylist, Stop> {
     let was = row_of(&written.tree.rows, id, true)?;
     let Some(now) = after.tree.rows.get(id) else {
@@ -1039,32 +1201,38 @@ fn renamed_read_back(
             now.name
         )));
     }
-    if !rewritten(was, now) {
+    if !called {
+        // The node had the name: nothing was called, nothing written.
+        if now != was || rows != 0 {
+            return Err(broken(format!(
+                "after the rename `{id}`, which had the name already and was not written, reads \
+                 {now:?}, not {was:?}"
+            )));
+        }
+    } else if !rewritten(was, now) {
         return Err(broken(format!(
             "after the rename `{id}` has rb_local_usn {:?}, not above {:?}: upstream writes the \
              row on every rename",
             now.usn, was.usn
         )));
-    }
-    if !alike_but(was, now, |w, a| {
+    } else if !alike_but(was, now, |w, a| {
         w.name.clone_from(&a.name);
         w.name_type.clone_from(&a.name_type);
     }) {
         return Err(broken(format!(
             "after the rename `{id}` changed beyond its name"
         )));
-    }
-    if rows != 1 {
+    } else if rows != 1 {
         return Err(broken(format!(
             "upstream's rename changed {rows} rows, not the one node"
         )));
     }
-    others_unchanged(
-        &written.tree.rows,
-        &after.tree.rows,
-        &HashSet::from([id]),
-        None,
-    )?;
+    let touched: HashSet<&str> = if called {
+        HashSet::from([id])
+    } else {
+        HashSet::new()
+    };
+    others_unchanged(&written.tree.rows, &after.tree.rows, &touched, None)?;
     entries_unchanged(written, after)?;
 
     let Some(node) = written.tree.shown(id) else {
@@ -1118,6 +1286,57 @@ fn descendants<'o>(outline: &'o [PlaylistNode], id: &str) -> HashSet<&'o str> {
     found
 }
 
+/// One deleted node's read-back: its row tombstoned and written, nothing
+/// else on it changed; its entry rows read again, the live ones before
+/// tombstoned with nothing else changed (`PlaylistID`, `ContentID`,
+/// `TrackNo` and the rest as they were), and none live.
+fn node_deleted(
+    written: &Written,
+    after: &After,
+    node: &str,
+    entries: Option<&BTreeMap<String, EntryRow>>,
+) -> Result<(), Stop> {
+    let was = row_of(&written.tree.rows, node, true)?;
+    let Some(now) = after.tree.rows.get(node) else {
+        return Err(broken(format!(
+            "after the delete `{node}` is not in djmdPlaylist"
+        )));
+    };
+    if now.live
+        || now.deleted.as_deref() != Some("1")
+        || !rewritten(was, now)
+        || !alike_but(was, now, |w, a| {
+            w.live = a.live;
+            w.deleted.clone_from(&a.deleted);
+        })
+    {
+        return Err(broken(format!(
+            "after the delete `{node}` reads {now:?}: not tombstoned, or changed beyond that"
+        )));
+    }
+    let now_entries = read::entry_rows(&after.copy.db, node).map_err(|e| fail_library(&e, true))?;
+    let live_left = now_entries.values().filter(|row| row.live).count();
+    if live_left > 0 {
+        return Err(broken(format!(
+            "after the delete {live_left} live track entries point at `{node}`"
+        )));
+    }
+    for (entry, was) in entries.into_iter().flatten() {
+        let Some(now) = now_entries.get(entry) else {
+            return Err(broken(format!(
+                "after the delete the track entry `{entry}` is not in djmdSongPlaylist"
+            )));
+        };
+        if now.deleted.as_deref() != Some("1") || !entry_tombstoned(was, now) {
+            return Err(broken(format!(
+                "after the delete the track entry `{entry}` reads {now:?}: not tombstoned, \
+                 or changed beyond that"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The deleted subtree's read-back: each node and each of its live entries
 /// tombstoned (nothing else on their rows changed; siblings keep their
 /// `Seq`), every other row of the tree as it was, and no other track entry
@@ -1130,12 +1349,16 @@ fn deleted_read_back(
     after: &After,
     id: &str,
     nodes: &[String],
-    entries: &BTreeMap<String, Vec<PlaylistEntry>>,
+    entries: &BTreeMap<String, BTreeMap<String, EntryRow>>,
     rows: usize,
     upstream_nodes: &[String],
     upstream_entries: &[String],
 ) -> Result<(EditedPlaylist, Vec<DeletedPlaylist>), Stop> {
-    let entry_ids: BTreeSet<&str> = entries.values().flatten().map(|e| e.id.as_str()).collect();
+    let entry_ids: BTreeSet<&str> = entries
+        .values()
+        .flat_map(BTreeMap::keys)
+        .map(String::as_str)
+        .collect();
     let node_set: BTreeSet<&str> = nodes.iter().map(String::as_str).collect();
     let up_nodes: BTreeSet<&str> = upstream_nodes.iter().map(String::as_str).collect();
     let up_entries: BTreeSet<&str> = upstream_entries.iter().map(String::as_str).collect();
@@ -1153,32 +1376,7 @@ fn deleted_read_back(
         )));
     }
     for node in nodes {
-        let was = row_of(&written.tree.rows, node, true)?;
-        let Some(now) = after.tree.rows.get(node) else {
-            return Err(broken(format!(
-                "after the delete `{node}` is not in djmdPlaylist"
-            )));
-        };
-        if now.live
-            || now.deleted.as_deref() != Some("1")
-            || !rewritten(was, now)
-            || !alike_but(was, now, |w, a| {
-                w.live = a.live;
-                w.deleted.clone_from(&a.deleted);
-            })
-        {
-            return Err(broken(format!(
-                "after the delete `{node}` reads {now:?}: not tombstoned, or changed beyond that"
-            )));
-        }
-        let left =
-            read::entries_of_playlist(&after.copy.db, node).map_err(|e| fail_library(&e, true))?;
-        if !left.is_empty() {
-            return Err(broken(format!(
-                "after the delete {} live track entries point at `{node}`",
-                left.len()
-            )));
-        }
+        node_deleted(written, after, node, entries.get(node))?;
     }
     let touched: HashSet<&str> = node_set.iter().copied().collect();
     others_unchanged(&written.tree.rows, &after.tree.rows, &touched, None)?;
@@ -1223,7 +1421,7 @@ fn deleted_read_back(
             name: n.name.clone(),
             kind: n.kind,
             path: n.path.clone(),
-            track_count: entries.get(&n.id).map_or(0, Vec::len),
+            track_count: entries.get(&n.id).map_or(0, BTreeMap::len),
         })
         .collect();
     Ok((edited_playlist(root), removed))
@@ -1264,8 +1462,9 @@ fn checked(written: &Written, after: &After) -> Result<PlaylistEdited, Stop> {
             before,
             name,
             rows,
+            called,
         } => {
-            let playlist = renamed_read_back(written, after, id, name, *rows)?;
+            let playlist = renamed_read_back(written, after, id, name, *rows, *called)?;
             PlaylistEdited {
                 before: Some(PlaylistValue::Name(before.clone())),
                 after: Some(PlaylistValue::Name(name.clone())),
@@ -1369,7 +1568,7 @@ fn run(
     checks: &Checks<'_>,
 ) -> Result<PlaylistEdited, Stop> {
     let mut found = check_target(master_db, checks)?;
-    check_ids(change)?;
+    check_input(change)?;
     let written = write(master_db, change, options.passphrase.as_ref())?;
     let (edited, left) = read_back(master_db, options, &written)?;
     found.merge(WriteChecks {
@@ -1492,10 +1691,10 @@ mod tests {
     fn an_id_must_be_a_number_as_the_reads_spell_it() {
         for good in ["0", "900001", "18446744073709551615"] {
             assert!(addressable(good), "{good}");
-            assert!(check_ids(&PlaylistChange::Delete { id: good.into() }).is_ok());
-            assert!(check_ids(&change_create(Some(good), None)).is_ok());
+            assert!(check_input(&PlaylistChange::Delete { id: good.into() }).is_ok());
+            assert!(check_input(&change_create(Some(good), None)).is_ok());
         }
-        assert!(check_ids(&change_create(None, Some(3))).is_ok());
+        assert!(check_input(&change_create(None, Some(3))).is_ok());
         for bad in [
             "",
             " 900001",
@@ -1515,7 +1714,7 @@ mod tests {
                 PlaylistChange::Delete { id: bad.into() },
                 change_create(Some(bad), None),
             ] {
-                let Err(Stop::Refused { reason, message }) = check_ids(&change) else {
+                let Err(Stop::Refused { reason, message }) = check_input(&change) else {
                     panic!("{bad:?} taken");
                 };
                 assert_eq!(reason, PlaylistRefusalReason::NotFound);
@@ -1585,24 +1784,33 @@ mod tests {
         }
     }
 
-    /// The parents' walk, as upstream's move walks them: through every row,
-    /// live or not, to `root` or an id no row has; a loop, or a row with no
-    /// `ParentID`, is damage, named with the walk.
-    #[test]
-    fn the_walk_up_reaches_the_top_or_names_the_damage() {
-        let row = |parent: Option<&str>, live: bool| NodeRow {
+    /// A tree row for the walk's tests: `ParentID` `parent` (NULL for
+    /// `None`), stored as `parent_type`.
+    fn node(parent: Option<&str>, parent_type: &str, live: bool) -> NodeRow {
+        NodeRow {
             live,
             seq: Some("1".into()),
             name: Some("n".into()),
             name_type: Some("text".into()),
             attribute: Some("1".into()),
             parent: parent.map(Into::into),
+            parent_type: Some(parent_type.into()),
             deleted: Some(if live { "0" } else { "1" }.into()),
             usn: Some("1".into()),
             updated_at: None,
+            image_path: None,
+            smart_list: None,
             rest: Vec::new(),
-        };
-        let rows: BTreeMap<String, NodeRow> = [
+        }
+    }
+
+    /// The parents' walk, as upstream's move walks them: through every row,
+    /// live or not, to `root` or an id no row has; a loop, a `ParentID`
+    /// that is not text (NULL, a blob), is damage, named with the walk.
+    #[test]
+    fn the_walk_up_reaches_the_top_or_names_the_damage() {
+        let row = |parent: Option<&str>, live: bool| node(parent, "text", live);
+        let mut rows: BTreeMap<String, NodeRow> = [
             ("1", row(Some("root"), true)),
             ("2", row(Some("1"), true)),
             ("3", row(Some("9"), true)),
@@ -1612,13 +1820,15 @@ mod tests {
             ("7", row(Some("5"), true)),
             ("8", row(Some("10"), true)),
             ("10", row(Some("8"), false)),
-            ("11", row(None, true)),
             ("12", row(Some("13"), true)),
             ("13", row(Some("root"), false)),
         ]
         .into_iter()
         .map(|(id, r)| (id.to_string(), r))
         .collect();
+        rows.insert("11".into(), node(None, "null", true));
+        rows.insert("14".into(), node(Some("1"), "blob", true));
+        rows.insert("15".into(), node(Some("14"), "text", true));
         let ok = |id: &str, want: &[&str]| assert_eq!(upward(&rows, id).unwrap(), want, "{id}");
         ok("1", &["1", "root"]);
         ok("2", &["2", "1", "root"]);
@@ -1632,7 +1842,244 @@ mod tests {
         damaged("5", Damage::Loop(walk(&["5", "6", "5"])));
         damaged("7", Damage::Loop(walk(&["7", "5", "6", "5"])));
         damaged("8", Damage::Loop(walk(&["8", "10", "8"])));
-        damaged("11", Damage::NoParent(walk(&["11"])));
+        damaged("11", Damage::NotText(walk(&["11"])));
+        damaged("15", Damage::NotText(walk(&["15", "14"])));
+    }
+
+    /// Upstream's walk takes at most 255 rows from the parent up: a chain
+    /// of 255 rows walks to the top, one of 256 (or more) is too deep.
+    #[test]
+    fn the_walk_up_stops_where_upstreams_does() {
+        let chain = |length: usize| -> BTreeMap<String, NodeRow> {
+            (1..=length)
+                .map(|level| {
+                    let parent = if level == 1 {
+                        ROOT.to_string()
+                    } else {
+                        (level - 1).to_string()
+                    };
+                    (level.to_string(), node(Some(&parent), "text", true))
+                })
+                .collect()
+        };
+        let rows = chain(UPSTREAM_WALK - 1);
+        assert_eq!(
+            upward(&rows, &(UPSTREAM_WALK - 1).to_string())
+                .unwrap()
+                .len(),
+            UPSTREAM_WALK
+        );
+        for length in [UPSTREAM_WALK, UPSTREAM_WALK + 44] {
+            let rows = chain(length);
+            assert_eq!(
+                upward(&rows, &length.to_string()),
+                Err(Damage::TooDeep),
+                "{length}"
+            );
+            // A node lower down walks no further than its own parents.
+            assert!(upward(&rows, &(UPSTREAM_WALK - 1).to_string()).is_ok());
+        }
+    }
+
+    /// The names upstream's app sends: not empty, no control character
+    /// (C0 and DEL), nothing its trim takes off at either end (JavaScript's
+    /// white space and line terminators: U+FEFF too, not U+0085). Repeated,
+    /// long and spaced names inside are taken.
+    #[test]
+    fn a_name_must_be_one_upstreams_app_sends() {
+        for good in [
+            "New playlist",
+            "Loose",
+            "a  b",
+            "Caf\u{e9} \u{1F3B5}",
+            "a/b\\c",
+            "x\u{85}",
+            "\u{85}x",
+            "x\u{200b}",
+            "long ".repeat(400).trim_end(),
+        ] {
+            assert!(check_name(good).is_ok(), "{good:?}");
+        }
+        for (bad, says) in [
+            ("", "is empty"),
+            ("a\tb", "holds a control character"),
+            ("a\nb", "holds a control character"),
+            ("a\rb", "holds a control character"),
+            ("a\0b", "holds a control character"),
+            ("a\u{1f}b", "holds a control character"),
+            ("a\u{7f}b", "holds a control character"),
+            ("\t", "holds a control character"),
+            (" x", "begins or ends with white space"),
+            ("x ", "begins or ends with white space"),
+            ("\u{a0}x", "begins or ends with white space"),
+            ("x\u{3000}", "begins or ends with white space"),
+            ("x\u{2028}", "begins or ends with white space"),
+            ("\u{feff}x", "begins or ends with white space"),
+            (" ", "begins or ends with white space"),
+        ] {
+            let Err(Stop::Refused { reason, message }) = check_name(bad) else {
+                panic!("{bad:?} taken");
+            };
+            assert_eq!(reason, PlaylistRefusalReason::InvalidValue, "{bad:?}");
+            assert!(message.contains(says), "{bad:?}: {message}");
+        }
+        // Checked with the ids, for a create and a rename; a delete has no
+        // name.
+        let named = |name: &str| PlaylistChange::Create {
+            name: name.into(),
+            parent: None,
+            kind: NewPlaylistKind::Folder,
+            index: None,
+        };
+        assert!(check_input(&named(" x")).is_err());
+        assert!(check_input(&PlaylistChange::Rename {
+            id: "1".into(),
+            name: String::new()
+        })
+        .is_err());
+        assert!(check_input(&PlaylistChange::Delete { id: "1".into() }).is_ok());
+    }
+
+    /// Upstream's refusal of the parent is `not_found` only with nothing
+    /// written: the pinned message for that parent, and no row in the table
+    /// that was not there before (none found: `Some([])`). A new row, live
+    /// or not, or a table that could not be read again (`None`), makes it
+    /// a failure.
+    #[test]
+    fn a_create_is_refused_only_when_nothing_was_written() {
+        let refused = |parent: &str| rbl_db::DbError::WriteRefused(format!("{NO_NODE}{parent}"));
+        let nothing: &[String] = &[];
+        let one = ["4242".to_string()];
+        assert_eq!(
+            refused_with_nothing_written(&refused("12"), "12", Some(nothing)),
+            Some("no playlist or folder 12".into())
+        );
+        assert_eq!(
+            refused_with_nothing_written(&refused("12"), "12", Some(&one)),
+            None
+        );
+        assert_eq!(
+            refused_with_nothing_written(&refused("12"), "12", None),
+            None
+        );
+        assert_eq!(
+            refused_with_nothing_written(&refused("13"), "12", Some(nothing)),
+            None
+        );
+        let other = rbl_db::DbError::WriteRefused("local update counter overflow".into());
+        assert_eq!(
+            refused_with_nothing_written(&other, "12", Some(nothing)),
+            None
+        );
+        let not_refused = rbl_db::DbError::Schema("no playlist or folder 12".into());
+        assert_eq!(
+            refused_with_nothing_written(&not_refused, "12", Some(nothing)),
+            None
+        );
+    }
+
+    /// A create whose call failed, or panicked, names the rows it left: a
+    /// row that is not in step 5's table, live under the parent ("the
+    /// create is partial") or not (the tree changed meanwhile). Upstream's
+    /// refusal of the parent with such a row is a failure, not `not_found`.
+    #[test]
+    fn a_failed_create_names_what_it_left() {
+        let (_dir, master) = library();
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        let before = read::tree_rows(&LibraryCopy::open(&master, &options).unwrap().db).unwrap();
+        let stamp = "'2026-01-01 00:00:00.000 +00:00'";
+        fixture_sql(
+            &master,
+            &format!(
+                "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, UUID, \
+                     rb_local_deleted, rb_local_usn, created_at, updated_at) VALUES \
+                     ('4242', 3, 'Made', 0, '900001', 'made', 0, 2000, {stamp}, {stamp});"
+            ),
+        )
+        .unwrap();
+        let copy = LibraryCopy::open(&master, &options).unwrap();
+        let panicked: Result<rbl_db::DbError, LibraryError> = Err(LibraryError::Internal(
+            "creating the playlist panicked: boom".into(),
+        ));
+        let refused: Result<rbl_db::DbError, LibraryError> = Ok(rbl_db::DbError::WriteRefused(
+            "no playlist or folder 900001".into(),
+        ));
+        for (failure, says) in [
+            (&panicked, "creating the playlist panicked: boom"),
+            (&refused, "upstream refused: no playlist or folder 900001"),
+        ] {
+            let Stop::Failed {
+                error,
+                library_changed,
+                made,
+            } = create_failed(
+                &copy.db,
+                failure,
+                "creating the playlist",
+                ids::SETS,
+                Some(0),
+                &before,
+            )
+            else {
+                panic!("{says}: not a failure");
+            };
+            assert!(library_changed, "{says}");
+            assert_eq!(made.as_deref(), Some("4242"), "{says}");
+            assert!(
+                error.message.contains(says)
+                    && error.message.contains(
+                        "the copy holds the new node `4242`, last under `900001`, not at index 0"
+                    ),
+                "{}",
+                error.message
+            );
+        }
+        // The row made, then tombstoned (its parent deleted meanwhile): a
+        // write all the same.
+        fixture_sql(
+            &master,
+            "UPDATE djmdPlaylist SET rb_local_deleted = 1 WHERE ID IN ('4242', '900001');",
+        )
+        .unwrap();
+        let copy = LibraryCopy::open(&master, &options).unwrap();
+        let Stop::Failed { error, made, .. } = create_failed(
+            &copy.db,
+            &refused,
+            "creating the playlist",
+            ids::SETS,
+            Some(0),
+            &before,
+        ) else {
+            panic!("refused though a row was written");
+        };
+        assert_eq!(made.as_deref(), Some("4242"));
+        assert!(
+            error
+                .message
+                .contains("a row `4242` the create made, not live under `900001`"),
+            "{}",
+            error.message
+        );
+        // Nothing new: the refusal stands.
+        let copy_before = LibraryCopy::open(&master, &options).unwrap();
+        let now = read::tree_rows(&copy_before.db).unwrap();
+        assert!(matches!(
+            create_failed(
+                &copy.db,
+                &refused,
+                "creating the playlist",
+                ids::SETS,
+                None,
+                &now
+            ),
+            Stop::Refused {
+                reason: PlaylistRefusalReason::NotFound,
+                ..
+            }
+        ));
     }
 
     /// The tree the writer's session reads (upstream's index reload, the
@@ -1848,7 +2295,7 @@ mod tests {
         let (_dir, master) = library();
         let change = PlaylistChange::Rename {
             id: ids::LOOSE.into(),
-            name: "Loose".into(),
+            name: "Free".into(),
         };
         let written = write(&master, &change, granted().passphrase.as_ref()).unwrap();
         assert!(read_back(&master, &granted(), &written).is_ok());
@@ -1864,7 +2311,7 @@ mod tests {
                     *name = "Other".into();
                 }
             }),
-            "is named Some(\"Loose\"), not `Other`",
+            "is named Some(\"Free\"), not `Other`",
         );
         fails(
             &master,
@@ -1875,6 +2322,17 @@ mod tests {
             }),
             "upstream's rename changed 2 rows",
         );
+        // Claimed not called (the name it had): its row was written.
+        fails(
+            &master,
+            &claim(&|d| {
+                if let Done::Renamed { called, rows, .. } = d {
+                    *called = false;
+                    *rows = 0;
+                }
+            }),
+            "which had the name already and was not written",
+        );
         let mut unwritten = written.clone();
         let row = unwritten.tree.rows.get_mut(ids::LOOSE).unwrap();
         row.usn = Some(i64::MAX.to_string());
@@ -1883,6 +2341,32 @@ mod tests {
             &unwritten,
             "upstream writes the row on every rename",
         );
+    }
+
+    /// A rename to the name the node has is not called: nothing written,
+    /// and its read-back expects the row as it was.
+    #[test]
+    fn a_rename_to_the_name_it_has_is_not_called() {
+        let (_dir, master) = library();
+        let bytes = fs::read(&master).unwrap();
+        let change = PlaylistChange::Rename {
+            id: ids::LOOSE.into(),
+            name: "Loose".into(),
+        };
+        let written = write(&master, &change, granted().passphrase.as_ref()).unwrap();
+        let Done::Renamed { called, rows, .. } = written.done else {
+            panic!("{:?}", written.done);
+        };
+        assert_eq!((called, rows), (false, 0));
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
+        assert!(read_back(&master, &granted(), &written).is_ok());
+        // Claimed called: the row would have been written.
+        let mut claimed = written.clone();
+        if let Done::Renamed { called, rows, .. } = &mut claimed.done {
+            *called = true;
+            *rows = 1;
+        }
+        fails(&master, &claimed, "upstream writes the row on every rename");
     }
 
     /// A delete's read-back: upstream's own account claimed otherwise (its
@@ -1934,11 +2418,32 @@ mod tests {
             &master,
             &claim(&|d| {
                 if let Done::Deleted { entries, .. } = d {
-                    entries.get_mut(ids::PEAK).unwrap().pop();
+                    entries.get_mut(ids::PEAK).unwrap().pop_first();
                 }
             }),
             "upstream's delete tombstoned the nodes",
         );
+        // An entry claimed with another number, another track, another
+        // playlist before: the delete changed it beyond its tombstone.
+        for column in ["TrackNo", "ContentID", "PlaylistID"] {
+            let claimed = claim(&|d| {
+                if let Done::Deleted { entries, .. } = d {
+                    let (_, row) = entries
+                        .get_mut(ids::WARM_UP)
+                        .unwrap()
+                        .iter_mut()
+                        .next()
+                        .unwrap();
+                    let field = match column {
+                        "TrackNo" => &mut row.track_no,
+                        "ContentID" => &mut row.content_id,
+                        _ => &mut row.playlist_id,
+                    };
+                    *field = Some("9".into());
+                }
+            });
+            fails(&master, &claimed, "not tombstoned, or changed beyond that");
+        }
         // Peak claimed a sibling the delete left: it is tombstoned.
         let mut kept = written.clone();
         if let Done::Deleted {
@@ -1953,7 +2458,7 @@ mod tests {
             nodes.retain(|n| n != ids::PEAK);
             upstream_nodes.retain(|n| n != ids::PEAK);
             let peak = entries.remove(ids::PEAK).unwrap();
-            upstream_entries.retain(|e| !peak.iter().any(|p| &p.id == e));
+            upstream_entries.retain(|e| !peak.contains_key(e));
             *rows -= 1 + peak.len();
         }
         fails(
