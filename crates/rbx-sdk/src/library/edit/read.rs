@@ -7,7 +7,10 @@
 //! and what a playlist edit reads (the tree's rows, a node's children, a
 //! playlist's entry rows, the entries' marks, the tree as the reads show
 //! it). A My Tag edit reads a track's `djmdSongMyTag` rows and the update
-//! counter. The copy's queries run on its own read-only connection; an
+//! counter, each given tag's highest number and the other tracks' rows in
+//! four values; `LibraryCopy::track_my_tag_ids` reads a track's live tag
+//! ids. Every write's read-back compares a mark of each table it is not
+//! expected to change (`table_marks`). The copy's queries run on its own read-only connection; an
 //! edit's or a delete's before and after run on upstream's writer's
 //! connection, between its writes. Every query only selects; nothing here
 //! writes.
@@ -761,6 +764,201 @@ pub(crate) fn key_names(lib: &rbl_db::Library) -> Result<Vec<String>, LibraryErr
     Ok(names)
 }
 
+// ---------------------------------------------------------------------
+// A track's live My Tag ids, and what a My Tag edit's read-back compares
+// beyond the track's own rows.
+// ---------------------------------------------------------------------
+
+/// The `MyTagID` of each live `djmdSongMyTag` row of the track `id` (its id
+/// as stored), each once, in text order (`"10"` before `"9"`), on any
+/// connection to the library: `LibraryCopy::track_my_tag_ids`. An id is
+/// given as stored, read as text (NULL as empty), whether or not
+/// `djmdMyTag` has a live tag or category for it. A failed read is an
+/// error, never "no tags".
+pub(crate) fn live_my_tag_ids(
+    lib: &rbl_db::Library,
+    id: &str,
+) -> Result<Vec<String>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT DISTINCT COALESCE(CAST(MyTagID AS TEXT), '') FROM djmdSongMyTag \
+         WHERE ContentID = ?1 AND rb_local_deleted = 0",
+        [id],
+        1
+    )?;
+    let ids: std::collections::BTreeSet<String> = found
+        .into_iter()
+        .map(|row| text(&row, 0).unwrap_or_default())
+        .collect();
+    Ok(ids.into_iter().collect())
+}
+
+/// For each of `tags`, the highest `TrackNo` of that tag's live
+/// `djmdSongMyTag` rows, any track's (0 when it has none), as upstream's
+/// My Tag call reads it before it numbers a new row one past it
+/// (`COALESCE(MAX(TrackNo), 0)`), on any connection to the library. `None`
+/// for a highest value that is not a whole number.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn my_tag_top_numbers(
+    lib: &rbl_db::Library,
+    tags: &[String],
+) -> Result<std::collections::BTreeMap<String, Option<i64>>, LibraryError> {
+    let mut out = std::collections::BTreeMap::new();
+    for tag in tags {
+        if out.contains_key(tag) {
+            continue;
+        }
+        let found = text_rows!(
+            lib.connection(),
+            "SELECT CAST(COALESCE(MAX(TrackNo), 0) AS TEXT) FROM djmdSongMyTag \
+             WHERE MyTagID = ?1 AND rb_local_deleted = 0",
+            [tag.as_str()],
+            1
+        )?;
+        let top = found.first().and_then(|row| number(row[0].as_ref()));
+        out.insert(tag.clone(), top);
+    }
+    Ok(out)
+}
+
+/// The `djmdSongMyTag` rows of every track but one, in four values: what a
+/// My Tag edit of that track must leave as they were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OtherSongMyTags {
+    /// Every such row, live or not.
+    pub rows: u64,
+    pub live: u64,
+    /// The highest `rb_local_usn` and `updated_at`, as text. Upstream
+    /// stamps both on every row it writes.
+    pub top_usn: Option<String>,
+    pub top_updated_at: Option<String>,
+}
+
+/// [`OtherSongMyTags`] for the rows that are not the track `id`'s (a NULL
+/// `ContentID` is not its), on any connection to the library.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn other_song_my_tags(
+    lib: &rbl_db::Library,
+    id: &str,
+) -> Result<OtherSongMyTags, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(COUNT(*) AS TEXT), CAST(COALESCE(SUM(rb_local_deleted = 0), 0) AS TEXT), \
+                CAST(MAX(rb_local_usn) AS TEXT), CAST(MAX(updated_at) AS TEXT) \
+         FROM djmdSongMyTag WHERE ContentID IS NOT ?1",
+        [id],
+        4
+    )?;
+    let row = found.first().cloned().unwrap_or_default();
+    let count = |at: usize| {
+        number(row.get(at).and_then(Option::as_ref))
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| LibraryError::Internal("djmdSongMyTag cannot be counted".into()))
+    };
+    Ok(OtherSongMyTags {
+        rows: count(0)?,
+        live: count(1)?,
+        top_usn: text(&row, 2),
+        top_updated_at: text(&row, 3),
+    })
+}
+
+// ---------------------------------------------------------------------
+// Other tables unchanged: what a write's read-back compares over the
+// tables the write is not expected to change. Shared by the edits; each
+// names the tables its upstream call writes.
+// ---------------------------------------------------------------------
+
+/// One table in two values: a write that leaves the table alone leaves
+/// both as they were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableMark {
+    /// Every row.
+    pub rows: u64,
+    /// The highest `rb_local_usn`, as text: `None` for a table without the
+    /// column, and for one where no row has a value. Upstream stamps every
+    /// row it writes with an update number above the counter's, so a row
+    /// written since moves it.
+    pub top_usn: Option<String>,
+}
+
+/// A [`TableMark`] of every table of the library (but SQLite's own and the
+/// tables named in `written`, which are not read), by name, on any
+/// connection to the library. One pass over each table.
+///
+/// A write takes the marks in its writer's session before upstream's call
+/// and again on the reopened copy, with `written` the tables that call is
+/// expected to change, and compares them with [`tables_moved`]: a row
+/// added to or removed from another table, or one written there with a
+/// new update number, shows.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn table_marks(
+    lib: &rbl_db::Library,
+    written: &[&str],
+) -> Result<std::collections::BTreeMap<String, TableMark>, LibraryError> {
+    let conn = lib.connection();
+    // name, and whether the table has the column.
+    let tables = text_rows!(
+        conn,
+        "SELECT CAST(m.name AS TEXT), \
+                CAST((SELECT COUNT(*) FROM pragma_table_info(m.name) \
+                      WHERE name = 'rb_local_usn') AS TEXT) \
+         FROM sqlite_master m \
+         WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY m.name",
+        (),
+        2
+    )?;
+    let mut out = std::collections::BTreeMap::new();
+    for row in tables {
+        let Some(name) = text(&row, 0) else { continue };
+        if written.contains(&name.as_str()) {
+            continue;
+        }
+        let top = if row[1].as_deref() == Some("0") {
+            "NULL"
+        } else {
+            "CAST(MAX(rb_local_usn) AS TEXT)"
+        };
+        let found = text_rows!(
+            conn,
+            &format!(
+                "SELECT CAST(COUNT(*) AS TEXT), {top} FROM {}",
+                quoted(&name)
+            ),
+            (),
+            2
+        )?;
+        let mark = found.first().cloned().unwrap_or_default();
+        let rows = number(mark.first().and_then(Option::as_ref))
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| LibraryError::Internal(format!("{name} cannot be counted")))?;
+        out.insert(
+            name,
+            TableMark {
+                rows,
+                top_usn: text(&mark, 1),
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The tables whose [`TableMark`] is not the one before, by name: a table
+/// that moved, one that is new and one that is gone. Empty when no table
+/// outside the write's own moved.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn tables_moved(
+    before: &std::collections::BTreeMap<String, TableMark>,
+    after: &std::collections::BTreeMap<String, TableMark>,
+) -> Vec<String> {
+    let names: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    names
+        .into_iter()
+        .filter(|name| before.get(*name) != after.get(*name))
+        .cloned()
+        .collect()
+}
+
 /// An SQL string literal, quoted.
 fn quote_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
@@ -886,6 +1084,164 @@ mod tests {
             "upstream's {} no longer says {sort}",
             source.display()
         );
+    }
+
+    fn open_at(master: &std::path::Path) -> LibraryCopy {
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        LibraryCopy::open(master, &options).unwrap()
+    }
+
+    const MEMBERSHIP: &str = "INSERT INTO djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, UUID, \
+         rb_local_deleted, rb_local_usn, created_at, updated_at) VALUES";
+
+    /// The marks: every table but SQLite's own and the ones named, each
+    /// with its row count and highest `rb_local_usn`; a row added, removed
+    /// or written elsewhere names its table, and a table the write names
+    /// is not read.
+    #[test]
+    fn a_table_that_moved_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        let before = table_marks(&open_at(&master).db, &[]).unwrap();
+        assert_eq!(before["djmdContent"].rows, 12);
+        assert!(before.keys().all(|name| !name.starts_with("sqlite_")));
+        for want in ["agentRegistry", "djmdCue", "djmdMyTag", "djmdSongMyTag"] {
+            assert!(before.contains_key(want), "{want}");
+        }
+        assert_eq!(tables_moved(&before, &before), Vec::<String>::new());
+        let narrowed = table_marks(&open_at(&master).db, &["djmdContent", "nothing"]).unwrap();
+        assert!(!narrowed.contains_key("djmdContent"));
+        assert_eq!(narrowed.len() + 1, before.len());
+        assert_eq!(tables_moved(&before, &narrowed), ["djmdContent"]);
+        assert_eq!(tables_moved(&narrowed, &before), ["djmdContent"]);
+
+        // A row written (a new update number), a row added, a row removed,
+        // and a table without the column, added to.
+        crate::testing::fixture_sql(
+            &master,
+            &format!(
+                "UPDATE djmdContent SET rb_local_usn = 999999 WHERE ID = '10003'; \
+                 {MEMBERSHIP} ('m1', '700002', '10001', 1, 'm1', 0, 3, 'a', 'a'); \
+                 DELETE FROM djmdMyTag WHERE ID = '700003'; \
+                 CREATE TABLE plain (n INTEGER); INSERT INTO plain VALUES (1);"
+            ),
+        )
+        .unwrap();
+        let after = table_marks(&open_at(&master).db, &[]).unwrap();
+        assert_eq!(
+            tables_moved(&before, &after),
+            ["djmdContent", "djmdMyTag", "djmdSongMyTag", "plain"]
+        );
+        assert_eq!(after["djmdContent"].rows, 12);
+        assert_eq!(after["djmdContent"].top_usn.as_deref(), Some("999999"));
+        assert_eq!(
+            after["plain"],
+            TableMark {
+                rows: 1,
+                top_usn: None
+            }
+        );
+        let but = table_marks(&open_at(&master).db, &["djmdContent", "djmdSongMyTag"]).unwrap();
+        let narrowed = table_marks(&open_at(&master).db, &["djmdContent", "djmdSongMyTag"]);
+        assert_eq!(but, narrowed.unwrap());
+        let mut before_but = before.clone();
+        before_but.remove("djmdContent");
+        before_but.remove("djmdSongMyTag");
+        assert_eq!(tables_moved(&before_but, &but), ["djmdMyTag", "plain"]);
+    }
+
+    /// A track's live tag ids, each once, in text order, as stored; the
+    /// highest live number per tag; the other tracks' rows in four values.
+    #[test]
+    fn the_my_tag_rows_as_an_edit_and_the_reads_read_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        let copy = open_at(&master);
+        assert_eq!(
+            live_my_tag_ids(&copy.db, "10001").unwrap(),
+            Vec::<String>::new()
+        );
+        let none = other_song_my_tags(&copy.db, "10001").unwrap();
+        assert_eq!((none.rows, none.live), (0, 0));
+        assert_eq!((none.top_usn, none.top_updated_at), (None, None));
+        drop(copy);
+        crate::testing::fixture_sql(
+            &master,
+            &format!(
+                "{MEMBERSHIP} ('m1', '9', '10001', 4, 'm1', 0, 3, 'a', 'b'), \
+                 ('m2', '10', '10001', 2, 'm2', 0, 4, 'a', 'c'), \
+                 ('m3', '9', '10001', 7, 'm3', 0, 5, 'a', 'd'), \
+                 ('m4', '700002', '10001', 9, 'm4', 1, 6, 'a', 'e'), \
+                 ('m5', NULL, '10001', 1, 'm5', 0, 7, 'a', 'f'), \
+                 ('m6', '9', '10002', 8, 'm6', 0, 8, 'a', 'g'), \
+                 ('m7', '700002', '10002', 12, 'm7', 1, 9, 'a', 'h'), \
+                 ('m8', '700003', NULL, 2.5, 'm8', 0, 2, 'a', 'i');"
+            ),
+        )
+        .unwrap();
+        let copy = open_at(&master);
+        // Text order: "10" before "9"; NULL as empty; the tombstoned out.
+        assert_eq!(live_my_tag_ids(&copy.db, "10001").unwrap(), ["", "10", "9"]);
+        assert_eq!(live_my_tag_ids(&copy.db, "10002").unwrap(), ["9"]);
+        assert_eq!(
+            live_my_tag_ids(&copy.db, "424242").unwrap(),
+            Vec::<String>::new()
+        );
+        let tags: Vec<String> = ["9", "700002", "10", "9", "none", "700003"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let tops = my_tag_top_numbers(&copy.db, &tags).unwrap();
+        let top = |tag: &str| tops[tag];
+        // Any track's live rows; a tombstoned row does not count; a tag
+        // with no live row is 0; a number that is not whole is none.
+        assert_eq!(top("9"), Some(8));
+        assert_eq!(top("10"), Some(2));
+        assert_eq!(top("700002"), Some(0));
+        assert_eq!(top("none"), Some(0));
+        assert_eq!(top("700003"), None);
+        assert_eq!(tops.len(), 5);
+        // The rows that are not 10001's: 10002's two and the NULL one.
+        let others = other_song_my_tags(&copy.db, "10001").unwrap();
+        assert_eq!((others.rows, others.live), (3, 2));
+        assert_eq!(others.top_usn.as_deref(), Some("9"));
+        assert_eq!(others.top_updated_at.as_deref(), Some("i"));
+        let others = other_song_my_tags(&copy.db, "10002").unwrap();
+        assert_eq!((others.rows, others.live), (6, 5));
+        assert_eq!(others.top_usn.as_deref(), Some("7"));
+    }
+
+    /// A read of the memberships that fails is an error, never "no tags":
+    /// here the table lacks its `MyTagID` column, on upstream's own
+    /// connection (a copy of such a library does not open).
+    #[test]
+    fn memberships_that_cannot_be_read_are_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        crate::testing::fixture_sql(
+            &master,
+            "ALTER TABLE djmdSongMyTag RENAME COLUMN MyTagID TO MyTagGone;",
+        )
+        .unwrap();
+        let location = rbl_db::LibraryLocation {
+            master_db: master.clone(),
+            share_root: dir.path().join("share"),
+            passphrase: FIXTURE_PASSPHRASE.into(),
+            is_real_install: false,
+        };
+        let db = rbl_db::Library::open(location, rbl_db::OpenMode::ReadOnly).unwrap();
+        for read in [
+            live_my_tag_ids(&db, "10000").map(|_| ()),
+            my_tag_top_numbers(&db, &["700002".to_string()]).map(|_| ()),
+            song_my_tags(&db, "10000").map(|_| ()),
+        ] {
+            assert!(matches!(read, Err(LibraryError::Unreadable(_))), "{read:?}");
+        }
+        // Upstream's details read gives no My Tag then, and no error.
+        assert_eq!(db.track_details("10000").unwrap().unwrap().my_tags, [""; 0]);
     }
 
     #[test]

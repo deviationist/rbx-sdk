@@ -15,7 +15,9 @@
 //! kept). The SDK writes no SQL of its own here: what it reads before and
 //! after are SELECTs (`read.rs`). The read-back reads the track's tag ids
 //! directly, with any error surfaced, so a read that fails is a failure,
-//! never "no tags".
+//! never "no tags": it does not take `TrackDetails::my_tags` (empty when
+//! the catalog cannot be read) as its evidence, and compares that list
+//! only after the catalog and the rows were read with their errors.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -27,13 +29,15 @@ use super::model::{
     EditRefusalReason, EditTrackOptions, MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure,
     MyTagsOutcome, MyTagsRefusal, MY_TAGS_FIELD,
 };
-use super::read::{self, SongMyTag, StoredColumn};
+use super::read::{self, OtherSongMyTags, SongMyTag, StoredColumn, TableMark};
 use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
 use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
-use crate::library::model::{LibraryOptions, MyTagCategory, MyTagRef, RunningApp, WriteChecks};
+use crate::library::model::{
+    LibraryOptions, MyTagCategory, MyTagRef, RunningApp, TrackDetails, WriteChecks,
+};
 use crate::library::my_tags::{catalog, refs};
 use crate::library::open::{self, guard};
 use crate::version::EDIT_SCHEMA_VERSION;
@@ -311,7 +315,21 @@ struct Written {
     /// them (the counter's after the call, when it wrote any).
     rows: usize,
     usn: i64,
+    /// For each tag given, the highest number of its live rows (any
+    /// track's) before the call: a new row is numbered one past it.
+    tops: BTreeMap<String, Option<i64>>,
+    /// The other tracks' `djmdSongMyTag` rows, before the call.
+    other_tracks: OtherSongMyTags,
+    /// A mark of every table the call is not expected to change
+    /// (`TABLES_WRITTEN`), before the call.
+    others: BTreeMap<String, TableMark>,
 }
+
+/// The tables upstream's My Tag call writes: the memberships and the
+/// update counter's. Every other table must be as it was (the read-back's
+/// `tables_moved`); so must the other tracks' memberships
+/// (`other_song_my_tags`).
+const TABLES_WRITTEN: &[&str] = &["djmdSongMyTag", "agentRegistry"];
 
 /// The tag ids of the live rows, each once.
 fn live_tags(rows: &[SongMyTag]) -> BTreeSet<String> {
@@ -323,7 +341,8 @@ fn live_tags(rows: &[SongMyTag]) -> BTreeSet<String> {
 
 /// The tags `ids`, each once: the catalog's in its order, named as the
 /// track details name them, then any id the catalog does not list, in id
-/// order, with an empty name and category.
+/// order, with an empty name and category. The id order is the ids' text
+/// order, not their number's: `"10"` comes before `"9"`.
 fn named(catalog: &[MyTagCategory], ids: &BTreeSet<String>) -> Vec<MyTagRef> {
     let wanted: Vec<String> = ids.iter().cloned().collect();
     let mut out = refs(catalog, &wanted);
@@ -408,6 +427,12 @@ fn write(
     let comment =
         read::stored_column(writer.library(), id, COMMENT).map_err(|e| fail_library(&e, false))?;
     let counter = read::update_counter(writer.library()).map_err(|e| fail_library(&e, false))?;
+    let tops = read::my_tag_top_numbers(writer.library(), &edit.tags)
+        .map_err(|e| fail_library(&e, false))?;
+    let other_tracks =
+        read::other_song_my_tags(writer.library(), id).map_err(|e| fail_library(&e, false))?;
+    let others =
+        read::table_marks(writer.library(), TABLES_WRITTEN).map_err(|e| fail_library(&e, false))?;
 
     // Step 6. From here on the library may have changed.
     let (rows, usn) = call(&mut writer, id, edit)?;
@@ -428,6 +453,9 @@ fn write(
         counter,
         rows,
         usn,
+        tops,
+        other_tracks,
+        others,
     })
 }
 
@@ -446,15 +474,21 @@ fn listed(ids: &BTreeSet<&str>) -> String {
 /// - a live row of a tag the track keeps, and every row that was not live,
 ///   is as it was;
 /// - a live row of a tag the track loses is tombstoned (no longer live,
-///   its tag and number kept) with upstream's update number;
+///   its tag and number kept) with upstream's update number, and its
+///   `updated_at` moved;
 /// - a tag the track gains has one new live row, with upstream's update
-///   number; there is no other new row;
+///   number, numbered one past the highest number that tag's live rows
+///   had before the call (`tops`, any track's); there is no other new row;
 /// - upstream's count is the rows tombstoned and the rows added.
+///
+/// The other tracks' rows are the read-back's next check
+/// (`other_song_my_tags`).
 fn check_rows(
     id: &str,
     edit: &MyTagEdit,
     before: &[SongMyTag],
     after: &[SongMyTag],
+    tops: &BTreeMap<String, Option<i64>>,
     rows: usize,
     usn: i64,
 ) -> Result<(), Stop> {
@@ -490,17 +524,7 @@ fn check_rows(
             )));
         };
         if was_row.live && !want.contains(was_row.tag.as_str()) {
-            if now_row.live
-                || now_row.tag != was_row.tag
-                || now_row.track_no != was_row.track_no
-                || now_row.rb_local_usn != Some(usn)
-            {
-                return Err(broken(format!(
-                    "the read-back of {id} has its My Tag row {row} (tag {}) not tombstoned as \
-                     upstream tombstones it, with the update number {usn}",
-                    was_row.tag
-                )));
-            }
+            check_tombstoned(id, was_row, now_row, usn)?;
             tombstoned += 1;
         } else if now_row != was_row {
             return Err(broken(format!(
@@ -516,16 +540,10 @@ fn check_rows(
             continue;
         }
         let tag = now_row.tag.as_str();
-        if !now_row.live
-            || was.contains(tag)
-            || !want.contains(tag)
-            || now_row.rb_local_usn != Some(usn)
-        {
-            return Err(broken(format!(
-                "the read-back of {id} has a new My Tag row {row} (tag {tag}) that is not one \
-                 upstream adds"
-            )));
+        if was.contains(tag) || !want.contains(tag) {
+            return Err(not_one_upstream_adds(id, now_row));
         }
+        check_added(id, now_row, tops, usn)?;
         *added.entry(tag).or_default() += 1;
     }
     let gained: BTreeSet<&str> = want.difference(&was).copied().collect();
@@ -547,6 +565,68 @@ fn check_rows(
     Ok(())
 }
 
+/// A row of a tag the track lost: tombstoned as upstream tombstones it (no
+/// longer live, its tag and number kept, upstream's update number), and
+/// its `updated_at` moved.
+fn check_tombstoned(id: &str, was: &SongMyTag, now: &SongMyTag, usn: i64) -> Result<(), Stop> {
+    let (row, tag) = (&was.id, &was.tag);
+    if now.live
+        || now.tag != was.tag
+        || now.track_no != was.track_no
+        || now.rb_local_usn != Some(usn)
+    {
+        return Err(broken(format!(
+            "the read-back of {id} has its My Tag row {row} (tag {tag}) not tombstoned as \
+             upstream tombstones it, with the update number {usn}"
+        )));
+    }
+    if now.updated_at.is_none() || now.updated_at == was.updated_at {
+        return Err(broken(format!(
+            "the read-back of {id} has its My Tag row {row} (tag {tag}) tombstoned with the \
+             updated_at it had: upstream stamps the row"
+        )));
+    }
+    Ok(())
+}
+
+fn not_one_upstream_adds(id: &str, row: &SongMyTag) -> Stop {
+    broken(format!(
+        "the read-back of {id} has a new My Tag row {} (tag {}) that is not one upstream adds",
+        row.id, row.tag
+    ))
+}
+
+/// A new row of a tag the track gained: live, with upstream's update
+/// number, numbered one past the highest number the tag's live rows had
+/// before the call (`tops`). A highest number that was not read, or is not
+/// a whole number, is a failure too: the row's number cannot be checked.
+fn check_added(
+    id: &str,
+    row: &SongMyTag,
+    tops: &BTreeMap<String, Option<i64>>,
+    usn: i64,
+) -> Result<(), Stop> {
+    if !row.live || row.rb_local_usn != Some(usn) {
+        return Err(not_one_upstream_adds(id, row));
+    }
+    let next = tops
+        .get(&row.tag)
+        .copied()
+        .flatten()
+        .and_then(|top| top.checked_add(1));
+    if next.is_none() || row.track_no != next {
+        return Err(broken(format!(
+            "the read-back of {id} has a new My Tag row {} (tag {}) numbered {}, not {}: one \
+             past the highest number the tag's live rows had",
+            row.id,
+            row.tag,
+            show(row.track_no),
+            show(next)
+        )));
+    }
+    Ok(())
+}
+
 /// A count in a mismatch message.
 fn show(n: Option<i64>) -> String {
     n.map_or_else(|| "none".to_string(), |n| n.to_string())
@@ -558,9 +638,12 @@ fn show(n: Option<i64>) -> String {
 /// private copy, `quick_check`, then the read-back, each read with its
 /// errors surfaced: the catalog as it was; the track's `djmdSongMyTag`
 /// rows, read directly, as the writer's session left them and as upstream's
-/// call writes them (`check_rows`); the update counter at upstream's update
-/// number when it wrote rows, else as it was; the track's comment and its
-/// row as they were; and the track's details naming the tags the rows hold.
+/// call writes them (`check_rows`); the other tracks' rows as they were;
+/// the update counter at upstream's update number when it wrote rows, else
+/// as it was; the track's comment and its row as they were; the track's
+/// live tag ids (`LibraryCopy::track_my_tag_ids`) those of its live rows,
+/// and its details naming them as the catalog does; and no table but the
+/// ones the call writes (`TABLES_WRITTEN`) moved.
 /// Gives the track's local path, whether the map matched, and the sidecar
 /// files left.
 fn read_back(
@@ -614,9 +697,19 @@ fn read_back(
         edit,
         &written.rows_before,
         &rows,
+        &written.tops,
         written.rows,
         written.usn,
     )?;
+    let other_tracks =
+        read::other_song_my_tags(&copy.db, id).map_err(|e| fail_library(&e, true))?;
+    if other_tracks != written.other_tracks {
+        return Err(broken(format!(
+            "after the edit of {id} the other tracks' My Tag rows are not as they were (their \
+             count, their live count, their highest rb_local_usn or updated_at): a My Tag edit \
+             writes its own track's rows only"
+        )));
+    }
 
     let counter = read::update_counter(&copy.db).map_err(|e| fail_library(&e, true))?;
     if written.rows > 0 {
@@ -646,9 +739,51 @@ fn read_back(
         )));
     }
 
+    let details = check_reads(&copy, id, &catalog, &rows)?;
+
+    let others = read::table_marks(&copy.db, TABLES_WRITTEN).map_err(|e| fail_library(&e, true))?;
+    let moved = read::tables_moved(&written.others, &others);
+    if !moved.is_empty() {
+        return Err(broken(format!(
+            "after the My Tag edit another table moved (its row count or its highest \
+             rb_local_usn): {}",
+            moved.join(", ")
+        )));
+    }
+    Ok((details.summary.local_path, details.summary.mapped, left))
+}
+
+/// The reads of the reopened copy against the track's rows `rows` (read
+/// directly) and the catalog `catalog` (read on this copy, its error
+/// surfaced): the track's live tag ids (`LibraryCopy::track_my_tag_ids`)
+/// are the live rows', and its details name them as the catalog does.
+/// Gives the details.
+fn check_reads(
+    copy: &LibraryCopy,
+    id: &str,
+    catalog: &[MyTagCategory],
+    rows: &[SongMyTag],
+) -> Result<TrackDetails, Stop> {
+    // The public read of the track's live tag ids gives the rows' (its
+    // errors surfaced: a read that fails is a failure here).
+    let ids: Vec<String> = live_tags(rows).into_iter().collect();
+    let read_ids = copy
+        .track_my_tag_ids(id)
+        .map_err(|e| fail_library(&e, true))?;
+    if read_ids != ids {
+        let set = |ids: &[String]| listed(&ids.iter().map(String::as_str).collect());
+        return Err(broken(format!(
+            "the read-back of {id} reads the track's live My Tag ids as {}, not {}",
+            set(&read_ids),
+            set(&ids)
+        )));
+    }
+    // The details name those ids through the catalog. An empty list there
+    // can also mean a catalog that could not be read, so it is not this
+    // read-back's evidence: the catalog was read before, on this copy, with
+    // its error surfaced (and is kept), and the rows were read directly.
     let details = copy.track(id).map_err(|e| fail_library(&e, true))?;
-    let ids: Vec<String> = live_tags(&rows).into_iter().collect();
-    let want = refs(&catalog, &ids);
+    let want = refs(catalog, &ids);
     if details.my_tags != want {
         let shown = |tags: &[MyTagRef]| -> String {
             let ids: BTreeSet<&str> = tags.iter().map(|tag| tag.id.as_str()).collect();
@@ -660,7 +795,7 @@ fn read_back(
             shown(&want)
         )));
     }
-    Ok((details.summary.local_path, details.summary.mapped, left))
+    Ok(details)
 }
 
 /// The whole edit, steps 2 to 10.
@@ -875,14 +1010,73 @@ mod tests {
         let body = &text[start..];
         let body = &body[..body[1..].find("pub fn ").map_or(body.len(), |end| end + 1)];
         let quoted = format!("\"{NO_MY_TAG}{{tag}}\"");
-        assert!(
-            body.contains(&quoted),
-            "upstream's update_my_tags_with_undo no longer says {quoted}"
+        // Exactly once: a second refusal with the same words (of another
+        // cause, or made after a write) would pass as the tag's.
+        assert_eq!(
+            body.matches(quoted.as_str()).count(),
+            1,
+            "upstream's update_my_tags_with_undo no longer says {quoted} exactly once"
+        );
+        // And the words nowhere else in the call, in any other spelling.
+        assert_eq!(
+            body.matches(NO_MY_TAG.trim_end()).count(),
+            1,
+            "upstream's update_my_tags_with_undo says `{}` more than once",
+            NO_MY_TAG.trim_end()
         );
     }
 
+    /// A refusal of upstream's call that is not a tag's: its `no track
+    /// <id>`, for an id no live track has (the edit's step 4 refuses that
+    /// id first, so only another writer can bring it to the call). It is
+    /// `failed`, `internal`, with upstream's message and `library_changed:
+    /// true`, on every operation, a tag given or none; a refused tag on a
+    /// live track is still the tag's refusal.
+    #[test]
+    fn a_refusal_that_is_not_a_tags_is_a_failure() {
+        let (_dir, master) = library();
+        let location = rbl_db::LibraryLocation {
+            master_db: master.clone(),
+            share_root: master.with_file_name("share"),
+            passphrase: FIXTURE_PASSPHRASE.into(),
+            is_real_install: false,
+        };
+        let mut writer = Writer::open(location, master.with_file_name("backups-off")).unwrap();
+        writer.disable_automatic_backups();
+        assert!(!writer.has_track("424242").unwrap());
+        for edit in [
+            tags(MyTagOp::Add, &[PEAK]),
+            tags(MyTagOp::Replace, &[]),
+            tags(MyTagOp::Remove, &[WARM_UP]),
+            // Upstream looks the track up before the tags.
+            tags(MyTagOp::Add, &["424242"]),
+        ] {
+            let Err(Stop::Failed {
+                error,
+                library_changed,
+            }) = call(&mut writer, "424242", &edit)
+            else {
+                panic!("not a failure: {edit:?}");
+            };
+            assert!(library_changed, "{edit:?}");
+            assert_eq!(error.kind, ErrorKind::Internal, "{edit:?}");
+            assert_eq!(
+                error.message, "editing the My Tags: upstream refused: no track 424242",
+                "{edit:?}"
+            );
+        }
+        // The tag's refusal, on a live track, is not a failure.
+        let Err(Stop::Refused { reason, message }) =
+            call(&mut writer, "10000", &tags(MyTagOp::Add, &[SITUATION]))
+        else {
+            panic!("not a refusal");
+        };
+        assert_eq!(reason, EditRefusalReason::InvalidValue);
+        assert_eq!(message, format!("no My Tag {SITUATION}"));
+    }
+
     /// The tags named: the catalog's in its order, then the others in id
-    /// order, with an empty name and category.
+    /// order (text order: `10` before `9`), with an empty name and category.
     #[test]
     fn tags_are_named_through_the_catalog_then_by_id() {
         let catalog = vec![MyTagCategory {
@@ -937,6 +1131,9 @@ mod tests {
         // Replace with Warm-up: Peak's two rows and 700009's tombstoned, a
         // new Warm-up row.
         let usn = 20;
+        // The highest live number of each tag given, any track's, before.
+        let tops: BTreeMap<String, Option<i64>> =
+            BTreeMap::from([(PEAK.into(), Some(4)), (WARM_UP.into(), Some(2))]);
         let replaced = vec![
             row("a", PEAK, 1, false, usn),
             row("b", PEAK, 4, false, usn),
@@ -945,12 +1142,12 @@ mod tests {
             row("e", WARM_UP, 3, true, usn),
         ];
         let replace = tags(MyTagOp::Replace, &[WARM_UP, WARM_UP]);
-        assert!(check_rows("10001", &replace, &before, &replaced, 4, usn).is_ok());
+        assert!(check_rows("10001", &replace, &before, &replaced, &tops, 4, usn).is_ok());
         // Add Warm-up: a new row, the rest as they were.
         let mut added = before.clone();
         added.push(row("e", WARM_UP, 3, true, usn));
         let add = tags(MyTagOp::Add, &[WARM_UP, PEAK]);
-        assert!(check_rows("10001", &add, &before, &added, 1, usn).is_ok());
+        assert!(check_rows("10001", &add, &before, &added, &tops, 1, usn).is_ok());
         // Remove Peak: both its rows.
         let removed = vec![
             row("a", PEAK, 1, false, usn),
@@ -959,7 +1156,7 @@ mod tests {
             row("d", "700009", 3, true, 8),
         ];
         let remove = tags(MyTagOp::Remove, &[PEAK, WARM_UP]);
-        assert!(check_rows("10001", &remove, &before, &removed, 2, usn).is_ok());
+        assert!(check_rows("10001", &remove, &before, &removed, &tops, 2, usn).is_ok());
         // Nothing to do: nothing written.
         for edit in [
             tags(MyTagOp::Add, &[]),
@@ -968,7 +1165,7 @@ mod tests {
             tags(MyTagOp::Replace, &["700009", PEAK]),
         ] {
             assert!(
-                check_rows("10001", &edit, &before, &before, 0, usn).is_ok(),
+                check_rows("10001", &edit, &before, &before, &tops, 0, usn).is_ok(),
                 "{edit:?}"
             );
         }
@@ -977,7 +1174,7 @@ mod tests {
             let Err(Stop::Failed {
                 error,
                 library_changed,
-            }) = check_rows("10001", edit, &before, after, rows, usn)
+            }) = check_rows("10001", edit, &before, after, &tops, rows, usn)
             else {
                 panic!("taken: {says}");
             };
@@ -1005,7 +1202,7 @@ mod tests {
         stray.push(row("z", PEAK, 9, true, usn));
         fails(&remove, &stray, 3, "has the My Tags");
         let mut doubled = added.clone();
-        doubled.push(row("f", WARM_UP, 4, true, usn));
+        doubled.push(row("f", WARM_UP, 3, true, usn));
         fails(&add, &doubled, 2, "not one for each of {700003}");
         let mut other_usn = added.clone();
         other_usn[4].rb_local_usn = Some(usn + 1);
@@ -1016,6 +1213,113 @@ mod tests {
         // Upstream's count does not match.
         fails(&add, &added, 2, "wrote 2 My Tag rows of 10001, not the 0");
         fails(&replace, &replaced, 3, "not the 3 it took off and the 1");
+    }
+
+    /// The row check, further: a tombstone's `updated_at` must have moved,
+    /// and a new row is numbered one past the highest number its tag's
+    /// live rows had before the call, any track's (1 for a tag with none).
+    #[test]
+    fn a_tombstone_is_stamped_and_a_new_row_numbered_past_its_tags_highest() {
+        let before = vec![
+            row("a", PEAK, 1, true, 5),
+            row("b", PEAK, 4, true, 6),
+            row("c", WARM_UP, 2, false, 7),
+            row("d", "700009", 3, true, 8),
+        ];
+        let usn = 20;
+        let tops: BTreeMap<String, Option<i64>> =
+            BTreeMap::from([(PEAK.into(), Some(4)), (WARM_UP.into(), Some(2))]);
+        let mut added = before.clone();
+        added.push(row("e", WARM_UP, 3, true, usn));
+        let add = tags(MyTagOp::Add, &[WARM_UP, PEAK]);
+        let removed = vec![
+            row("a", PEAK, 1, false, usn),
+            row("b", PEAK, 4, false, usn),
+            row("c", WARM_UP, 2, false, 7),
+            row("d", "700009", 3, true, 8),
+        ];
+        let remove = tags(MyTagOp::Remove, &[PEAK, WARM_UP]);
+        assert!(check_rows("10001", &add, &before, &added, &tops, 1, usn).is_ok());
+        assert!(check_rows("10001", &remove, &before, &removed, &tops, 2, usn).is_ok());
+        let fails = |edit: &MyTagEdit, after: &[SongMyTag], rows: usize, says: &str| {
+            let Err(Stop::Failed {
+                error,
+                library_changed,
+            }) = check_rows("10001", edit, &before, after, &tops, rows, usn)
+            else {
+                panic!("taken: {says}");
+            };
+            assert!(library_changed, "{says}");
+            assert_eq!(error.kind, ErrorKind::Internal, "{says}");
+            assert!(error.message.contains(says), "{says}: {}", error.message);
+        };
+        // A tombstone whose `updated_at` did not move.
+        let mut unstamped = removed.clone();
+        unstamped[0].updated_at = before[0].updated_at.clone();
+        fails(
+            &remove,
+            &unstamped,
+            2,
+            "row a (tag 700002) tombstoned with the updated_at it had",
+        );
+        let mut no_stamp = removed.clone();
+        no_stamp[1].updated_at = None;
+        fails(
+            &remove,
+            &no_stamp,
+            2,
+            "row b (tag 700002) tombstoned with the updated_at it had",
+        );
+        // A new row not numbered one past the tag's highest live number.
+        for wrong in [Some(2), Some(4), Some(1), None] {
+            let mut misnumbered = added.clone();
+            misnumbered[4].track_no = wrong;
+            fails(
+                &add,
+                &misnumbered,
+                1,
+                "new My Tag row e (tag 700003) numbered",
+            );
+        }
+        let mut misnumbered = added.clone();
+        misnumbered[4].track_no = Some(9);
+        fails(
+            &add,
+            &misnumbered,
+            1,
+            "numbered 9, not 3: one past the highest",
+        );
+        // The highest number was not read, or is not a whole number: the
+        // new row's number cannot be checked, which is a failure too.
+        for unknown in [
+            BTreeMap::new(),
+            BTreeMap::from([(WARM_UP.to_string(), None)]),
+            BTreeMap::from([(WARM_UP.to_string(), Some(i64::MAX))]),
+        ] {
+            let Err(Stop::Failed { error, .. }) =
+                check_rows("10001", &add, &before, &added, &unknown, 1, usn)
+            else {
+                panic!("taken: {unknown:?}");
+            };
+            assert!(
+                error.message.contains("numbered 3, not none"),
+                "{}",
+                error.message
+            );
+        }
+        // A tag with no live row before starts at 1.
+        let first = vec![row("n", "700010", 1, true, usn)];
+        let firsts = BTreeMap::from([("700010".to_string(), Some(0))]);
+        assert!(check_rows(
+            "10001",
+            &tags(MyTagOp::Add, &["700010"]),
+            &[],
+            &first,
+            &firsts,
+            1,
+            usn
+        )
+        .is_ok());
     }
 
     /// The installed library is refused at step 2, by path or a `./`
@@ -1110,6 +1414,28 @@ mod tests {
         nothing.rows_before = nothing.rows_after.clone();
         nothing.rows = 0;
         fails(&nothing, "though the edit wrote nothing");
+        // The new row is Peak's first: numbered 1, one past 0.
+        assert_eq!(written.tops, BTreeMap::from([(PEAK.into(), Some(0))]));
+        let mut other_top = written.clone();
+        other_top.tops.insert(PEAK.into(), Some(4));
+        fails(&other_top, "numbered 1, not 5");
+        // Another track's membership, or another table, claimed to have
+        // been otherwise before.
+        let mut other_tracks = written.clone();
+        other_tracks.other_tracks.rows += 1;
+        fails(
+            &other_tracks,
+            "the other tracks' My Tag rows are not as they were",
+        );
+        assert!(!written.others.contains_key("djmdSongMyTag"));
+        let mut other_table = written.clone();
+        other_table.others.get_mut("djmdMyTag").unwrap().rows += 1;
+        other_table.others.remove("djmdCue");
+        fails(
+            &other_table,
+            "after the My Tag edit another table moved (its row count or its highest \
+             rb_local_usn): djmdCue, djmdMyTag",
+        );
 
         // The edit itself stands: the library did change.
         let copy = LibraryCopy::open(
@@ -1167,6 +1493,51 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// A membership of another track, or a row of another table, written by
+    /// hand after the edit: the read-back fails (`failed`,
+    /// `library_changed: true`), each with its own message.
+    #[test]
+    fn another_tracks_membership_or_another_table_moved_fails_the_read_back() {
+        let (_dir, master) = library();
+        let options = granted();
+        let edit = tags(MyTagOp::Add, &[PEAK]);
+        check_target(&master, &plain()).unwrap();
+        let written = write(&master, "10000", &edit, options.passphrase.as_ref()).unwrap();
+        assert!(read_back(&master, "10000", &edit, &options, &written).is_ok());
+        let fails = |says: &str| {
+            let result = read_back(&master, "10000", &edit, &options, &written).map(|_| ());
+            let Err(Stop::Failed {
+                error,
+                library_changed,
+            }) = result
+            else {
+                panic!("not a failure: {says}: {result:?}");
+            };
+            assert!(library_changed, "{says}");
+            assert_eq!(error.kind, ErrorKind::Internal, "{says}");
+            assert!(error.message.contains(says), "{says}: {}", error.message);
+        };
+        // A table the call does not write.
+        fixture_sql(
+            &master,
+            "UPDATE djmdArtist SET rb_local_usn = 999999 WHERE ID = \
+             (SELECT MIN(ID) FROM djmdArtist);",
+        )
+        .unwrap();
+        fails("another table moved (its row count or its highest rb_local_usn): djmdArtist");
+        // Another track's membership (checked before the tables).
+        fixture_sql(
+            &master,
+            &format!(
+                "INSERT INTO djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, UUID, \
+                 rb_local_deleted, created_at, updated_at) VALUES ('behind', '{WARM_UP}', \
+                 '10001', 1, 'behind', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00');"
+            ),
+        )
+        .unwrap();
+        fails("after the edit of 10000 the other tracks' My Tag rows are not as they were");
     }
 
     /// The track's details must name the tags its rows hold: a read of them

@@ -251,8 +251,8 @@ fn replace_add_and_remove_are_written_and_read_back() {
 }
 
 /// A set the track already has, whichever way it is asked for: `changed:
-/// false`, no row written, and every table, the counter included, as it
-/// was.
+/// false`, no row written, and the copy's bytes as they were (so every
+/// table, the counter included, and the share folder).
 #[test]
 fn the_same_set_again_writes_nothing() {
     let lib = library(&LibrarySpec::default());
@@ -263,7 +263,7 @@ fn the_same_set_again_writes_nothing() {
         &tag_edit(MyTagOp::Add, &[PEAK]),
         &options,
     ));
-    let before = tables_but(&lib.copy(), &[]);
+    let before = lib.state();
     let cases: [(MyTagOp, &[&str]); 7] = [
         (MyTagOp::Replace, &[PEAK]),
         (MyTagOp::Replace, &[PEAK, PEAK]),
@@ -283,8 +283,8 @@ fn the_same_set_again_writes_nothing() {
         assert!(!e.changed, "{op} {tags:?}");
         assert_eq!(e.rows, 0, "{op} {tags:?}");
         assert_eq!((&e.before, &e.after), (&vec![peak()], &vec![peak()]));
-        let copy = still_opens(&lib);
-        assert_eq!(tables_but(&copy, &[]), before, "{op} {tags:?}");
+        assert_eq!(lib.state(), before, "{op} {tags:?}");
+        still_opens(&lib);
     }
     // A track with none, cleared: nothing written either.
     let e = tags_edited(edit_my_tags(
@@ -295,7 +295,8 @@ fn the_same_set_again_writes_nothing() {
     ));
     assert!(!e.changed);
     assert_eq!((e.rows, e.before, e.after), (0, vec![], vec![]));
-    assert_eq!(tables_but(&still_opens(&lib), &[]), before);
+    assert_eq!(lib.state(), before);
+    still_opens(&lib);
 }
 
 /// Every refusal leaves the copy's bytes as they were: a tag upstream

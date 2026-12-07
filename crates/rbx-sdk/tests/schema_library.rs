@@ -853,9 +853,11 @@ fn serialises_to_the_fixture_and_round_trips() {
 
 /// Without a path map a summary has the keys SDK 0.2.0 wrote, plus
 /// `color_id` (added after version 1 was set, an additive field): `mapped`
-/// is absent, not `null`. The key set is written out here.
+/// is absent, not `null`. The details add their own keys, `my_tags` (also
+/// added after version 1 was set, an additive field) among them. Both key
+/// sets are written out here.
 #[test]
-fn a_summary_without_mapped_has_the_0_2_0_keys_and_color_id() {
+fn a_summary_has_the_0_2_0_keys_and_color_id_and_the_details_add_my_tags() {
     let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
     let summary_keys = [
         "album",

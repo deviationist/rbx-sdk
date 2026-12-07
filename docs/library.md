@@ -978,7 +978,28 @@ not list (a deleted tag, say) is left out, so every tag a track shows is in
 the catalog under its category. A track with none has an empty list. When
 the catalog cannot be read, the track's details still come, with no My Tag,
 as upstream's details read leaves out the My Tags it cannot read;
-`my_tags()` reports the error.
+`my_tags()` reports the error. So an empty `my_tags` alone does not prove
+that a track has no My Tag: `my_tags()` and `track_my_tag_ids` (below) say
+so, each with its own error. No write's read-back takes this list as its
+evidence (`library-edits.md`, *My Tags*, step 9).
+
+**A track's live My Tag ids: `LibraryCopy::track_my_tag_ids(id)`**, a list
+of ids (`Result<Vec<String>, LibraryError>`; in JSON an array of strings):
+the `MyTagID` of each live `djmdSongMyTag` row of the track, each once, as
+stored (read as text, NULL as empty), in the ids' text order (`10` before
+`9`). It gives **every live membership**, also the ones `my_tags` leaves
+out: of a tag whose category is deleted or missing, of a deleted tag, of a
+category's id, of an id `djmdMyTag` does not hold. They are the tags a My
+Tag edit starts from (the `before` of its outcome) and the rows upstream's
+writer reads. An id here that the catalog does not list is either a live
+tag without a listed category, which `edit_my_tags` takes, or not a live
+tag, which it refuses (`no My Tag <id>`) when given and which `replace`
+tombstones when not (`library-edits.md`, *My Tags*). It is the SDK's own
+read of the private copy, as the key names are, because upstream's details
+read (`my_tags_of`) gives the same ids but passes over what it cannot
+read: here a read that fails is `unreadable`, never "no tags". No live
+track with that id (in its own decimal spelling) is `unknown_track`; a
+track with none has an empty list.
 
 **Importable files: `is_importable(path)`**, a `bool`, on no library.
 Whether `add_track` imports a file of this format: upstream's own rule
@@ -1003,7 +1024,18 @@ reading of `djmdContent.Analysed` (`rbl_index::Library::unanalysed_rows`'s
 comment): 0 is not analysed, bit `0x80` is the analysis lock, any non-zero
 value (a locked track included) counts as analysed; `has_analysis_file` is a
 non-empty `AnalysisDataPath`. Upstream's index keeps only "non-zero", so the
-SDK reads the raw column itself, once, at open, to see the lock bit. Other
+SDK reads the raw column itself, once, at open, to see the lock bit.
+
+**A locked track that was never analysed shows as analysed.** Locking a
+track whose `Analysed` is 0 makes it 128, the lock bit alone, which is not
+0: `analyzed: true`, `locked: true`. That is upstream's rule, mirrored and
+pinned against its source: its index's loader keeps `Analysed != 0`
+(`crates/rbl-index/src/load.rs:321`), which is what its app's track list
+marks as analysed, and `unanalysed_rows` asks for exactly 0 and says "a
+track with the analysis lock has bit 0x80 set there, so it never counts as
+unanalysed" (`crates/rbl-index/src/lib.rs:821-828`). The SDK does not mask
+the lock bit, so that it shows what upstream shows. `has_analysis_file`
+tells the two apart: such a track has no analysis file. Other
 bits of the value are not interpreted (upstream's own notes say they are not
 all understood). The edit field `analysis_lock` sets and clears the lock bit
 through upstream's own call, keeping the others (`library-edits.md`,

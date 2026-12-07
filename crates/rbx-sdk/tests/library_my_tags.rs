@@ -407,6 +407,88 @@ fn a_tracks_tags_are_named_in_the_catalogs_order() {
     );
 }
 
+/// A track's live My Tag ids (`track_my_tag_ids`): every live membership,
+/// each once, in text order, the ones `TrackDetails::my_tags` hides
+/// included: a tag whose category is gone or deleted, a deleted tag, a
+/// category's id and an id `djmdMyTag` does not hold. A removed membership
+/// is not there; a track with none has an empty list; an id no live track
+/// has is `UnknownTrack`.
+#[test]
+fn a_tracks_live_tag_ids_include_the_ones_the_details_hide() {
+    let (_dir, master) = fixture();
+    let sql = my_tag_rows(&[
+        // A deleted category with a live tag, a live tag of no category,
+        // and a deleted tag of the live category.
+        ("700010", 2, Some("Gone"), 1, "root", 1),
+        ("700011", 1, Some("Orphan"), 0, "700010", 0),
+        ("9", 2, Some("Loose"), 0, "nowhere", 0),
+        ("700006", 3, Some("Old"), 0, MY_TAG_CATEGORY, 1),
+    ]) + &memberships(&[
+        (MY_TAG_WARM_UP, "10000", 1, 0),
+        (MY_TAG_PEAK, "10000", 5, 0),
+        (MY_TAG_PEAK, "10000", 6, 0),
+        ("700011", "10000", 1, 0),
+        ("9", "10000", 1, 0),
+        ("700006", "10000", 1, 0),
+        (MY_TAG_CATEGORY, "10000", 1, 0),
+        ("10", "10000", 1, 0),
+        // 10001: a membership removed, and a hidden one.
+        (MY_TAG_PEAK, "10001", 2, 1),
+        ("700011", "10001", 2, 0),
+    ]);
+    fixture_sql(&master, &sql).unwrap();
+    let copy = open(&master);
+    // Text order: "10" before "700001" before "9".
+    assert_eq!(
+        copy.track_my_tag_ids("10000").unwrap(),
+        [
+            "10",
+            MY_TAG_CATEGORY,
+            MY_TAG_PEAK,
+            MY_TAG_WARM_UP,
+            "700006",
+            "700011",
+            "9"
+        ]
+    );
+    // The details name the catalog's only.
+    assert_eq!(
+        copy.track("10000").unwrap().my_tags,
+        [
+            tag_ref(MY_TAG_PEAK, "Peak", "Situation"),
+            tag_ref(MY_TAG_WARM_UP, "Warm-up", "Situation"),
+        ]
+    );
+    assert_eq!(copy.track_my_tag_ids("10001").unwrap(), ["700011"]);
+    assert_eq!(copy.track("10001").unwrap().my_tags, []);
+    assert_eq!(
+        copy.track_my_tag_ids("10002").unwrap(),
+        Vec::<String>::new()
+    );
+    // Upstream's details read gives the same ids (in its own order).
+    let (db, _) = upstream(&master);
+    for id in ["10000", "10001", "10002"] {
+        let theirs: BTreeSet<String> = db
+            .track_details(id)
+            .unwrap()
+            .unwrap()
+            .my_tags
+            .into_iter()
+            .collect();
+        let ours: BTreeSet<String> = copy.track_my_tag_ids(id).unwrap().into_iter().collect();
+        assert_eq!(ours, theirs, "{id}");
+    }
+    for unknown in ["424242", "", "x", "010000"] {
+        assert!(
+            matches!(
+                copy.track_my_tag_ids(unknown),
+                Err(rbx_sdk::LibraryError::UnknownTrack(_))
+            ),
+            "{unknown:?}"
+        );
+    }
+}
+
 /// No live My Tag: an empty catalog, and a track whose memberships name
 /// only deleted tags shows none. The same with no rows at all, and without
 /// the tables (upstream's reads check for them).

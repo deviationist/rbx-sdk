@@ -373,6 +373,40 @@ impl LibraryCopy {
         self.my_tag_catalog().map(<[MyTagCategory]>::to_vec)
     }
 
+    /// The ids of the My Tags the live track `id` has: the `MyTagID` of
+    /// each live `djmdSongMyTag` row of the track, each once, in text order
+    /// (`"10"` before `"9"`), as stored (read as text, NULL as empty).
+    ///
+    /// Unlike [`TrackDetails::my_tags`], which names only the tags the
+    /// catalog lists, this gives **every live membership**: also one of a
+    /// tag whose category is gone, of a deleted tag, or of an id
+    /// `djmdMyTag` does not hold. They are the tags a My Tag edit starts
+    /// from (`edit_my_tags`, its outcome's `before`): upstream's writer
+    /// reads the same rows, and takes a tag by its own row alone. An id
+    /// here that the catalog ([`Self::my_tags`]) does not list is either a
+    /// live tag without a listed category, which an edit takes, or no live
+    /// tag, which an edit refuses (`no My Tag <id>`).
+    ///
+    /// The SDK's own read of the private copy, with its errors surfaced: a
+    /// read that fails is `Unreadable`, never "no tags" (upstream's details
+    /// read gives the same ids for a well-formed library, but passes over
+    /// what it cannot read). No live track with that id is `UnknownTrack`.
+    /// A track with none has an empty list.
+    pub fn track_my_tag_ids(&self, id: &str) -> Result<Vec<String>, LibraryError> {
+        // The id as the library spells it: the index keys a row by its id
+        // as a number, the memberships name it as text.
+        let live = guard("looking up the track", || {
+            self.index
+                .row_of(id)
+                .and_then(|row| self.index.ids.get(row as usize))
+                .is_some_and(|found| found.to_string() == id)
+        })?;
+        if !live {
+            return Err(LibraryError::UnknownTrack(id.to_string()));
+        }
+        edit::read::live_my_tag_ids(&self.db, id)
+    }
+
     /// One live track's raw columns that its details do not show
     /// (`FolderPath`, `FileNameL`, `rb_file_id`, `UUID`, `Analysed`,
     /// `AnalysisDataPath`, `ContentLink`, `AnalysisUpdated`,

@@ -16,6 +16,22 @@ use crate::version::LIBRARY_SCHEMA_VERSION;
 /// (`rbl_index::Library::unanalysed_rows`' comment).
 pub(crate) const ANALYSIS_LOCK: i64 = 0x80;
 
+/// Whether a stored `djmdContent.Analysed` counts as analysed
+/// (`analysis.analyzed`): any value but 0, **the lock bit included**.
+///
+/// That is upstream's own rule, mirrored: its index keeps "non-zero means
+/// rekordbox analysed it" (rbl-index `load.rs`: `u8::from(num(..)? != 0)`),
+/// which is what its app's track list marks as analysed, and its
+/// `unanalysed_rows` asks for exactly 0, saying "a track with the analysis
+/// lock has bit 0x80 set there, so it never counts as unanalysed". So a
+/// track that was never analysed and is then locked (0 becomes 128) shows
+/// as analysed, there and here; `has_analysis_file` still says it has no
+/// analysis. Pinned against upstream's source
+/// (`analysed_is_upstreams_non_zero`).
+pub(crate) fn is_analysed(raw: i64) -> bool {
+    raw != 0
+}
+
 /// A library path through the path map, as the library reads give it: the
 /// local path (unchanged when no pair matches), and whether a pair matched
 /// (`None` when no map is set and for an empty library path).
@@ -231,7 +247,7 @@ impl LibraryCopy {
             library_path,
             mapped,
             analysis: AnalysisState {
-                analyzed: raw != 0,
+                analyzed: is_analysed(raw),
                 locked: raw & ANALYSIS_LOCK != 0,
                 has_analysis_file: !index.analysis_path.get(at).is_empty(),
             },
@@ -258,6 +274,102 @@ mod tests {
         for key in SortKey::ALL {
             assert!(SortColumn::ALL.contains(&column(*key)), "{key}");
         }
+    }
+
+    /// Analysed is "not 0", the lock bit included: a never-analysed track
+    /// that is locked (0 to 128) counts, as it does upstream.
+    #[test]
+    fn any_non_zero_analysed_counts_the_lock_alone_included() {
+        assert!(!is_analysed(0));
+        for raw in [1, 16, 17, 104, 105, 233, 255, -1, 256] {
+            assert!(is_analysed(raw), "{raw}");
+        }
+        // 0 locked: only the lock bit.
+        assert_eq!(ANALYSIS_LOCK, 128);
+        assert!(is_analysed(ANALYSIS_LOCK));
+        assert_eq!(ANALYSIS_LOCK & 127, 0);
+    }
+
+    /// `is_analysed` is upstream's rule: its index's loader keeps
+    /// `Analysed != 0` (so its app marks a locked, never-analysed track as
+    /// analysed), and `unanalysed_rows` asks for 0 and says the lock bit
+    /// keeps a track out. rbl-index is found as `tests/pins.rs` finds
+    /// upstream (`cargo metadata --offline`). A bump that masks the lock
+    /// bit (`& 127`) fails here: `is_analysed` then follows.
+    #[test]
+    fn analysed_is_upstreams_non_zero() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let out = std::process::Command::new(cargo)
+            .args(["metadata", "--offline", "--format-version", "1"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let meta: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let manifest = meta["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "rbl-index")
+            .expect("rbl-index in the dependency graph")["manifest_path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let src = std::path::Path::new(&manifest)
+            .parent()
+            .unwrap()
+            .join("src");
+        let read = |name: &str| {
+            let source = src.join(name);
+            std::fs::read_to_string(&source)
+                .unwrap_or_else(|e| panic!("reading {}: {e}", source.display()))
+        };
+
+        // The loader: the one line that fills `analysed`, from "not 0".
+        let load = read("load.rs");
+        let pushes: Vec<&str> = load
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("lib.analysed.push("))
+            .collect();
+        let [push] = pushes.as_slice() else {
+            panic!(
+                "upstream's load.rs fills `analysed` in {} places",
+                pushes.len()
+            );
+        };
+        assert!(
+            push.starts_with("lib.analysed.push(u8::from(num(r, ") && push.ends_with(")? != 0));"),
+            "upstream's loader no longer keeps `Analysed != 0`: {push}"
+        );
+
+        // `unanalysed_rows`: exactly 0, and its word on the lock bit.
+        let lib = read("lib.rs");
+        let start = lib
+            .find("pub fn unanalysed_rows(")
+            .expect("upstream's lib.rs has unanalysed_rows");
+        let body = &lib[start..];
+        let body = &body[..body[1..].find("pub fn ").map_or(body.len(), |end| end + 1)];
+        assert!(
+            body.contains("self.analysed.get(index).copied() == Some(0)"),
+            "upstream's unanalysed_rows no longer asks for `Analysed` 0"
+        );
+        let comment = &lib[..start];
+        let comment = &comment[comment.rfind("\n\n").unwrap_or(0)..];
+        let said: String = comment
+            .lines()
+            .map(|line| line.trim().trim_start_matches("///").trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            said.contains("has bit 0x80 set there, so it never counts as unanalysed"),
+            "upstream's unanalysed_rows no longer says the lock bit counts: {said}"
+        );
     }
 
     #[test]

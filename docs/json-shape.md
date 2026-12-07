@@ -641,7 +641,7 @@ refuses a tag: `no My Tag <id>`). `op` is one of `replace`, `add`,
 | `op` | string | as given |
 | `tags` | array of strings | the tag ids, as given |
 | `changed` | bool | the track's set of tags changed. `false` when it already was as asked: then upstream wrote nothing (no row, the update counter as it was) |
-| `before`, `after` | array | the track's tags, each once, `{ id, name, category }`: the catalog's in its order, named as the track details' `my_tags` names them, then any id the catalog does not list (a hand-edited library's), in id order, with `name` and `category` empty |
+| `before`, `after` | array | the track's tags, each once, `{ id, name, category }`: the catalog's in its order, named as the track details' `my_tags` names them, then any id the catalog does not list (a hand-edited library's), in id order (the ids' text order: `10` before `9`), with `name` and `category` empty |
 | `rows` | integer | the `djmdSongMyTag` rows upstream wrote: one per membership taken off (tombstoned) and one per tag put on; `0` when nothing changed |
 | `stored_path` | string | `FolderPath` as stored |
 | `local_path` | string | the library path through the path map, as the library reads give it |
