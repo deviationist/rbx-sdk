@@ -232,13 +232,15 @@ same stored id gives. A baseline from before the field with no coloured
 track is compared on it: every id there is 0, as a fresh read of the same
 library gives.
 
-**`my_tags` is compared, except against a baseline in which no track has a
-My Tag.** A baseline written before the SDK gave a track's My Tags reads
-every track's as empty, so every tagged track of an unchanged library would
-be CHANGED, and nothing tells such a file from a baseline of a library with
-no tagged track. Against either, `my_tags` is dropped on both sides. A
-baseline with a tagged track is compared on it: a tag gained, lost or named
-otherwise is a change.
+**`my_tags` and `artwork_path` are compared, except against a baseline
+that predates them.** A baseline written before the SDK gave a track's My
+Tags or its artwork path reads every track's as empty, so every tagged
+track, or every track with artwork, of an unchanged library would be
+CHANGED. Such a baseline is told by its file: a track in it without the
+key (read from the file's JSON, before the tracks are read). Against it
+that field is dropped on both sides. A baseline whose tracks hold the key
+is compared on it, also when no track has a tag or artwork: a tag or
+artwork gained, lost or changed is a change.
 
 `--results-out` and `--baseline-file` work for this set in this file format
 (the canary's cause detection uses them). `--results-out` is written when the
