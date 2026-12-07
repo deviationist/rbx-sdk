@@ -37,7 +37,7 @@ and their agreement with the edits in `tests/edit_track.rs` and
 The library edits, adding a track to a library copy (`add_track`),
 editing one field of a track (`edit_track`) or a track's My Tags
 (`edit_my_tags`), removing tracks from the collection (`delete_tracks`)
-and editing the playlist tree (`edit_playlist`), each feature `write`, and their read-back
+and editing the playlist tree and a playlist's tracks (`edit_playlist`), each feature `write`, and their read-back
 (`LibraryCopy::row_snapshot`, `summarize_analysis`) are in
 `library-edits.md`.
 

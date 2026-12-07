@@ -6,10 +6,17 @@
 //! upstream's crate leaves to its app, refused first: a playlist or an
 //! intelligent playlist as a parent; and a damaged tree (parents that
 //! loop, a name not stored as text). A create at an index whose second
-//! transaction fails: `failed`, the node it made named. The target guards,
-//! an error from upstream's call, the JSON. After every write the copy is
-//! reopened and `quick_check` passes. Feature `write`; every library is
-//! generated in a temp folder.
+//! transaction fails: `failed`, the node it made named. The members: an
+//! add (at the end, numbered on; a track there passed over, or added again
+//! with duplicates allowed; nothing new writes nothing), a remove (every
+//! copy, the rest numbered again; nothing found writes nothing), a reorder
+//! (the named first, every entry written, the same order too); their holes
+//! refused first (a folder or an intelligent playlist as the target, a
+//! track named twice, a track held twice in a reorder, a track not live in
+//! an add, entries upstream cannot read). The target guards, an error from
+//! upstream's call, the JSON. After every write the copy is reopened and
+//! `quick_check` passes. Feature `write`; every library is generated in a
+//! temp folder.
 #![cfg(feature = "write")]
 #![allow(
     clippy::unwrap_used,
@@ -25,8 +32,9 @@ use std::fmt::Write as _;
 use std::fs;
 
 use edit_common::{
-    create, delete, edit_playlist, library, playlist_edited, playlist_failed, playlist_granted,
-    playlist_refused, raw_sql, rename, rows_by_id, tables_but, Lib,
+    add_tracks, create, delete, edit_playlist, library, playlist_edited, playlist_failed,
+    playlist_granted, playlist_refused, raw_sql, remove_tracks, rename, reorder, rows_by_id,
+    tables_but, Lib,
 };
 use rbx_sdk::library::PlaylistKind;
 use rbx_sdk::testing::{ids as playlist, LibrarySpec};
@@ -1240,6 +1248,10 @@ fn the_target_guards_and_a_library_in_use() {
         create("New", Some("x"), NewPlaylistKind::Playlist, None),
         rename(playlist::LOOSE, "New"),
         delete("424242"),
+        add_tracks(playlist::LOOSE, &["10006"], false),
+        add_tracks(playlist::SETS, &["x", "x"], true),
+        remove_tracks(playlist::WARM_UP, &["10000"]),
+        reorder(playlist::WARM_UP, &["10001"]),
     ];
     for name in [
         "master.db-wal",
@@ -1437,6 +1449,722 @@ fn several_changes_on_one_copy() {
     assert_eq!(
         node_with_members(&copy, playlist::PEAK).track_count,
         4,
+        "the other playlists as they were"
+    );
+}
+
+// ----------------------------------------------------------------- members
+
+/// A playlist's live entries as `(ContentID, TrackNo)`, by `TrackNo` then
+/// `ID`.
+fn entries(copy: &LibraryCopy, id: &str) -> Vec<(String, i64)> {
+    let mut out: Vec<(i64, String, String)> = rows_by_id(copy, "djmdSongPlaylist")
+        .into_iter()
+        .filter(|(_, r)| {
+            r["PlaylistID"].as_deref() == Some(id) && r["rb_local_deleted"].as_deref() == Some("0")
+        })
+        .map(|(entry, r)| {
+            (
+                r["TrackNo"].as_deref().unwrap().parse().unwrap(),
+                entry,
+                r["ContentID"].clone().unwrap(),
+            )
+        })
+        .collect();
+    out.sort();
+    out.into_iter().map(|(no, _, track)| (track, no)).collect()
+}
+
+fn numbered(pairs: &[(&str, i64)]) -> Vec<(String, i64)> {
+    pairs.iter().map(|(t, n)| ((*t).to_string(), *n)).collect()
+}
+
+fn tracks(list: &[&str]) -> PlaylistValue {
+    PlaylistValue::Members(at(list))
+}
+
+/// The library is byte for byte as it was, and its folder lists as it did.
+fn untouched(lib: &Lib, bytes: &[u8], what: &str) {
+    assert_eq!(
+        fs::read(&lib.master).unwrap(),
+        bytes,
+        "{what}: nothing written"
+    );
+    assert_eq!(listing(lib), ["master.db", "share"], "{what}");
+}
+
+/// An add: the tracks at the end of the playlist, in the order given,
+/// numbered on from the last; a track it holds passed over; the reads show
+/// the members. With duplicates allowed a track it holds is added again.
+/// Nothing new: `changed: false`, `rows: 0`, nothing written.
+#[test]
+fn tracks_are_added_at_the_end_numbered_on() {
+    let lib = library(&LibrarySpec::default());
+    let options = playlist_granted();
+    let start = counter(&lib.copy());
+
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &add_tracks(playlist::LOOSE, &["10006", "10003", "10007"], false),
+        &options,
+    ));
+    assert_eq!(e.schema_version, EDIT_SCHEMA_VERSION);
+    assert_eq!(e.op, PlaylistOp::AddTracks);
+    assert_eq!(
+        e.playlist,
+        edited_node(playlist::LOOSE, "Loose", PlaylistKind::Playlist, &["Loose"])
+    );
+    assert!(e.changed);
+    assert_eq!(e.rows, 2);
+    assert_eq!(e.before, Some(tracks(&["10003", "10004"])));
+    assert_eq!(e.after, Some(tracks(&["10003", "10004", "10006", "10007"])));
+    assert_eq!((e.index, e.removed, e.not_in_playlist), (None, None, None));
+    assert_eq!(e.overridden_checks, None);
+    let copy = still_opens(&lib);
+    assert_eq!(
+        entries(&copy, playlist::LOOSE),
+        numbered(&[("10003", 1), ("10004", 2), ("10006", 3), ("10007", 4)])
+    );
+    assert_eq!(
+        members(&copy, playlist::LOOSE),
+        ["10003", "10004", "10006", "10007"]
+    );
+    assert!(counter(&copy) > start);
+
+    // Duplicates allowed: added again, at the end.
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &add_tracks(playlist::LOOSE, &["10003"], true),
+        &options,
+    ));
+    assert_eq!((e.changed, e.rows), (true, 1));
+    assert_eq!(
+        e.after,
+        Some(tracks(&["10003", "10004", "10006", "10007", "10003"]))
+    );
+    assert_eq!(
+        entries(&still_opens(&lib), playlist::LOOSE).last(),
+        Some(&("10003".to_string(), 5))
+    );
+
+    // Nothing new: nothing written.
+    let bytes = fs::read(&lib.master).unwrap();
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &add_tracks(playlist::LOOSE, &["10006", "10004"], false),
+        &options,
+    ));
+    assert_eq!((e.changed, e.rows), (false, 0));
+    assert_eq!(e.before, e.after);
+    untouched(&lib, &bytes, "nothing new");
+
+    // An empty playlist, made: numbered from 1. A track held twice
+    // elsewhere is one track here.
+    let made = playlist_edited(edit_playlist(
+        &lib.master,
+        &create("Fresh", None, NewPlaylistKind::Playlist, None),
+        &options,
+    ))
+    .playlist
+    .id;
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &add_tracks(&made, &["10000", "10011"], false),
+        &options,
+    ));
+    assert_eq!((e.before, e.rows), (Some(tracks(&[])), 2));
+    assert_eq!(
+        entries(&still_opens(&lib), &made),
+        numbered(&[("10000", 1), ("10011", 2)])
+    );
+}
+
+/// A remove: every entry of each track out (both of a track held twice),
+/// the rest numbered 1 to n in their order; `rows` counts the entries
+/// taken out and those numbered again; a track not in the playlist is
+/// named in `not_in_playlist`. Nothing found: `changed: false`, `rows: 0`,
+/// nothing written.
+#[test]
+fn tracks_are_removed_every_copy_and_the_rest_numbered() {
+    let lib = library(&LibrarySpec::default());
+    let options = playlist_granted();
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &remove_tracks(playlist::WARM_UP, &["10011", "10000"]),
+        &options,
+    ));
+    assert_eq!(e.op, PlaylistOp::RemoveTracks);
+    assert_eq!(e.playlist.id, playlist::WARM_UP);
+    assert!(e.changed);
+    // Two entries out, the one left numbered 1 (it was 2).
+    assert_eq!(e.rows, 3);
+    assert_eq!(e.before, Some(tracks(&["10000", "10001", "10000"])));
+    assert_eq!(e.after, Some(tracks(&["10001"])));
+    assert_eq!(e.not_in_playlist, Some(at(&["10011"])));
+    let copy = still_opens(&lib);
+    assert_eq!(entries(&copy, playlist::WARM_UP), numbered(&[("10001", 1)]));
+    assert_eq!(members(&copy, playlist::WARM_UP), ["10001"]);
+    assert_eq!(copy.info().tracks, 12, "the tracks stay in the collection");
+
+    // The last entry: nothing numbered again.
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &remove_tracks(playlist::PEAK, &["10005"]),
+        &options,
+    ));
+    assert_eq!((e.rows, e.not_in_playlist.clone()), (1, Some(vec![])));
+    assert_eq!(e.after, Some(tracks(&["10007", "10010", "10002"])));
+
+    // Nothing found: nothing written.
+    let bytes = fs::read(&lib.master).unwrap();
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &remove_tracks(playlist::PEAK, &["10005", "10011"]),
+        &options,
+    ));
+    assert_eq!((e.changed, e.rows), (false, 0));
+    assert_eq!(e.not_in_playlist, Some(at(&["10005", "10011"])));
+    untouched(&lib, &bytes, "nothing found");
+}
+
+/// A reorder: the tracks named first in that order, then the rest in their
+/// order, numbered 1 to n; every entry written; a track not in the
+/// playlist named in `not_in_playlist`. The same order again: `changed:
+/// false`, every entry written all the same.
+#[test]
+fn a_reorder_puts_the_named_first_and_writes_every_entry() {
+    let lib = library(&LibrarySpec::default());
+    let options = playlist_granted();
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &reorder(playlist::PEAK, &["10005", "10011", "10007"]),
+        &options,
+    ));
+    assert_eq!(e.op, PlaylistOp::Reorder);
+    assert!(e.changed);
+    assert_eq!(e.rows, 4);
+    assert_eq!(
+        e.before,
+        Some(tracks(&["10007", "10010", "10002", "10005"]))
+    );
+    assert_eq!(e.after, Some(tracks(&["10005", "10007", "10010", "10002"])));
+    assert_eq!(e.not_in_playlist, Some(at(&["10011"])));
+    let copy = still_opens(&lib);
+    assert_eq!(
+        entries(&copy, playlist::PEAK),
+        numbered(&[("10005", 1), ("10007", 2), ("10010", 3), ("10002", 4)])
+    );
+    assert_eq!(
+        members(&copy, playlist::PEAK),
+        ["10005", "10007", "10010", "10002"]
+    );
+
+    let before = rows_by_id(&copy, "djmdSongPlaylist");
+    let usn = counter(&copy);
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &reorder(playlist::PEAK, &["10005"]),
+        &options,
+    ));
+    assert_eq!((e.changed, e.rows), (false, 4));
+    assert_eq!(e.before, e.after);
+    assert_eq!(e.not_in_playlist, Some(vec![]));
+    let copy = still_opens(&lib);
+    let now = rows_by_id(&copy, "djmdSongPlaylist");
+    for (k, r) in &before {
+        let want: &[&str] = if r["PlaylistID"].as_deref() == Some(playlist::PEAK) {
+            &["rb_local_usn", "updated_at"]
+        } else {
+            &[]
+        };
+        assert_eq!(moved(r, &now[k]), want, "{k}");
+    }
+    assert!(counter(&copy) > usn, "written again");
+}
+
+/// What each member edit may change (`docs/library-edits.md`, *What a
+/// playlist edit may change*): the playlist's `djmdSongPlaylist` rows and
+/// the update counter. Every other table, every other playlist's entries,
+/// the share folder and the folder's listing as they were.
+#[test]
+fn only_what_a_member_edit_may_change_changes() {
+    for change in [
+        add_tracks(playlist::PEAK, &["10011", "10007"], true),
+        remove_tracks(playlist::PEAK, &["10010"]),
+        reorder(playlist::PEAK, &["10002", "10010"]),
+    ] {
+        let lib = library(&LibrarySpec::default());
+        fs::write(lib.share.join("PIONEER/keep.txt"), b"keep").unwrap();
+        let share = edit_common::files_under(&lib.share);
+        let start = lib.copy();
+        let changed = ["djmdSongPlaylist", "agentRegistry"];
+        let others = tables_but(&start, &changed);
+        let entries_before = rows_by_id(&start, "djmdSongPlaylist");
+        let e = playlist_edited(edit_playlist(&lib.master, &change, &playlist_granted()));
+        assert!(e.changed, "{change:?}");
+        assert_eq!(listing(&lib), ["master.db", "share"]);
+        let copy = still_opens(&lib);
+        assert_eq!(tables_but(&copy, &changed), others, "{change:?}");
+        let now = rows_by_id(&copy, "djmdSongPlaylist");
+        for (k, r) in &entries_before {
+            if r["PlaylistID"].as_deref() != Some(playlist::PEAK) {
+                assert_eq!(&now[k], r, "{change:?}: {k}");
+            }
+        }
+        for (k, r) in &now {
+            if !entries_before.contains_key(k) {
+                assert_eq!(r["PlaylistID"].as_deref(), Some(playlist::PEAK), "{k}");
+            }
+        }
+        assert_eq!(edit_common::files_under(&lib.share), share);
+        // In agentRegistry, the update counter only.
+        let registry = |copy: &LibraryCopy| {
+            let tables = copy.tables().unwrap();
+            let t = tables.iter().find(|t| t.name == "agentRegistry").unwrap();
+            let key = t.columns.iter().position(|c| c == "registry_id").unwrap();
+            t.rows
+                .iter()
+                .filter(|r| r[key].as_deref() != Some("localUpdateCount"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(registry(&copy), registry(&start), "{change:?}");
+    }
+}
+
+/// The holes upstream's crate leaves to its app, each refused first with
+/// nothing written: a folder as the target (the crate writes under it), an
+/// intelligent playlist (the crate refuses it too), a track named twice,
+/// a reorder of a playlist that holds a track twice (Warm-up). And the
+/// rest of the member refusals: a track not live in an add (all named,
+/// nothing added), ids not in their decimal spelling, a playlist that is
+/// not live.
+#[test]
+fn member_edits_refuse_first_what_the_app_never_sends() {
+    let lib = library(&LibrarySpec::default());
+    raw_sql(
+        &lib,
+        "UPDATE djmdContent SET rb_local_deleted = 1 WHERE ID = '10008';
+         UPDATE djmdPlaylist SET rb_local_deleted = 1 WHERE ID = '900004';",
+    );
+    let bytes = fs::read(&lib.master).unwrap();
+    let options = playlist_granted();
+    let cases = [
+        (
+            add_tracks(playlist::SETS, &["10006"], false),
+            PlaylistRefusalReason::WrongKind,
+            "the playlist `900001` (`Sets`) is a folder: only a playlist holds tracks",
+        ),
+        (
+            remove_tracks(playlist::SETS, &["10006"]),
+            PlaylistRefusalReason::WrongKind,
+            "is a folder",
+        ),
+        (
+            reorder(playlist::SETS, &["10006"]),
+            PlaylistRefusalReason::WrongKind,
+            "is a folder",
+        ),
+        (
+            add_tracks(playlist::FAST, &["10006"], true),
+            PlaylistRefusalReason::WrongKind,
+            "the playlist `900006` (`Fast`) is an intelligent playlist: its tracks are its rule",
+        ),
+        (
+            reorder(playlist::FAST, &["10006"]),
+            PlaylistRefusalReason::WrongKind,
+            "is an intelligent playlist",
+        ),
+        (
+            add_tracks(playlist::LOOSE, &["10006", "10007", "10006"], true),
+            PlaylistRefusalReason::InvalidValue,
+            "tracks named more than once: `10006`",
+        ),
+        (
+            remove_tracks(playlist::LOOSE, &["10003", "10003"]),
+            PlaylistRefusalReason::InvalidValue,
+            "tracks named more than once: `10003`",
+        ),
+        (
+            reorder(playlist::PEAK, &["10002", "10002"]),
+            PlaylistRefusalReason::InvalidValue,
+            "tracks named more than once: `10002`",
+        ),
+        (
+            reorder(playlist::WARM_UP, &["10001"]),
+            PlaylistRefusalReason::InvalidValue,
+            "the playlist `900002` holds tracks more than once: `10000`",
+        ),
+        (
+            add_tracks(
+                playlist::LOOSE,
+                &["10006", "424242", "10008", "10007"],
+                false,
+            ),
+            PlaylistRefusalReason::NotFound,
+            "tracks that are not live in the collection: `424242`, `10008` (upstream refuses \
+             the whole add for one); nothing is added",
+        ),
+        (
+            remove_tracks(playlist::LOOSE, &["10003", "abc"]),
+            PlaylistRefusalReason::NotFound,
+            "track ids that are not numbers in their own decimal spelling: `abc`",
+        ),
+        (
+            reorder("0900005", &["10003"]),
+            PlaylistRefusalReason::NotFound,
+            "the playlist `0900005` is not a number",
+        ),
+        (
+            add_tracks("424242", &["10003"], false),
+            PlaylistRefusalReason::NotFound,
+            "the playlist `424242` is not a live playlist or folder",
+        ),
+        (
+            remove_tracks(playlist::EMPTY, &["10003"]),
+            PlaylistRefusalReason::NotFound,
+            "the playlist `900004` is not a live playlist or folder",
+        ),
+    ];
+    for (change, reason, says) in cases {
+        let r = playlist_refused(edit_playlist(&lib.master, &change, &options));
+        assert_eq!(r.reason, reason, "{change:?}: {}", r.message);
+        assert!(r.message.contains(says), "{change:?}: {}", r.message);
+        assert_eq!(r.op, change.op());
+        let id = match &change {
+            rbx_sdk::PlaylistChange::AddTracks { id, .. }
+            | rbx_sdk::PlaylistChange::RemoveTracks { id, .. }
+            | rbx_sdk::PlaylistChange::Reorder { id, .. } => id.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((r.id, r.parent), (Some(id), None));
+        untouched(&lib, &bytes, says);
+    }
+    // A remove from Warm-up, which holds a track twice, is taken.
+    playlist_edited(edit_playlist(
+        &lib.master,
+        &remove_tracks(playlist::WARM_UP, &["10001"]),
+        &options,
+    ));
+}
+
+/// A member edit with no track: `failed`, `invalid_options`, nothing
+/// looked at but the access (a missing library is not even found).
+#[test]
+fn a_member_edit_with_no_track_is_invalid_options() {
+    let lib = library(&LibrarySpec::default());
+    let bytes = fs::read(&lib.master).unwrap();
+    for target in [lib.master.clone(), lib.folder().join("missing.db")] {
+        for change in [
+            add_tracks(playlist::LOOSE, &[], false),
+            remove_tracks(playlist::LOOSE, &[]),
+            reorder("x", &[]),
+        ] {
+            let f = playlist_failed(edit_playlist(&target, &change, &playlist_granted()));
+            assert_eq!(
+                f.error.kind,
+                ErrorKind::InvalidOptions,
+                "{}",
+                f.error.message
+            );
+            assert!(
+                f.error.message.starts_with("no tracks"),
+                "{}",
+                f.error.message
+            );
+            assert!(!f.library_changed);
+            assert_eq!(f.op, change.op());
+        }
+    }
+    untouched(&lib, &bytes, "no tracks");
+}
+
+/// A playlist upstream's member calls cannot read (they fail before they
+/// write, pinned) is refused first, `invalid_value`, with nothing written:
+/// a live entry whose `TrackNo` is NULL, text or a real, whose `ContentID`
+/// is NULL, an entry (live or not) whose `ID` is NULL, a playlist whose
+/// `Attribute` is NULL or text. Another playlist's damage is not this
+/// one's.
+#[test]
+fn a_playlist_upstream_cannot_read_is_refused() {
+    let stamp = "'2026-01-01 00:00:00.000 +00:00'";
+    let null_id = format!(
+        "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted, \
+         rb_local_usn, created_at, updated_at) VALUES (NULL, '900003', '10009', 7, 1, 1000, \
+         {stamp}, {stamp});"
+    );
+    for (damage, says) in [
+        (
+            "UPDATE djmdSongPlaylist SET TrackNo = NULL WHERE ID = 'fixture-song-900003-1';",
+            "`fixture-song-900003-1` (TrackNo null)",
+        ),
+        (
+            "UPDATE djmdSongPlaylist SET TrackNo = 'x' WHERE ID = 'fixture-song-900003-1';",
+            "`fixture-song-900003-1` (TrackNo text)",
+        ),
+        (
+            "UPDATE djmdSongPlaylist SET TrackNo = 2.5 WHERE ID = 'fixture-song-900003-1';",
+            "`fixture-song-900003-1` (TrackNo real)",
+        ),
+        (
+            "UPDATE djmdSongPlaylist SET ContentID = NULL WHERE ID = 'fixture-song-900003-2';",
+            "`fixture-song-900003-2` (ContentID null)",
+        ),
+        (null_id.as_str(), "`NULL` (ID null)"),
+        (
+            "UPDATE djmdPlaylist SET Attribute = NULL WHERE ID = '900003';",
+            "stores its Attribute as null",
+        ),
+        (
+            "UPDATE djmdPlaylist SET Attribute = 'x' WHERE ID = '900003';",
+            "stores its Attribute as text",
+        ),
+    ] {
+        let lib = library(&LibrarySpec::default());
+        raw_sql(&lib, damage);
+        let bytes = fs::read(&lib.master).unwrap();
+        for change in [
+            add_tracks(playlist::PEAK, &["10006"], false),
+            remove_tracks(playlist::PEAK, &["10007"]),
+            reorder(playlist::PEAK, &["10002"]),
+        ] {
+            let r = playlist_refused(edit_playlist(&lib.master, &change, &playlist_granted()));
+            assert_eq!(
+                r.reason,
+                PlaylistRefusalReason::InvalidValue,
+                "{damage}: {}",
+                r.message
+            );
+            assert!(r.message.contains(says), "{damage}: {}", r.message);
+            untouched(&lib, &bytes, damage);
+        }
+        if !damage.contains("djmdPlaylist") {
+            playlist_edited(edit_playlist(
+                &lib.master,
+                &add_tracks(playlist::LOOSE, &["10006"], false),
+                &playlist_granted(),
+            ));
+        }
+    }
+}
+
+/// A playlist numbered with a gap and with two entries on one number (a
+/// damaged numbering): an add numbers on from the highest; a remove and a
+/// reorder number the playlist 1 to n, the two that shared a number in
+/// either order, and read back.
+#[test]
+fn a_damaged_numbering_is_numbered_again() {
+    let lib = library(&LibrarySpec::default());
+    raw_sql(
+        &lib,
+        "UPDATE djmdSongPlaylist SET TrackNo = 9 WHERE ID = 'fixture-song-900003-3';
+         UPDATE djmdSongPlaylist SET TrackNo = 1 WHERE ID = 'fixture-song-900003-1';",
+    );
+    let options = playlist_granted();
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &add_tracks(playlist::PEAK, &["10011"], false),
+        &options,
+    ));
+    assert_eq!(e.rows, 1);
+    let copy = still_opens(&lib);
+    assert_eq!(
+        entries(&copy, playlist::PEAK).last(),
+        Some(&("10011".to_string(), 10))
+    );
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &reorder(playlist::PEAK, &["10011"]),
+        &options,
+    ));
+    assert_eq!(e.rows, 5);
+    let now: Vec<i64> = entries(&still_opens(&lib), playlist::PEAK)
+        .into_iter()
+        .map(|(_, no)| no)
+        .collect();
+    assert_eq!(now, [1, 2, 3, 4, 5]);
+
+    let lib = library(&LibrarySpec::default());
+    raw_sql(
+        &lib,
+        "UPDATE djmdSongPlaylist SET TrackNo = 1 WHERE ID = 'fixture-song-900003-1';
+         UPDATE djmdSongPlaylist SET TrackNo = 7 WHERE ID = 'fixture-song-900003-3';",
+    );
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &remove_tracks(playlist::PEAK, &["10002"]),
+        &options,
+    ));
+    let mut after = match e.after {
+        Some(PlaylistValue::Members(after)) => after,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(after.pop().as_deref(), Some("10005"));
+    after.sort();
+    assert_eq!(after, ["10007", "10010"]);
+    let now: Vec<i64> = entries(&still_opens(&lib), playlist::PEAK)
+        .into_iter()
+        .map(|(_, no)| no)
+        .collect();
+    assert_eq!(now, [1, 2, 3]);
+}
+
+/// The update counter at its maximum: upstream refuses inside its
+/// transaction (`local update counter overflow`), a refusal the SDK does
+/// not tell apart: `failed`, `internal`, `library_changed: true`. Every
+/// table as it was.
+#[test]
+fn an_error_from_upstreams_member_call_says_the_library_may_have_changed() {
+    for (change, says) in [
+        (
+            add_tracks(playlist::LOOSE, &["10006"], false),
+            "adding the tracks to the playlist: upstream refused: local update counter overflow",
+        ),
+        (
+            remove_tracks(playlist::LOOSE, &["10003"]),
+            "removing the tracks from the playlist: upstream refused: local update counter \
+             overflow",
+        ),
+        (
+            reorder(playlist::LOOSE, &["10004"]),
+            "reordering the playlist: upstream refused: local update counter overflow",
+        ),
+    ] {
+        let lib = library(&LibrarySpec::default());
+        raw_sql(
+            &lib,
+            "UPDATE agentRegistry SET int_1 = 9223372036854775807 \
+             WHERE registry_id = 'localUpdateCount';",
+        );
+        let before = tables_but(&lib.copy(), &[]);
+        let f = playlist_failed(edit_playlist(&lib.master, &change, &playlist_granted()));
+        assert_eq!(f.error.kind, ErrorKind::Internal, "{}", f.error.message);
+        assert!(f.library_changed);
+        assert_eq!(f.error.message, says);
+        assert_eq!(
+            (f.op, f.id.as_deref()),
+            (change.op(), Some(playlist::LOOSE))
+        );
+        assert_eq!(listing(&lib), ["master.db", "share"]);
+        assert_eq!(tables_but(&still_opens(&lib), &[]), before);
+    }
+}
+
+/// The member outcomes' JSON.
+#[test]
+fn the_json_of_each_member_change() {
+    let lib = library(&LibrarySpec::default());
+    let options = playlist_granted();
+    let added = edit_playlist(
+        &lib.master,
+        &add_tracks(playlist::LOOSE, &["10006", "10003"], false),
+        &options,
+    );
+    assert_eq!(
+        serde_json::to_value(&added).unwrap(),
+        serde_json::json!({
+            "status": "edited", "schema_version": 1, "op": "add_tracks",
+            "playlist": { "id": "900005", "name": "Loose", "kind": "playlist", "path": ["Loose"] },
+            "changed": true, "rows": 1,
+            "before": ["10003", "10004"], "after": ["10003", "10004", "10006"],
+            "overridden_checks": null,
+        })
+    );
+    let removed = edit_playlist(
+        &lib.master,
+        &remove_tracks(playlist::LOOSE, &["10003", "10011"]),
+        &options,
+    );
+    assert_eq!(
+        serde_json::to_value(&removed).unwrap(),
+        serde_json::json!({
+            "status": "edited", "schema_version": 1, "op": "remove_tracks",
+            "playlist": { "id": "900005", "name": "Loose", "kind": "playlist", "path": ["Loose"] },
+            "changed": true, "rows": 3,
+            "before": ["10003", "10004", "10006"], "after": ["10004", "10006"],
+            "not_in_playlist": ["10011"],
+            "overridden_checks": null,
+        })
+    );
+    let reordered = edit_playlist(&lib.master, &reorder(playlist::LOOSE, &["10004"]), &options);
+    assert_eq!(
+        serde_json::to_value(&reordered).unwrap(),
+        serde_json::json!({
+            "status": "edited", "schema_version": 1, "op": "reorder",
+            "playlist": { "id": "900005", "name": "Loose", "kind": "playlist", "path": ["Loose"] },
+            "changed": false, "rows": 2,
+            "before": ["10004", "10006"], "after": ["10004", "10006"],
+            "not_in_playlist": [],
+            "overridden_checks": null,
+        })
+    );
+    let refused = edit_playlist(
+        &lib.master,
+        &reorder(playlist::WARM_UP, &["10001"]),
+        &options,
+    );
+    let value = serde_json::to_value(&refused).unwrap();
+    assert_eq!(
+        (
+            &value["status"],
+            &value["op"],
+            &value["id"],
+            &value["reason"]
+        ),
+        (
+            &serde_json::json!("refused"),
+            &serde_json::json!("reorder"),
+            &serde_json::json!("900002"),
+            &serde_json::json!("invalid_value")
+        )
+    );
+    assert!(value.get("parent").is_none());
+    for outcome in [added, removed, reordered, refused] {
+        let back: rbx_sdk::PlaylistOutcome =
+            serde_json::from_value(serde_json::to_value(&outcome).unwrap()).unwrap();
+        assert_eq!(back, outcome);
+    }
+    still_opens(&lib);
+}
+
+/// Member edits and tree edits on one copy, in order: each sees the last.
+#[test]
+fn several_member_edits_on_one_copy() {
+    let lib = library(&LibrarySpec::default());
+    let options = playlist_granted();
+    let folder = playlist_edited(edit_playlist(
+        &lib.master,
+        &create("Gig", None, NewPlaylistKind::Folder, None),
+        &options,
+    ))
+    .playlist
+    .id;
+    let set = playlist_edited(edit_playlist(
+        &lib.master,
+        &create("Set 1", Some(&folder), NewPlaylistKind::Playlist, None),
+        &options,
+    ))
+    .playlist
+    .id;
+    for change in [
+        add_tracks(&set, &["10003", "10001", "10009", "10005"], false),
+        reorder(&set, &["10009", "10005"]),
+        remove_tracks(&set, &["10001"]),
+        add_tracks(&set, &["10003"], true),
+    ] {
+        playlist_edited(edit_playlist(&lib.master, &change, &options));
+    }
+    let copy = still_opens(&lib);
+    assert_eq!(
+        entries(&copy, &set),
+        numbered(&[("10009", 1), ("10005", 2), ("10003", 3), ("10003", 4)])
+    );
+    assert_eq!(members(&copy, &set), ["10009", "10005", "10003", "10003"]);
+    let e = playlist_edited(edit_playlist(&lib.master, &delete(&folder), &options));
+    assert_eq!(e.removed.unwrap()[1].track_count, 4);
+    assert_eq!(
+        members(&still_opens(&lib), playlist::PEAK),
+        ["10007", "10010", "10002", "10005"],
         "the other playlists as they were"
     );
 }

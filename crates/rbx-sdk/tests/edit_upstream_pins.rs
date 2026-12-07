@@ -12,8 +12,12 @@
 //! refusals before any write; for `edit_playlist`, what `create_with_undo`
 //! writes (with an index, two transactions), the child under a playlist it
 //! would write, that `rename_with_undo` always writes and reads the old
-//! name as text first, what `delete_playlist_with_undo` tombstones, and the
-//! refusals before any write. A change upstream fails here, loudly, before
+//! name as text first, what `delete_playlist_with_undo` tombstones, what
+//! `add_tracks_with_undo`, `remove_tracks_with_undo` and
+//! `reorder_with_undo` write (a reorder every entry), the tracks under a
+//! folder, the track named twice and the track held twice they would write,
+//! what they cannot read, and the refusals before any write. A change
+//! upstream fails here, loudly, before
 //! it reaches an add, an edit, a My Tag edit, a delete or a playlist edit.
 //! The nightly canary runs it with `write` against each candidate. Feature
 //! `write`; fixture libraries in temp folders.
@@ -1494,5 +1498,424 @@ fn delete_refuses_a_node_that_is_not_live_before_it_writes() {
         drop(w);
         assert_eq!(message, format!("no playlist or folder {id}"));
         assert_eq!(tables_but(&lib.copy(), &[]), before, "{id:?}");
+    }
+}
+
+// ------------------------------------------------------- playlist members
+//
+// What `edit_playlist`'s member edits wrap: `add_tracks_with_undo`,
+// `remove_tracks_with_undo` and `reorder_with_undo`. Each pin below is a
+// behaviour the SDK relies on or guards; an upstream that changes one fails
+// here.
+
+/// The live entries of a playlist as `(ID, ContentID, TrackNo)`, by
+/// `TrackNo` then `ID`.
+fn members_of(lib: &Lib, playlist: &str) -> Vec<(String, String, i64)> {
+    let mut out: Vec<(String, String, i64)> = rows_by_id(&lib.copy(), "djmdSongPlaylist")
+        .into_iter()
+        .filter(|(_, r)| {
+            r["PlaylistID"].as_deref() == Some(playlist)
+                && r["rb_local_deleted"].as_deref() == Some("0")
+        })
+        .map(|(id, r)| {
+            let no = r["TrackNo"].as_deref().unwrap().parse().unwrap();
+            (id, r["ContentID"].clone().unwrap(), no)
+        })
+        .collect();
+    out.sort_by(|a, b| (a.2, &a.0).cmp(&(b.2, &b.0)));
+    out
+}
+
+/// A playlist's tracks and their numbers, in its order.
+fn numbered(lib: &Lib, playlist: &str) -> Vec<(String, i64)> {
+    members_of(lib, playlist)
+        .into_iter()
+        .map(|(_, track, no)| (track, no))
+        .collect()
+}
+
+fn ids_of(tracks: &[&str]) -> Vec<String> {
+    tracks.iter().map(ToString::to_string).collect()
+}
+
+fn add(
+    lib: &Lib,
+    playlist: &str,
+    tracks: &[&str],
+    allow_duplicates: bool,
+) -> rbl_db::Result<(rbl_db::write::Changed, Vec<String>)> {
+    writer(lib)
+        .add_tracks_with_undo(playlist, &ids_of(tracks), allow_duplicates)
+        .map(|(changed, addition)| (changed, addition.added().to_vec()))
+}
+
+fn remove(lib: &Lib, playlist: &str, tracks: &[&str]) -> rbl_db::Result<rbl_db::write::Changed> {
+    writer(lib)
+        .remove_tracks_with_undo(playlist, &ids_of(tracks))
+        .map(|(changed, _)| changed)
+}
+
+fn reorder(lib: &Lib, playlist: &str, order: &[&str]) -> rbl_db::Result<rbl_db::write::Changed> {
+    writer(lib)
+        .reorder_with_undo(playlist, &ids_of(order))
+        .map(|(changed, _)| changed)
+}
+
+fn owned(pairs: &[(&str, i64)]) -> Vec<(String, i64)> {
+    pairs.iter().map(|(t, n)| ((*t).to_string(), *n)).collect()
+}
+
+/// `add_tracks_with_undo`: new entries at the end, in the order given,
+/// numbered on from the highest `TrackNo` (a gap kept); a track the
+/// playlist holds passed over, added again with duplicates allowed; one
+/// USN each, counted up, the counter at the last (`usn`); its Undo record
+/// names the new rows; every entry before and every other table as it was.
+/// Nothing new writes nothing, the counter included.
+#[test]
+fn add_tracks_with_undo_appends_numbered_on() {
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdSongPlaylist", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    let entries = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    let usn_before = counter(&lib);
+
+    let (changed, added) = add(&lib, "900005", &["10006", "10003", "10007"], false).unwrap();
+    assert_eq!(changed.rows, 2);
+    assert_eq!(
+        numbered(&lib, "900005"),
+        owned(&[("10003", 1), ("10004", 2), ("10006", 3), ("10007", 4)])
+    );
+    let now = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    let mut new: Vec<&String> = now.keys().filter(|k| !entries.contains_key(*k)).collect();
+    new.sort();
+    let mut named: Vec<&String> = added.iter().collect();
+    named.sort();
+    assert_eq!(new, named, "the Undo record names the new rows");
+    for (k, r) in &entries {
+        assert_eq!(&now[k], r, "{k}");
+    }
+    let usns: Vec<i64> = members_of(&lib, "900005")[2..]
+        .iter()
+        .map(|(id, _, _)| usn_of(&now[id]))
+        .collect();
+    assert_eq!(
+        usns,
+        [usns[0], usns[0] + 1],
+        "counted up, in the order given"
+    );
+    assert!(usns[0] > usn_before);
+    assert_eq!((counter(&lib), changed.usn), (usns[1], usns[1]));
+    for id in &new {
+        let r = &now[*id];
+        assert_eq!(r["PlaylistID"].as_deref(), Some("900005"));
+        assert_eq!(r["rb_local_deleted"].as_deref(), Some("0"));
+        assert_eq!(r["created_at"], r["updated_at"]);
+    }
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+
+    // Duplicates allowed: added again.
+    let (changed, _) = add(&lib, "900005", &["10003"], true).unwrap();
+    assert_eq!(changed.rows, 1);
+    assert_eq!(
+        numbered(&lib, "900005").last().unwrap(),
+        &("10003".into(), 5)
+    );
+
+    // Nothing new: nothing written, the counter as it was.
+    let all = tables_but(&lib.copy(), &[]);
+    let (changed, added) = add(&lib, "900005", &["10003", "10006"], false).unwrap();
+    assert_eq!((changed.rows, added.len()), (0, 0));
+    assert_eq!(tables_but(&lib.copy(), &[]), all);
+
+    // A gap: on from the highest.
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdSongPlaylist SET TrackNo = 9 WHERE ID = 'fixture-song-900003-3';",
+    )
+    .unwrap();
+    add(&lib, "900003", &["10011"], false).unwrap();
+    assert_eq!(
+        numbered(&lib, "900003"),
+        owned(&[
+            ("10007", 1),
+            ("10010", 2),
+            ("10002", 3),
+            ("10005", 9),
+            ("10011", 10)
+        ])
+    );
+}
+
+/// An add's refusals, each before anything is written: a track that is not
+/// live (missing, or deleted) refuses the whole add, inside its
+/// transaction (`Conflict`, "track <id> is no longer in the collection"),
+/// the tracks before it rolled back; a target that is not a live node,
+/// "no playlist <id>". An intelligent playlist is refused by the add, the
+/// remove and the reorder alike. The SDK refuses each first (`not_found`,
+/// `wrong_kind`) and tells these apart by their messages should a race let
+/// one through.
+#[test]
+fn member_calls_refuse_before_they_write() {
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdContent SET rb_local_deleted = 1 WHERE ID = '10008';
+         UPDATE djmdPlaylist SET rb_local_deleted = 1 WHERE ID = '900004';",
+    )
+    .unwrap();
+    let before = tables_but(&lib.copy(), &[]);
+    for gone in ["424242", "10008"] {
+        let Err(rbl_db::DbError::Conflict(message)) =
+            add(&lib, "900005", &["10006", gone, "10007"], false)
+        else {
+            panic!("{gone}: not refused");
+        };
+        assert_eq!(
+            message,
+            format!("track {gone} is no longer in the collection")
+        );
+        assert_eq!(tables_but(&lib.copy(), &[]), before, "{gone}");
+    }
+    for node in ["424242", "900004"] {
+        let Err(rbl_db::DbError::WriteRefused(message)) = add(&lib, node, &["10006"], true) else {
+            panic!("{node}: not refused");
+        };
+        assert_eq!(message, format!("no playlist {node}"));
+        assert_eq!(tables_but(&lib.copy(), &[]), before, "{node}");
+    }
+    let smart = "an intelligent playlist's tracks are its rule; they cannot be edited by hand";
+    for (what, result) in [
+        ("add", add(&lib, "900006", &["10006"], true).map(|(c, _)| c)),
+        ("remove", remove(&lib, "900006", &["10006"])),
+        ("reorder", reorder(&lib, "900006", &["10006"])),
+    ] {
+        let Err(rbl_db::DbError::WriteRefused(message)) = result else {
+            panic!("{what}: not refused: {result:?}");
+        };
+        assert_eq!(message, smart, "{what}");
+        assert_eq!(tables_but(&lib.copy(), &[]), before, "{what}");
+    }
+}
+
+/// The hole `edit_playlist` closes (`wrong_kind`): upstream's add checks
+/// only that the target is a live node and not an intelligent playlist, so
+/// it writes entries under a folder; its remove and reorder check no kind,
+/// and write a folder's entries. Upstream's app takes dropped tracks only
+/// on a playlist. An upstream that refuses a folder itself shows up here.
+#[test]
+fn the_crate_writes_tracks_under_a_folder() {
+    let lib = library(&LibrarySpec::default());
+    for folder in ["900001", "900004"] {
+        let (changed, _) = add(&lib, folder, &["10006", "10007"], false)
+            .unwrap_or_else(|e| panic!("{folder}: refused: {e}"));
+        assert_eq!(changed.rows, 2, "{folder}");
+        assert_eq!(
+            numbered(&lib, folder),
+            owned(&[("10006", 1), ("10007", 2)]),
+            "{folder}"
+        );
+        assert_eq!(
+            reorder(&lib, folder, &["10007"]).unwrap().rows,
+            2,
+            "{folder}"
+        );
+        assert_eq!(
+            numbered(&lib, folder),
+            owned(&[("10007", 1), ("10006", 2)]),
+            "{folder}"
+        );
+        assert_eq!(
+            remove(&lib, folder, &["10007"]).unwrap().rows,
+            1,
+            "{folder}"
+        );
+        assert_eq!(numbered(&lib, folder), owned(&[("10006", 1)]), "{folder}");
+    }
+}
+
+/// The holes of a track named twice (`invalid_value`): an add with
+/// duplicates allowed writes it twice (without, it passes over the second);
+/// a reorder numbers it twice, its entry left with the second number and
+/// nothing numbered 1; a remove looks for the second in vain. Upstream's
+/// app never sends a track twice.
+#[test]
+fn the_crate_takes_a_track_named_twice() {
+    let lib = library(&LibrarySpec::default());
+    let (changed, _) = add(&lib, "900005", &["10006", "10006"], true).unwrap();
+    assert_eq!(changed.rows, 2);
+    assert_eq!(
+        numbered(&lib, "900005"),
+        owned(&[("10003", 1), ("10004", 2), ("10006", 3), ("10006", 4)])
+    );
+    let (changed, _) = add(&lib, "900005", &["10007", "10007"], false).unwrap();
+    assert_eq!(changed.rows, 1);
+
+    let changed = reorder(&lib, "900003", &["10002", "10002"]).unwrap();
+    assert_eq!(changed.rows, 5, "the track's entry written twice");
+    assert_eq!(
+        numbered(&lib, "900003"),
+        owned(&[("10002", 2), ("10007", 3), ("10010", 4), ("10005", 5)])
+    );
+
+    let changed = remove(&lib, "900003", &["10007", "10007"]).unwrap();
+    assert_eq!(changed.rows, 1);
+    assert_eq!(
+        numbered(&lib, "900003"),
+        owned(&[("10002", 1), ("10010", 2), ("10005", 3)])
+    );
+}
+
+/// The hole of a playlist that holds a track twice (`invalid_value`):
+/// upstream's reorder numbers a track's entries by the track, so both of
+/// `Warm-up`'s entries of `10000` get one number, and the numbering ends
+/// short of the entries.
+#[test]
+fn the_crate_numbers_a_track_held_twice_once() {
+    let lib = library(&LibrarySpec::default());
+    let changed = reorder(&lib, "900002", &["10001"]).unwrap();
+    assert_eq!(changed.rows, 3);
+    assert_eq!(
+        members_of(&lib, "900002"),
+        [
+            ("fixture-song-900002-1".to_string(), "10001".to_string(), 1),
+            ("fixture-song-900002-0".into(), "10000".into(), 2),
+            ("fixture-song-900002-2".into(), "10000".into(), 2),
+        ]
+    );
+}
+
+/// `remove_tracks_with_undo`: every live entry of each track tombstoned
+/// (both of a track held twice; `rb_local_deleted`, `rb_local_usn`,
+/// `updated_at` only, its `TrackNo` kept); the rest numbered 1 to n in
+/// their order, only an entry whose number moves written (`TrackNo` and its
+/// bookkeeping), each its own USN; `rows` counts the entries taken out, not
+/// those numbered again; the counter at `usn`. A track not in the playlist
+/// is passed over; with nothing found nothing is written.
+#[test]
+fn remove_tracks_with_undo_tombstones_every_copy_and_closes_up() {
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdSongPlaylist", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    let entries = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    let usn_before = counter(&lib);
+
+    let changed = remove(&lib, "900002", &["10000", "10011"]).unwrap();
+    assert_eq!(changed.rows, 2);
+    assert_eq!(numbered(&lib, "900002"), owned(&[("10001", 1)]));
+    let now = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    for (k, r) in &entries {
+        let want: &[&str] = match k.as_str() {
+            "fixture-song-900002-0" | "fixture-song-900002-2" => {
+                &["rb_local_deleted", "rb_local_usn", "updated_at"]
+            }
+            "fixture-song-900002-1" => &["TrackNo", "rb_local_usn", "updated_at"],
+            _ => &[],
+        };
+        assert_eq!(moved(r, &now[k]), want, "{k}");
+        if !want.is_empty() {
+            assert!(usn_of(&now[k]) > usn_before && usn_of(&now[k]) <= changed.usn);
+        }
+    }
+    assert_eq!(counter(&lib), changed.usn);
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+
+    // The last entry: nothing numbered again.
+    let entries = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    let changed = remove(&lib, "900003", &["10005"]).unwrap();
+    assert_eq!(changed.rows, 1);
+    let now = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    for (k, r) in &entries {
+        if k != "fixture-song-900003-3" {
+            assert_eq!(&now[k], r, "{k}");
+        }
+    }
+    assert_eq!(counter(&lib), changed.usn);
+
+    // Nothing found: nothing written.
+    let all = tables_but(&lib.copy(), &[]);
+    assert_eq!(remove(&lib, "900003", &["10011", "10005"]).unwrap().rows, 0);
+    assert_eq!(tables_but(&lib.copy(), &[]), all);
+}
+
+/// `reorder_with_undo`: the tracks named first in that order, then the
+/// rest in their order, numbered 1 to n; every entry written, also one
+/// whose number stays, each its own USN; `rows` counts them; the counter at
+/// `usn`. A track not in the playlist is passed over. The same order again
+/// writes every entry again.
+#[test]
+fn reorder_with_undo_writes_every_entry() {
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdSongPlaylist", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    let usn_before = counter(&lib);
+    for round in 0..2 {
+        let entries = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+        let changed = reorder(&lib, "900003", &["10005", "10011", "10007"]).unwrap();
+        assert_eq!(changed.rows, 4, "{round}");
+        assert_eq!(
+            numbered(&lib, "900003"),
+            owned(&[("10005", 1), ("10007", 2), ("10010", 3), ("10002", 4)]),
+            "{round}"
+        );
+        let now = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+        let mut usns = Vec::new();
+        for (k, r) in &entries {
+            let want: &[&str] = match (round, k.starts_with("fixture-song-900003-")) {
+                (_, false) => &[],
+                (0, true) => &["TrackNo", "rb_local_usn", "updated_at"],
+                (_, true) => &["rb_local_usn", "updated_at"],
+            };
+            assert_eq!(moved(r, &now[k]), want, "{round} {k}");
+            if !want.is_empty() {
+                usns.push(usn_of(&now[k]));
+            }
+        }
+        usns.sort_unstable();
+        usns.dedup();
+        assert_eq!(usns.len(), 4, "{round}: each its own USN");
+        assert!(usns[0] > usn_before);
+        assert_eq!(counter(&lib), changed.usn);
+        assert_eq!(changed.usn, *usns.last().unwrap());
+    }
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+}
+
+/// What upstream's member calls cannot read: a live entry whose `TrackNo`
+/// is NULL or text, or whose `ContentID` is NULL, and a playlist whose
+/// `Attribute` is NULL. Each call fails (`Invalid column type`) with
+/// nothing written: the add and the reorder read the entries first, the
+/// remove reads them as it numbers the rest, inside its transaction, and
+/// each reads the `Attribute` as a whole number. Why `edit_playlist`
+/// refuses such a playlist first (`invalid_value`).
+#[test]
+fn member_calls_fail_on_what_they_cannot_read() {
+    for damage in [
+        "UPDATE djmdSongPlaylist SET TrackNo = NULL WHERE ID = 'fixture-song-900003-1';",
+        "UPDATE djmdSongPlaylist SET TrackNo = 'x' WHERE ID = 'fixture-song-900003-1';",
+        "UPDATE djmdSongPlaylist SET ContentID = NULL WHERE ID = 'fixture-song-900003-1';",
+        "UPDATE djmdPlaylist SET Attribute = NULL WHERE ID = '900003';",
+    ] {
+        let lib = library(&LibrarySpec::default());
+        fixture_sql(&lib.master, damage).unwrap();
+        let before = tables_but(&lib.copy(), &[]);
+        for (what, result) in [
+            (
+                "add",
+                add(&lib, "900003", &["10006"], false).map(|(c, _)| c),
+            ),
+            ("remove", remove(&lib, "900003", &["10007"])),
+            ("reorder", reorder(&lib, "900003", &["10002"])),
+        ] {
+            match result {
+                Err(rbl_db::DbError::Sqlite(e)) => {
+                    assert!(
+                        e.to_string().contains("Invalid column type"),
+                        "{damage} {what}: {e}"
+                    );
+                }
+                other => panic!("{damage} {what}: {other:?}"),
+            }
+            assert_eq!(tables_but(&lib.copy(), &[]), before, "{damage} {what}");
+        }
     }
 }

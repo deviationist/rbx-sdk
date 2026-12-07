@@ -1,33 +1,44 @@
 //! `edit_playlist` (feature `write`): one change to the playlist tree of a
 //! library copy (a playlist or folder made, one renamed, one deleted with
-//! everything under it), through the call upstream's app makes for it, read
-//! back.
+//! everything under it) or to a playlist's tracks (added, removed,
+//! reordered), through the call upstream's app makes for it, read back.
 //!
 //! The steps are `docs/library-edits.md` (*Playlists*), numbered as there.
 //! The library does not change before step 7, and every refusal is made
 //! before it; from step 7 on a failure is `failed` with `library_changed:
-//! true`. Upstream's refusal of a node that is not live is told apart by its
-//! message, pinned against upstream's source (`messages_are_upstreams`);
-//! any other refusal is a failure.
+//! true`. Upstream's refusals the SDK tells apart (a node or a playlist
+//! that is not live, an intelligent playlist, an add's track that is not
+//! live) are told by their messages, pinned against upstream's source
+//! (`messages_are_upstreams`), and are `refused` only when the same session
+//! reads that nothing was written; any other refusal is a failure.
 //!
 //! The writes are upstream's: `Writer::create_with_undo`,
-//! `rename_with_undo` and `delete_playlist_with_undo`. What each returns
-//! for Undo is read (a delete's rows) and dropped: no Undo is kept. A create
-//! at an index is two upstream transactions (the node, then the move to its
-//! place): a failure in the second leaves the node in the copy, last, which
-//! the failure names. A rename to the name the node has is not called, as
-//! upstream's app does not call it. The SDK writes no SQL of its own.
+//! `rename_with_undo`, `delete_playlist_with_undo`, `add_tracks_with_undo`,
+//! `remove_tracks_with_undo` and `reorder_with_undo`. What each returns
+//! for Undo is read (a delete's rows, an add's new entries) and dropped: no
+//! Undo is kept. A create at an index is two upstream transactions (the
+//! node, then the move to its place): a failure in the second leaves the
+//! node in the copy, last, which the failure names. A rename to the name
+//! the node has is not called, as upstream's app does not call it. The SDK
+//! writes no SQL of its own.
 //!
 //! What upstream's crate would write and its app never sends is refused
 //! first: a child under a playlist or an intelligent playlist (the crate
-//! checks only that the parent exists), and a name the app never sends
-//! (empty, a control character, white space it trims at either end). So is
+//! checks only that the parent exists), a name the app never sends (empty,
+//! a control character, white space it trims at either end), tracks added
+//! to a folder (the crate checks only that the target is a live node and
+//! not an intelligent playlist; remove and reorder do not check its kind),
+//! a track named twice in one member edit (an add with duplicates allowed
+//! writes it twice, a reorder numbers it twice), and a reorder of a
+//! playlist that holds a track twice (both entries get one number). So is
 //! a change upstream's call does not survive in a damaged tree: a delete
 //! whose walk of the nodes under it would not end (parents that loop), a
 //! create at an index whose parents upstream's move cannot walk to the top
 //! (a loop, a `ParentID` that is not text, past the 256 rows it walks: it
-//! fails after making the node), and a rename of a node whose name is not
-//! stored as text (upstream reads the old name first, and fails).
+//! fails after making the node), a rename of a node whose name is not
+//! stored as text (upstream reads the old name first, and fails), and a
+//! member edit of a playlist whose `Attribute` or entries are not stored as
+//! upstream reads them (it fails before it writes).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -59,6 +70,18 @@ use crate::version::EDIT_SCHEMA_VERSION;
 // by behaviour (`tests/edit_upstream_pins.rs`).
 /// `no playlist or folder <id>`.
 const NO_NODE: &str = "no playlist or folder ";
+
+// Upstream's refusals of a member edit (`add_tracks_allowing` and
+// `refuse_if_smart`), each made inside its transaction before it writes.
+// Pinned against upstream's source (`messages_are_upstreams`) and by
+// behaviour (`tests/edit_upstream_pins.rs`).
+/// `no playlist <id>`: an add's target that is not a live node.
+const NO_PLAYLIST: &str = "no playlist ";
+/// An intelligent playlist as the target of an add, a remove or a reorder.
+const SMART: &str = "an intelligent playlist's tracks are its rule; they cannot be edited by hand";
+/// `track <id> is no longer in the collection` (a `Conflict`): an add's
+/// track that is not live, which refuses the whole add.
+const GONE_TRACK: (&str, &str) = ("track ", " is no longer in the collection");
 
 /// Why the edit stopped.
 #[derive(Debug)]
@@ -120,10 +143,12 @@ fn broken(message: impl Into<String>) -> Stop {
 
 /// Makes one change to the playlist tree of the library copy `master_db`
 /// (a playlist or folder made, one renamed, one deleted with everything
-/// under it), through the call upstream's app makes for it, and reads the
-/// copy back through a fresh private copy before it answers.
+/// under it) or to a playlist's tracks (added, removed, reordered), through
+/// the call upstream's app makes for it, and reads the copy back through a
+/// fresh private copy before it answers.
 ///
-/// Ids are the library reads' (`LibraryCopy::playlists`). A create's parent
+/// Ids are the library reads' (`LibraryCopy::playlists`,
+/// `LibraryCopy::tracks`). A create's parent
 /// must be a live folder (`None` is the top of the tree): a playlist or an
 /// intelligent playlist is refused (`wrong_kind`), as upstream's app never
 /// puts a node in one, though upstream's crate would. A name is stored as
@@ -133,8 +158,24 @@ fn broken(message: impl Into<String>) -> Stop {
 /// node has writes nothing (`changed: false`, `rows: 0`), as the app calls
 /// nothing for it. A delete takes the node, every node under
 /// it and every track entry of each out of the tree, as upstream's app's
-/// Delete does; the tracks stay in the collection. There is no Undo: the
-/// way back is the copy the caller keeps.
+/// Delete does; the tracks stay in the collection.
+///
+/// A member edit's target must be a playlist: a folder (upstream's app
+/// takes dropped tracks only on a playlist, though its crate would write
+/// them under a folder) or an intelligent playlist is refused
+/// (`wrong_kind`). Each track is named once (`invalid_value`). An add
+/// takes live tracks only, all or none (`not_found`), as upstream refuses
+/// the whole add for one; a track the playlist holds already is passed over
+/// unless `allow_duplicates`, and an add with nothing new writes nothing.
+/// A remove takes every entry of each track out and numbers the rest 1 to
+/// n; a track not in the playlist is named in `not_in_playlist`, and a
+/// remove with nothing found writes nothing. A reorder puts the tracks
+/// named first and the rest after them, numbered 1 to n, and writes every
+/// entry, also when the order stays (`changed: false`); a playlist that
+/// holds a track twice is refused (`invalid_value`: upstream would give
+/// both entries one number). A member edit with no track is `failed`,
+/// `invalid_options`, before anything is looked at but the access. There
+/// is no Undo: the way back is the copy the caller keeps.
 ///
 /// The target is a copy the caller owns, never the installed library. With
 /// `options.access` read-only (the default) the answer is `refused`
@@ -161,6 +202,9 @@ pub fn edit_playlist(
                 READ_ONLY_MESSAGE,
             )),
         );
+    }
+    if let Some(stop) = no_tracks(change) {
+        return outcome(change, Err(stop));
     }
     let installed = match open::detect_installed() {
         Ok(found) => found,
@@ -203,10 +247,30 @@ fn caught(edit: impl FnOnce() -> Result<PlaylistEdited, Stop>) -> Result<Playlis
 fn named(change: &PlaylistChange) -> (Option<String>, Option<String>) {
     match change {
         PlaylistChange::Create { parent, .. } => (None, parent.clone()),
-        PlaylistChange::Rename { id, .. } | PlaylistChange::Delete { id } => {
-            (Some(id.clone()), None)
-        }
+        PlaylistChange::Rename { id, .. }
+        | PlaylistChange::Delete { id }
+        | PlaylistChange::AddTracks { id, .. }
+        | PlaylistChange::RemoveTracks { id, .. }
+        | PlaylistChange::Reorder { id, .. } => (Some(id.clone()), None),
     }
+}
+
+/// A member edit with no track: nothing to do. `failed`, `invalid_options`,
+/// nothing written, as a delete with no ids; `None` for anything else.
+fn no_tracks(change: &PlaylistChange) -> Option<Stop> {
+    let (tracks, verb) = match change {
+        PlaylistChange::AddTracks { tracks, .. } => (tracks, "add"),
+        PlaylistChange::RemoveTracks { tracks, .. } => (tracks, "remove"),
+        PlaylistChange::Reorder { order, .. } => (order, "reorder"),
+        _ => return None,
+    };
+    tracks.is_empty().then(|| {
+        fail(
+            ErrorKind::InvalidOptions,
+            format!("no tracks: give at least one track to {verb}"),
+            false,
+        )
+    })
 }
 
 fn outcome(change: &PlaylistChange, result: Result<PlaylistEdited, Stop>) -> PlaylistOutcome {
@@ -270,6 +334,22 @@ fn check_input(change: &PlaylistChange) -> Result<(), Stop> {
         PlaylistChange::Create { parent, name, .. } => (parent.as_ref(), "the parent", Some(name)),
         PlaylistChange::Rename { id, name } => (Some(id), "the playlist or folder", Some(name)),
         PlaylistChange::Delete { id } => (Some(id), "the playlist or folder", None),
+        PlaylistChange::AddTracks {
+            id,
+            tracks,
+            allow_duplicates,
+        } => {
+            let edit = MemberEdit::Add {
+                allow_duplicates: *allow_duplicates,
+            };
+            return check_tracks_input(id, tracks, edit);
+        }
+        PlaylistChange::RemoveTracks { id, tracks } => {
+            return check_tracks_input(id, tracks, MemberEdit::Remove);
+        }
+        PlaylistChange::Reorder { id, order } => {
+            return check_tracks_input(id, order, MemberEdit::Reorder);
+        }
     };
     if let Some(id) = id.filter(|id| !addressable(id)) {
         return Err(refuse(
@@ -338,6 +418,420 @@ fn kind_named(kind: PlaylistKind) -> &'static str {
         PlaylistKind::Playlist => "playlist",
         PlaylistKind::Smart => "intelligent playlist",
     }
+}
+
+/// A member edit, as the writer's session and the read-back take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberEdit {
+    Add { allow_duplicates: bool },
+    Remove,
+    Reorder,
+}
+
+impl MemberEdit {
+    /// The operation, as the outcome names it.
+    fn op(self) -> PlaylistOp {
+        match self {
+            Self::Add { .. } => PlaylistOp::AddTracks,
+            Self::Remove => PlaylistOp::RemoveTracks,
+            Self::Reorder => PlaylistOp::Reorder,
+        }
+    }
+
+    /// What the step does, in words, for its messages.
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Add { .. } => "adding the tracks to the playlist",
+            Self::Remove => "removing the tracks from the playlist",
+            Self::Reorder => "reordering the playlist",
+        }
+    }
+
+    /// What is not done when it is refused.
+    fn nothing(self) -> &'static str {
+        match self {
+            Self::Add { .. } => "nothing is added",
+            Self::Remove => "nothing is removed",
+            Self::Reorder => "nothing is reordered",
+        }
+    }
+}
+
+/// Up to ten ids, quoted, and how many more.
+fn listed<S: AsRef<str>>(ids: &[S]) -> String {
+    const SHOWN: usize = 10;
+    let mut out: Vec<String> = ids
+        .iter()
+        .take(SHOWN)
+        .map(|id| format!("`{}`", id.as_ref()))
+        .collect();
+    if ids.len() > SHOWN {
+        out.push(format!("and {} more", ids.len() - SHOWN));
+    }
+    out.join(", ")
+}
+
+/// The ids given more than once, each once, in the order of their second
+/// mention.
+fn repeated(ids: &[String]) -> Vec<&String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut twice: Vec<&String> = Vec::new();
+    for id in ids {
+        if !seen.insert(id.as_str()) && !twice.contains(&id) {
+            twice.push(id);
+        }
+    }
+    twice
+}
+
+/// Step 3 for a member edit, which needs no library: the playlist's id and
+/// each track's in their own decimal spelling (`not_found`: the library
+/// reads address a node and a track by its id as a number, so the edit
+/// could not be read back), and each track named once (`invalid_value`:
+/// upstream's crate would add one twice with duplicates allowed, and
+/// number one twice in a reorder; the app never sends one twice).
+fn check_tracks_input(id: &str, tracks: &[String], edit: MemberEdit) -> Result<(), Stop> {
+    if !addressable(id) {
+        return Err(refuse(
+            PlaylistRefusalReason::NotFound,
+            format!(
+                "the playlist `{id}` is not a number: the library reads cannot address such a \
+                 node, so the edit could not be read back"
+            ),
+        ));
+    }
+    let odd: Vec<&String> = tracks.iter().filter(|t| !addressable(t)).collect();
+    if !odd.is_empty() {
+        return Err(refuse(
+            PlaylistRefusalReason::NotFound,
+            format!(
+                "track ids that are not numbers in their own decimal spelling: {} (the library \
+                 reads cannot address such a track, so the edit could not be read back); {}",
+                listed(&odd),
+                edit.nothing()
+            ),
+        ));
+    }
+    let twice = repeated(tracks);
+    if !twice.is_empty() {
+        let why = match edit {
+            MemberEdit::Add { .. } => {
+                "upstream's crate would add a track named twice twice when duplicates are \
+                 allowed, and pass over the second otherwise"
+            }
+            MemberEdit::Remove => "upstream's crate would look for the second in vain",
+            MemberEdit::Reorder => {
+                "upstream's crate would number a track named twice twice, leaving a gap in the \
+                 numbering"
+            }
+        };
+        return Err(refuse(
+            PlaylistRefusalReason::InvalidValue,
+            format!(
+                "tracks named more than once: {}: name each track once ({why}; upstream's app \
+                 never sends a track twice); {}",
+                listed(&twice),
+                edit.nothing()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// One live track entry of a playlist: its `ID`, its track (`ContentID`)
+/// and its number (`TrackNo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Live {
+    id: String,
+    track: String,
+    no: i64,
+}
+
+/// A playlist's live entries in its order: by `TrackNo`, then by `ID`. A
+/// `TrackNo` that is not a whole number (step 5 refuses one; the read-back
+/// checks there is none) or a live entry with no track is a failure.
+fn live_in_order(
+    entries: &BTreeMap<String, EntryRow>,
+    library_changed: bool,
+) -> Result<Vec<Live>, Stop> {
+    let mut live = Vec::new();
+    for (id, row) in entries.iter().filter(|(_, row)| row.live) {
+        let no = row.track_no.as_deref().and_then(|n| n.parse::<i64>().ok());
+        let (Some(no), Some(track)) = (no, row.content_id.clone()) else {
+            return Err(fail(
+                ErrorKind::Internal,
+                format!("the track entry `{id}` reads {row:?}: no track, or no whole TrackNo"),
+                library_changed,
+            ));
+        };
+        live.push(Live {
+            id: id.clone(),
+            track,
+            no,
+        });
+    }
+    live.sort_by(|a, b| (a.no, &a.id).cmp(&(b.no, &b.id)));
+    Ok(live)
+}
+
+/// The tracks of live entries, in order.
+fn tracks_of(live: &[Live]) -> Vec<String> {
+    live.iter().map(|l| l.track.clone()).collect()
+}
+
+/// What the writer's session read before a member edit, and upstream's
+/// account of it.
+#[derive(Debug, Clone)]
+struct MembersDone {
+    id: String,
+    edit: MemberEdit,
+    /// The tracks given (an add's, a remove's), or the order (a reorder's).
+    tracks: Vec<String>,
+    /// Every entry row of the playlist before, live or not, by `ID`.
+    entries: BTreeMap<String, EntryRow>,
+    /// The update counter before.
+    counter: Option<i64>,
+    /// `djmdContent`'s marks before.
+    content: EntryMarks,
+    /// Upstream's `rows`: an add's new entries, a remove's entries taken
+    /// out (not those numbered again), a reorder's entries numbered.
+    rows: usize,
+    /// Upstream's `usn`: what it set the update counter to, when it wrote.
+    usn: i64,
+    /// An add's new entries, as upstream's Undo record names them.
+    added: Vec<String>,
+}
+
+/// Step 5 for a member edit's playlist: a live node the reads show once,
+/// a playlist (not a folder, not an intelligent playlist), with its
+/// `Attribute` stored as an integer (upstream reads it as one, and fails on
+/// anything else, before it writes).
+fn member_target(tree: &Tree, id: &str) -> Result<(), Stop> {
+    let node = find(tree, id, "the playlist")?;
+    match node.kind {
+        PlaylistKind::Playlist => {}
+        PlaylistKind::Folder => {
+            return Err(refuse(
+                PlaylistRefusalReason::WrongKind,
+                format!(
+                    "the playlist `{id}` (`{}`) is a folder: only a playlist holds tracks, and \
+                     upstream's app takes tracks only on a playlist, though its crate would \
+                     write them under a folder",
+                    node.name
+                ),
+            ))
+        }
+        PlaylistKind::Smart => {
+            return Err(refuse(
+                PlaylistRefusalReason::WrongKind,
+                format!(
+                    "the playlist `{id}` (`{}`) is an intelligent playlist: its tracks are its \
+                     rule, and upstream refuses to edit them by hand",
+                    node.name
+                ),
+            ))
+        }
+    }
+    let row = row_of(&tree.rows, id, false)?;
+    if row.attribute_type.as_deref() != Some("integer") {
+        return Err(refuse(
+            PlaylistRefusalReason::InvalidValue,
+            format!(
+                "the playlist `{id}` stores its Attribute as {}: upstream reads it as a whole \
+                 number first and fails on anything else, before it writes",
+                row.attribute_type.as_deref().unwrap_or("nothing")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Steps 5 to 7 for a member edit: the playlist (above), its entries as
+/// upstream reads them (else `invalid_value`), an add's tracks live (all or
+/// none, `not_found`), a reorder's playlist holding no track twice
+/// (`invalid_value`); what the read-back compares; the call. Upstream's
+/// refusals after it are looked at in the same session
+/// ([`member_failed`]).
+fn members_step(
+    writer: &mut Writer,
+    tree: &Tree,
+    marks: &EntryMarks,
+    id: &str,
+    edit: MemberEdit,
+    tracks: &[String],
+) -> Result<Done, Stop> {
+    member_target(tree, id)?;
+    let lib = writer.library();
+    let malformed = read::malformed_entries(lib, id).map_err(|e| fail_library(&e, false))?;
+    if !malformed.is_empty() {
+        return Err(refuse(
+            PlaylistRefusalReason::InvalidValue,
+            format!(
+                "the playlist `{id}` holds track entries upstream cannot read: {} (upstream \
+                 reads an entry's ID and ContentID as text and its TrackNo as a whole number, \
+                 and fails on anything else, before it writes); {}: repair the playlist first",
+                listed(&malformed),
+                edit.nothing()
+            ),
+        ));
+    }
+    let entries = read::entry_rows(lib, id).map_err(|e| fail_library(&e, false))?;
+    let live = live_in_order(&entries, false)?;
+    match edit {
+        MemberEdit::Add { .. } => {
+            let mut gone = Vec::new();
+            for track in tracks {
+                let what = "looking the track up";
+                let found = guard(what, || writer.has_track(track))
+                    .map_err(|e| fail_library(&e, false))?
+                    .map_err(|e| fail_db(what, &e, false))?;
+                if !found {
+                    gone.push(track.as_str());
+                }
+            }
+            if !gone.is_empty() {
+                return Err(refuse(
+                    PlaylistRefusalReason::NotFound,
+                    format!(
+                        "tracks that are not live in the collection: {} (upstream refuses the \
+                         whole add for one); nothing is added",
+                        listed(&gone)
+                    ),
+                ));
+            }
+        }
+        MemberEdit::Reorder => {
+            let doubled = repeated(&tracks_of(&live))
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            if !doubled.is_empty() {
+                return Err(refuse(
+                    PlaylistRefusalReason::InvalidValue,
+                    format!(
+                        "the playlist `{id}` holds tracks more than once: {} (upstream's reorder \
+                         numbers a track's entries by the track, so they would share one \
+                         number); nothing is reordered",
+                        listed(&doubled)
+                    ),
+                ));
+            }
+        }
+        MemberEdit::Remove => {}
+    }
+    // Step 6.
+    let lib = writer.library();
+    let counter = read::update_counter(lib).map_err(|e| fail_library(&e, false))?;
+    let content = read::content_marks(lib).map_err(|e| fail_library(&e, false))?;
+
+    // Step 7. From here on the library may have changed.
+    let what = edit.doing();
+    let called = guard(what, || match edit {
+        MemberEdit::Add { allow_duplicates } => writer
+            .add_tracks_with_undo(id, tracks, allow_duplicates)
+            .map(|(changed, addition)| (changed, addition.added().to_vec())),
+        MemberEdit::Remove => writer
+            .remove_tracks_with_undo(id, tracks)
+            .map(|(changed, _removal)| (changed, Vec::new())),
+        MemberEdit::Reorder => writer
+            .reorder_with_undo(id, tracks)
+            .map(|(changed, _reorder)| (changed, Vec::new())),
+    })
+    .map_err(|e| fail_library(&e, true))?;
+    let (changed, added) = called.map_err(|e| {
+        member_failed(
+            writer.library(),
+            &e,
+            what,
+            id,
+            tracks,
+            &Before {
+                entries: &entries,
+                marks,
+                counter,
+            },
+        )
+    })?;
+    Ok(Done::Members(MembersDone {
+        id: id.to_string(),
+        edit,
+        tracks: tracks.to_vec(),
+        entries,
+        counter,
+        content,
+        rows: changed.rows,
+        usn: changed.usn,
+        added,
+    }))
+}
+
+/// What a member edit's failure look compares: the playlist's entry rows,
+/// every entry's marks and the update counter, as step 5 and 6 read them.
+struct Before<'b> {
+    entries: &'b BTreeMap<String, EntryRow>,
+    marks: &'b EntryMarks,
+    counter: Option<i64>,
+}
+
+/// Upstream's refusal a member edit's error is, when the SDK tells it
+/// apart: an intelligent playlist (`wrong_kind`); an add's target that is
+/// not a live node, or one of its tracks no longer live (`not_found`). The
+/// messages are pinned; the id must be the very one given.
+fn member_refusal(
+    e: &rbl_db::DbError,
+    id: &str,
+    tracks: &[String],
+) -> Option<(PlaylistRefusalReason, String)> {
+    match e {
+        rbl_db::DbError::WriteRefused(m) if m == SMART => {
+            Some((PlaylistRefusalReason::WrongKind, m.clone()))
+        }
+        rbl_db::DbError::WriteRefused(m) if m.strip_prefix(NO_PLAYLIST) == Some(id) => {
+            Some((PlaylistRefusalReason::NotFound, m.clone()))
+        }
+        rbl_db::DbError::Conflict(m)
+            if m.strip_prefix(GONE_TRACK.0)
+                .and_then(|rest| rest.strip_suffix(GONE_TRACK.1))
+                .is_some_and(|track| tracks.iter().any(|t| t == track)) =>
+        {
+            Some((PlaylistRefusalReason::NotFound, m.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// A member edit whose upstream call failed: the same session reads again
+/// what the call could have written (the playlist's entry rows, every
+/// entry's marks, the update counter). Upstream's refusal it tells apart
+/// ([`member_refusal`]) is `refused` only when all of them read as before:
+/// nothing was written. Anything else is `failed`, `library_changed: true`.
+fn member_failed(
+    lib: &rbl_db::Library,
+    e: &rbl_db::DbError,
+    what: &str,
+    id: &str,
+    tracks: &[String],
+    before: &Before<'_>,
+) -> Stop {
+    let unchanged = guard("looking at what the call left", || {
+        Ok::<bool, LibraryError>(
+            read::entry_marks(lib)? == *before.marks
+                && read::update_counter(lib)? == before.counter
+                && read::entry_rows(lib, id)? == *before.entries,
+        )
+    })
+    .and_then(|read| read);
+    let note = match (member_refusal(e, id, tracks), unchanged) {
+        (Some((reason, message)), Ok(true)) => return refuse(reason, message),
+        (_, Ok(true)) => return failed_call(what, e),
+        (_, Ok(false)) => "the copy's track entries or update counter changed".to_string(),
+        (_, Err(read)) => format!("whether the copy changed is not known ({read})"),
+    };
+    let base = match e {
+        rbl_db::DbError::WriteRefused(message) => format!("{what}: upstream refused: {message}"),
+        e => format!("{what}: {e}"),
+    };
+    fail(ErrorKind::Internal, format!("{base}; {note}"), true)
 }
 
 /// The tree as the writer's session or the reopened copy holds it: every
@@ -550,6 +1044,8 @@ enum Done {
         upstream_nodes: Vec<String>,
         upstream_entries: Vec<String>,
     },
+    /// An add, a remove or a reorder of a playlist's tracks.
+    Members(MembersDone),
 }
 
 /// What the writer's session read around upstream's call.
@@ -944,6 +1440,22 @@ fn write(
         } => create_step(&mut writer, &tree, name, parent.as_deref(), *kind, *index)?,
         PlaylistChange::Rename { id, name } => rename_step(&mut writer, &tree, id, name)?,
         PlaylistChange::Delete { id } => delete_step(&mut writer, &tree, id)?,
+        PlaylistChange::AddTracks {
+            id,
+            tracks,
+            allow_duplicates,
+        } => {
+            let edit = MemberEdit::Add {
+                allow_duplicates: *allow_duplicates,
+            };
+            members_step(&mut writer, &tree, &marks, id, edit, tracks)?
+        }
+        PlaylistChange::RemoveTracks { id, tracks } => {
+            members_step(&mut writer, &tree, &marks, id, MemberEdit::Remove, tracks)?
+        }
+        PlaylistChange::Reorder { id, order } => {
+            members_step(&mut writer, &tree, &marks, id, MemberEdit::Reorder, order)?
+        }
     };
 
     // Step 8 (its check is the read-back's first).
@@ -1427,6 +1939,393 @@ fn deleted_read_back(
     Ok((edited_playlist(root), removed))
 }
 
+/// A track entry written as a remove numbers it again and a reorder
+/// numbers it: live, its `rb_local_usn` moved on, and nothing changed but
+/// its `TrackNo` and its bookkeeping (`rb_local_usn`, `updated_at`).
+fn entry_numbered(before: &EntryRow, after: &EntryRow) -> bool {
+    let mut want = before.clone();
+    want.track_no.clone_from(&after.track_no);
+    want.usn.clone_from(&after.usn);
+    want.updated_at.clone_from(&after.updated_at);
+    after.live && usn_moved(before.usn.as_deref(), after.usn.as_deref()) && &want == after
+}
+
+/// What a member edit did to the playlist's entries, as its read-back
+/// found it matching the change.
+struct MemberEffect {
+    /// The entry rows written: an add's new ones, a remove's taken out and
+    /// numbered again, a reorder's every live one.
+    wrote: BTreeSet<String>,
+    /// Entries made, and live entries taken out.
+    added: u64,
+    taken: u64,
+    /// A remove's or a reorder's tracks the playlist did not hold.
+    not_in_playlist: Option<Vec<String>>,
+}
+
+/// The entry rows of the playlist before and after are the same rows: none
+/// came, none went. (An add's are checked on their own.)
+fn same_rows(done: &MembersDone, now: &BTreeMap<String, EntryRow>) -> Result<(), Stop> {
+    if !done.entries.keys().eq(now.keys()) {
+        let gone: Vec<&String> = done
+            .entries
+            .keys()
+            .filter(|k| !now.contains_key(*k))
+            .collect();
+        let new: Vec<&String> = now
+            .keys()
+            .filter(|k| !done.entries.contains_key(*k))
+            .collect();
+        return Err(broken(format!(
+            "after the edit the playlist `{}` lost the track entries {gone:?} and gained {new:?}",
+            done.id
+        )));
+    }
+    for (entry, row) in done.entries.iter().filter(|(_, row)| !row.live) {
+        if now.get(entry) != Some(row) {
+            return Err(broken(format!(
+                "after the edit the track entry `{entry}`, not live before, changed"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Live entries numbered 1 to n, in order.
+fn numbered_from_one(is: &[Live], what: &str) -> Result<(), Stop> {
+    for (at, live) in is.iter().enumerate() {
+        if i64::try_from(at + 1).ok() != Some(live.no) {
+            return Err(broken(format!(
+                "after the {what} the playlist's entries are numbered {:?}, not 1 to {}",
+                is.iter().map(|l| l.no).collect::<Vec<_>>(),
+                is.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `is` holds exactly the entries `kept`, in their order before: each
+/// `TrackNo` before no lower than the one before it (entries that shared a
+/// number before may come in either order, as upstream's `ORDER BY TrackNo`
+/// leaves them).
+fn in_their_order(is: &[Live], kept: &[&Live], what: &str) -> Result<(), Stop> {
+    let want: BTreeSet<&str> = kept.iter().map(|l| l.id.as_str()).collect();
+    let got: BTreeSet<&str> = is.iter().map(|l| l.id.as_str()).collect();
+    let before: HashMap<&str, i64> = kept.iter().map(|l| (l.id.as_str(), l.no)).collect();
+    let ordered = is
+        .windows(2)
+        .all(|pair| before.get(pair[0].id.as_str()) <= before.get(pair[1].id.as_str()));
+    if is.len() != kept.len() || got != want || !ordered {
+        return Err(broken(format!(
+            "after the {what} the playlist's other entries are {:?}, not {:?} in their order",
+            is.iter().map(|l| &l.id).collect::<Vec<_>>(),
+            kept.iter().map(|l| &l.id).collect::<Vec<_>>()
+        )));
+    }
+    Ok(())
+}
+
+/// An add's read-back: every entry row before as it was; as many new rows
+/// as the add asked (each track given, but those the playlist held unless
+/// duplicates are allowed), the ones upstream names, live, in the playlist,
+/// last, numbered on from the last entry before, in the order given.
+fn added_read_back(
+    done: &MembersDone,
+    now: &BTreeMap<String, EntryRow>,
+    was: &[Live],
+    is: &[Live],
+    allow_duplicates: bool,
+) -> Result<MemberEffect, Stop> {
+    let held: HashSet<&str> = was.iter().map(|l| l.track.as_str()).collect();
+    let want: Vec<&String> = done
+        .tracks
+        .iter()
+        .filter(|t| allow_duplicates || !held.contains(t.as_str()))
+        .collect();
+    for (entry, row) in &done.entries {
+        if now.get(entry) != Some(row) {
+            return Err(broken(format!(
+                "after the add the track entry `{entry}` changed, though an add leaves the \
+                 playlist's entries as they were"
+            )));
+        }
+    }
+    let new: BTreeSet<&str> = now
+        .keys()
+        .filter(|k| !done.entries.contains_key(*k))
+        .map(String::as_str)
+        .collect();
+    let said: BTreeSet<&str> = done.added.iter().map(String::as_str).collect();
+    if new.len() != want.len() || done.rows != want.len() || new != said {
+        return Err(broken(format!(
+            "after the add the new track entries are {new:?}; upstream names {said:?} and \
+             counts {} rows; {} were asked",
+            done.rows,
+            want.len()
+        )));
+    }
+    let top = was.last().map_or(0, |l| l.no);
+    let (old, fresh) = is.split_at(was.len().min(is.len()));
+    if is.len() != was.len() + want.len() || old != was {
+        return Err(broken(format!(
+            "after the add the playlist holds {:?}, not the {} entries before and {} more",
+            is.iter().map(|l| &l.id).collect::<Vec<_>>(),
+            was.len(),
+            want.len()
+        )));
+    }
+    for ((at, live), track) in fresh.iter().enumerate().zip(&want) {
+        let no = i64::try_from(at + 1).ok().and_then(|n| top.checked_add(n));
+        let row = &now[&live.id];
+        if live.track != **track
+            || Some(live.no) != no
+            || !new.contains(live.id.as_str())
+            || row.deleted.as_deref() != Some("0")
+            || row.playlist_id.as_deref() != Some(done.id.as_str())
+        {
+            return Err(broken(format!(
+                "after the add the new track entry `{}` reads {row:?}, not `{track}` numbered \
+                 {} in the playlist `{}`",
+                live.id,
+                no.map_or_else(|| "past the highest".to_string(), |no| no.to_string()),
+                done.id
+            )));
+        }
+    }
+    Ok(MemberEffect {
+        wrote: new.into_iter().map(ToString::to_string).collect(),
+        added: u64::try_from(want.len()).unwrap_or(u64::MAX),
+        taken: 0,
+        not_in_playlist: None,
+    })
+}
+
+/// A remove's read-back: every live entry of the tracks given tombstoned
+/// (nothing else on it changed, its `TrackNo` included), upstream's count
+/// of them; the rest numbered 1 to n in their order, an entry written only
+/// when its number moved (and then only its number); every other row as it
+/// was.
+fn removed_read_back(
+    done: &MembersDone,
+    now: &BTreeMap<String, EntryRow>,
+    was: &[Live],
+    is: &[Live],
+) -> Result<MemberEffect, Stop> {
+    let asked: HashSet<&str> = done.tracks.iter().map(String::as_str).collect();
+    let held: HashSet<&str> = was.iter().map(|l| l.track.as_str()).collect();
+    let not_in: Vec<String> = done
+        .tracks
+        .iter()
+        .filter(|t| !held.contains(t.as_str()))
+        .cloned()
+        .collect();
+    let (gone, kept): (Vec<&Live>, Vec<&Live>) =
+        was.iter().partition(|l| asked.contains(l.track.as_str()));
+    if done.rows != gone.len() {
+        return Err(broken(format!(
+            "upstream's remove took out {} track entries, not the {} of those tracks",
+            done.rows,
+            gone.len()
+        )));
+    }
+    same_rows(done, now)?;
+    let mut wrote = BTreeSet::new();
+    for live in &gone {
+        let (before, after) = (&done.entries[&live.id], &now[&live.id]);
+        if after.deleted.as_deref() != Some("1") || !entry_tombstoned(before, after) {
+            return Err(broken(format!(
+                "after the remove the track entry `{}` reads {after:?}: not tombstoned, or \
+                 changed beyond that",
+                live.id
+            )));
+        }
+        wrote.insert(live.id.clone());
+    }
+    for live in &kept {
+        let (before, after) = (&done.entries[&live.id], &now[&live.id]);
+        if after == before {
+            continue;
+        }
+        if after.track_no == before.track_no || !entry_numbered(before, after) {
+            return Err(broken(format!(
+                "after the remove the track entry `{}` reads {after:?}: written, though its \
+                 number did not move, or changed beyond its number",
+                live.id
+            )));
+        }
+        wrote.insert(live.id.clone());
+    }
+    numbered_from_one(is, "remove")?;
+    in_their_order(is, &kept, "remove")?;
+    Ok(MemberEffect {
+        wrote,
+        added: 0,
+        taken: u64::try_from(gone.len()).unwrap_or(u64::MAX),
+        not_in_playlist: Some(not_in),
+    })
+}
+
+/// A reorder's read-back: every live entry written, nothing changed but its
+/// number; numbered 1 to n, the tracks named first in the order given,
+/// then the rest in their order; every other row as it was.
+fn reordered_read_back(
+    done: &MembersDone,
+    now: &BTreeMap<String, EntryRow>,
+    was: &[Live],
+    is: &[Live],
+) -> Result<MemberEffect, Stop> {
+    let held: HashSet<&str> = was.iter().map(|l| l.track.as_str()).collect();
+    let (named, not_in): (Vec<&String>, Vec<&String>) =
+        done.tracks.iter().partition(|t| held.contains(t.as_str()));
+    if done.rows != was.len() {
+        return Err(broken(format!(
+            "upstream's reorder numbered {} track entries, not the playlist's {}",
+            done.rows,
+            was.len()
+        )));
+    }
+    same_rows(done, now)?;
+    for live in was {
+        let (before, after) = (&done.entries[&live.id], &now[&live.id]);
+        if !entry_numbered(before, after) {
+            return Err(broken(format!(
+                "after the reorder the track entry `{}` reads {after:?}: not written, or \
+                 changed beyond its number (upstream writes every entry)",
+                live.id
+            )));
+        }
+    }
+    numbered_from_one(is, "reorder")?;
+    let first: Vec<&String> = is.iter().take(named.len()).map(|l| &l.track).collect();
+    if is.len() != was.len() || first != named {
+        return Err(broken(format!(
+            "after the reorder the playlist starts {first:?}, not {named:?}"
+        )));
+    }
+    let rest: Vec<&Live> = was.iter().filter(|l| !named.contains(&&l.track)).collect();
+    in_their_order(&is[named.len()..], &rest, "reorder")?;
+    Ok(MemberEffect {
+        wrote: was.iter().map(|l| l.id.clone()).collect(),
+        added: 0,
+        taken: 0,
+        not_in_playlist: Some(not_in.into_iter().cloned().collect()),
+    })
+}
+
+/// What a member edit's read-back gives the outcome.
+struct MembersRead {
+    playlist: EditedPlaylist,
+    before: Vec<String>,
+    after: Vec<String>,
+    rows: usize,
+    not_in_playlist: Option<Vec<String>>,
+}
+
+/// A member edit's read-back: the tree (every `djmdPlaylist` row, the
+/// tree the reads show) and every track (`djmdContent`'s counts and highest
+/// USN) as they were; the playlist's every entry row, read again, as the
+/// change leaves it ([`added_read_back`], [`removed_read_back`],
+/// [`reordered_read_back`]), none of them unreadable to upstream; the
+/// entries written exactly those, each at most upstream's USN, no other
+/// entry anywhere written, the entries' counts moved by the change; the
+/// update counter at upstream's USN when it wrote, as it was when not.
+fn members_read_back(
+    written: &Written,
+    after: &After,
+    done: &MembersDone,
+) -> Result<MembersRead, Stop> {
+    let id = done.id.as_str();
+    others_unchanged(&written.tree.rows, &after.tree.rows, &HashSet::new(), None)?;
+    if shape(&after.tree.outline) != shape(&written.tree.outline) {
+        return Err(broken(
+            "after the edit the library reads show another tree than the one before",
+        ));
+    }
+    let content = read::content_marks(&after.copy.db).map_err(|e| fail_library(&e, true))?;
+    if content != done.content {
+        return Err(broken(format!(
+            "after the edit djmdContent reads {content:?}, not {:?}: a track changed",
+            done.content
+        )));
+    }
+    let malformed =
+        read::malformed_entries(&after.copy.db, id).map_err(|e| fail_library(&e, true))?;
+    if !malformed.is_empty() {
+        return Err(broken(format!(
+            "after the edit the playlist `{id}` holds track entries upstream cannot read: {}",
+            listed(&malformed)
+        )));
+    }
+    let now = read::entry_rows(&after.copy.db, id).map_err(|e| fail_library(&e, true))?;
+    let was = live_in_order(&done.entries, true)?;
+    let is = live_in_order(&now, true)?;
+    let effect = match done.edit {
+        MemberEdit::Add { allow_duplicates } => {
+            added_read_back(done, &now, &was, &is, allow_duplicates)?
+        }
+        MemberEdit::Remove => removed_read_back(done, &now, &was, &is)?,
+        MemberEdit::Reorder => reordered_read_back(done, &now, &was, &is)?,
+    };
+    for entry in &effect.wrote {
+        let usn = now
+            .get(entry)
+            .and_then(|row| row.usn.as_deref())
+            .and_then(|usn| usn.trim().parse::<i64>().ok());
+        if usn.is_none_or(|usn| usn > done.usn) {
+            return Err(broken(format!(
+                "after the edit the track entry `{entry}` has rb_local_usn {usn:?}, above the \
+                 {} upstream gave the update counter",
+                done.usn
+            )));
+        }
+    }
+    let since = read::entries_written_since(&after.copy.db, written.marks.top_usn)
+        .map_err(|e| fail_library(&e, true))?;
+    let since: BTreeSet<String> = since.into_iter().collect();
+    if since != effect.wrote {
+        return Err(broken(format!(
+            "after the edit the track entries written are {since:?}, not {:?}",
+            effect.wrote
+        )));
+    }
+    let rows = written.marks.rows.checked_add(effect.added);
+    let live = written
+        .marks
+        .live
+        .checked_add(effect.added)
+        .and_then(|n| n.checked_sub(effect.taken));
+    if Some(after.marks.rows) != rows || Some(after.marks.live) != live {
+        return Err(broken(format!(
+            "after the edit djmdSongPlaylist reads {:?}, not {rows:?} rows of which {live:?} live",
+            after.marks
+        )));
+    }
+    let counter = read::update_counter(&after.copy.db).map_err(|e| fail_library(&e, true))?;
+    let want = if done.rows > 0 {
+        Some(done.usn)
+    } else {
+        done.counter
+    };
+    if counter != want {
+        return Err(broken(format!(
+            "after the edit the update counter is {counter:?}, not {want:?}"
+        )));
+    }
+    let playlist = after
+        .tree
+        .shown(id)
+        .map(edited_playlist)
+        .ok_or_else(|| broken(format!("after the edit the reads do not show `{id}` once")))?;
+    Ok(MembersRead {
+        playlist,
+        before: tracks_of(&was),
+        after: tracks_of(&is),
+        rows: effect.wrote.len(),
+        not_in_playlist: effect.not_in_playlist,
+    })
+}
+
 /// The change's own read-back on the reopened copy, and the outcome.
 fn checked(written: &Written, after: &After) -> Result<PlaylistEdited, Stop> {
     let edited = |op, playlist, changed, rows| PlaylistEdited {
@@ -1439,6 +2338,7 @@ fn checked(written: &Written, after: &After) -> Result<PlaylistEdited, Stop> {
         before: None,
         after: None,
         removed: None,
+        not_in_playlist: None,
         overridden_checks: None,
     };
     Ok(match &written.done {
@@ -1492,6 +2392,16 @@ fn checked(written: &Written, after: &After) -> Result<PlaylistEdited, Stop> {
             PlaylistEdited {
                 removed: Some(removed),
                 ..edited(PlaylistOp::Delete, playlist, true, *rows)
+            }
+        }
+        Done::Members(done) => {
+            let read = members_read_back(written, after, done)?;
+            let changed = read.before != read.after;
+            PlaylistEdited {
+                before: Some(PlaylistValue::Members(read.before)),
+                after: Some(PlaylistValue::Members(read.after)),
+                not_in_playlist: read.not_in_playlist,
+                ..edited(done.edit.op(), read.playlist, changed, read.rows)
             }
         }
     })
@@ -1567,6 +2477,9 @@ fn run(
     options: &EditPlaylistOptions,
     checks: &Checks<'_>,
 ) -> Result<PlaylistEdited, Stop> {
+    if let Some(stop) = no_tracks(change) {
+        return Err(stop);
+    }
     let mut found = check_target(master_db, checks)?;
     check_input(change)?;
     let written = write(master_db, change, options.passphrase.as_ref())?;
@@ -1649,6 +2562,10 @@ mod tests {
         for change in [
             change_create(Some(ids::SETS), Some(1)),
             PlaylistChange::Delete { id: "55".into() },
+            PlaylistChange::Reorder {
+                id: "55".into(),
+                order: vec!["1".into()],
+            },
         ] {
             let result = caught(|| std::panic::panic_any("boom in upstream"));
             let PlaylistOutcome::Failed(f) = outcome(&change, result) else {
@@ -1740,9 +2657,11 @@ mod tests {
         }
     }
 
-    /// The message part the SDK tells upstream's refusal apart by is in
-    /// upstream's source, in the format strings that make it for a parent
-    /// and for a node. The behaviour is pinned too
+    /// The messages the SDK tells upstream's refusals apart by are in
+    /// upstream's source, in the format strings that make them: for a parent
+    /// and for a node; for an add's target and its track no longer live
+    /// (a `Conflict`); and the intelligent playlist's. The behaviour is
+    /// pinned too
     /// (`tests/edit_upstream_pins.rs`). rbl-db is found as `tests/pins.rs`
     /// finds upstream: `cargo metadata --offline`.
     #[test]
@@ -1775,6 +2694,12 @@ mod tests {
         for quoted in [
             format!("format!(\"{NO_NODE}{{parent}}\")"),
             format!("format!(\"{NO_NODE}{{id}}\")"),
+            format!("format!(\"{NO_PLAYLIST}{{playlist}}\")"),
+            format!("\"{SMART}\".into()"),
+            format!(
+                "Conflict(format!(\"{}{{content}}{}\"))",
+                GONE_TRACK.0, GONE_TRACK.1
+            ),
         ] {
             assert!(
                 text.contains(&quoted),
@@ -1793,6 +2718,7 @@ mod tests {
             name: Some("n".into()),
             name_type: Some("text".into()),
             attribute: Some("1".into()),
+            attribute_type: Some("integer".into()),
             parent: parent.map(Into::into),
             parent_type: Some(parent_type.into()),
             deleted: Some(if live { "0" } else { "1" }.into()),
@@ -2465,6 +3391,436 @@ mod tests {
             &master,
             &kept,
             "after the edit the playlist tree's row `900003` changed",
+        );
+    }
+
+    fn add(id: &str, tracks: &[&str], allow_duplicates: bool) -> PlaylistChange {
+        PlaylistChange::AddTracks {
+            id: id.into(),
+            tracks: tracks.iter().map(ToString::to_string).collect(),
+            allow_duplicates,
+        }
+    }
+
+    fn remove(id: &str, tracks: &[&str]) -> PlaylistChange {
+        PlaylistChange::RemoveTracks {
+            id: id.into(),
+            tracks: tracks.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn reorder(id: &str, order: &[&str]) -> PlaylistChange {
+        PlaylistChange::Reorder {
+            id: id.into(),
+            order: order.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// A member edit's input, before any library: the playlist's id and
+    /// each track's in their own decimal spelling (`not_found`), each track
+    /// once (`invalid_value`), at least one (`failed`, `invalid_options`).
+    #[test]
+    fn a_member_edits_input_is_checked_before_the_library() {
+        for change in [
+            add(ids::LOOSE, &["10000", "10001"], true),
+            remove(ids::LOOSE, &["10000"]),
+            reorder(ids::LOOSE, &["10001", "10000"]),
+        ] {
+            assert!(check_input(&change).is_ok(), "{change:?}");
+            assert!(no_tracks(&change).is_none());
+        }
+        let refused = |change: PlaylistChange, reason: PlaylistRefusalReason, says: &str| {
+            let Err(Stop::Refused { reason: r, message }) = check_input(&change) else {
+                panic!("{change:?} taken");
+            };
+            assert_eq!(r, reason, "{change:?}: {message}");
+            assert!(message.contains(says), "{change:?}: {message}");
+        };
+        for change in [
+            add("0900005", &["10000"], false),
+            remove(" 900005", &["10000"]),
+            reorder("root", &["10000"]),
+        ] {
+            refused(
+                change,
+                PlaylistRefusalReason::NotFound,
+                "is not a number: the library reads cannot address such a node",
+            );
+        }
+        refused(
+            add(ids::LOOSE, &["10000", "010001", "x", " 10002"], false),
+            PlaylistRefusalReason::NotFound,
+            "track ids that are not numbers in their own decimal spelling: `010001`, `x`, \
+             ` 10002`",
+        );
+        refused(
+            add(ids::LOOSE, &["10000", "10001", "10000"], true),
+            PlaylistRefusalReason::InvalidValue,
+            "tracks named more than once: `10000`: name each track once (upstream's crate would \
+             add a track named twice twice",
+        );
+        refused(
+            remove(ids::LOOSE, &["10001", "10000", "10001", "10000", "10001"]),
+            PlaylistRefusalReason::InvalidValue,
+            "tracks named more than once: `10001`, `10000`",
+        );
+        refused(
+            reorder(ids::LOOSE, &["10001", "10001"]),
+            PlaylistRefusalReason::InvalidValue,
+            "upstream's crate would number a track named twice twice",
+        );
+        for change in [
+            add(ids::LOOSE, &[], true),
+            remove("x", &[]),
+            reorder("", &[]),
+        ] {
+            let Some(Stop::Failed {
+                error,
+                library_changed,
+                made,
+            }) = no_tracks(&change)
+            else {
+                panic!("{change:?}: no failure");
+            };
+            assert_eq!(error.kind, ErrorKind::InvalidOptions);
+            assert!(error.message.starts_with("no tracks"), "{}", error.message);
+            assert!(!library_changed && made.is_none());
+        }
+        assert!(no_tracks(&PlaylistChange::Delete { id: "1".into() }).is_none());
+    }
+
+    /// Lists in messages show ten ids and count the rest; a repeat is named
+    /// once, in the order of its second mention.
+    #[test]
+    fn ids_are_listed_and_repeats_found() {
+        let many: Vec<String> = (1..=13).map(|n| n.to_string()).collect();
+        assert_eq!(
+            listed(&many),
+            "`1`, `2`, `3`, `4`, `5`, `6`, `7`, `8`, `9`, `10`, and 3 more"
+        );
+        assert_eq!(listed(&["a"]), "`a`");
+        let ids: Vec<String> = ["b", "a", "a", "b", "a", "c"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(repeated(&ids), [&"a".to_string(), &"b".to_string()]);
+        assert_eq!(repeated(&many), Vec::<&String>::new());
+    }
+
+    /// A playlist's live entries in order: by `TrackNo`, then by `ID` as
+    /// text; entries not live left out; a live entry with no whole
+    /// `TrackNo` is a failure.
+    #[test]
+    fn live_entries_go_by_number_then_id() {
+        let entry = |track: &str, no: Option<&str>, live: bool| EntryRow {
+            live,
+            playlist_id: Some("5".into()),
+            content_id: Some(track.into()),
+            track_no: no.map(Into::into),
+            deleted: Some(if live { "0" } else { "1" }.into()),
+            usn: Some("7".into()),
+            updated_at: None,
+            rest: Vec::new(),
+        };
+        let mut rows: BTreeMap<String, EntryRow> = [
+            ("b", entry("20", Some("2"), true)),
+            ("a", entry("21", Some("2"), true)),
+            ("c", entry("22", Some("1"), true)),
+            ("d", entry("23", Some("0"), false)),
+            ("e", entry("24", Some("10"), true)),
+        ]
+        .into_iter()
+        .map(|(id, row)| (id.to_string(), row))
+        .collect();
+        let live = live_in_order(&rows, false).unwrap();
+        let ids: Vec<(&str, &str, i64)> = live
+            .iter()
+            .map(|l| (l.id.as_str(), l.track.as_str(), l.no))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("c", "22", 1),
+                ("a", "21", 2),
+                ("b", "20", 2),
+                ("e", "24", 10)
+            ]
+        );
+        assert_eq!(tracks_of(&live), ["22", "21", "20", "24"]);
+        rows.insert("f".into(), entry("25", Some("2.5"), true));
+        let Err(Stop::Failed {
+            library_changed, ..
+        }) = live_in_order(&rows, true)
+        else {
+            panic!("a TrackNo that is not whole taken");
+        };
+        assert!(library_changed);
+    }
+
+    /// Only upstream's pinned refusals of a member edit, for the very
+    /// playlist and tracks given, are told apart.
+    #[test]
+    fn only_the_pinned_member_refusals_are_told_apart() {
+        let tracks = vec!["10006".to_string(), "10007".to_string()];
+        let refused = |m: &str| rbl_db::DbError::WriteRefused(m.into());
+        let conflict = |m: &str| rbl_db::DbError::Conflict(m.into());
+        let reason = |e: rbl_db::DbError, id: &str| member_refusal(&e, id, &tracks).map(|r| r.0);
+        assert_eq!(
+            reason(refused(SMART), "55"),
+            Some(PlaylistRefusalReason::WrongKind)
+        );
+        assert_eq!(
+            reason(refused("no playlist 55"), "55"),
+            Some(PlaylistRefusalReason::NotFound)
+        );
+        assert_eq!(
+            reason(conflict("track 10007 is no longer in the collection"), "55"),
+            Some(PlaylistRefusalReason::NotFound)
+        );
+        for (e, id) in [
+            (refused("no playlist 55"), "56"),
+            (refused("no playlist or folder 55"), "55"),
+            (refused("no playlist 555"), "55"),
+            (conflict("track 10008 is no longer in the collection"), "55"),
+            (refused("track 10007 is no longer in the collection"), "55"),
+            (conflict(SMART), "55"),
+            (refused("local update counter overflow"), "55"),
+            (conflict("the playlist's tracks have changed since"), "55"),
+        ] {
+            assert_eq!(member_refusal(&e, id, &tracks), None, "{e:?} {id}");
+        }
+    }
+
+    /// A member edit's upstream error is `refused` only when the same
+    /// session reads nothing written: the playlist's entry rows, every
+    /// entry's marks and the update counter as before. Otherwise, and for
+    /// any error not told apart, `failed` with `library_changed: true`.
+    #[test]
+    fn a_member_refusal_stands_only_when_nothing_was_written() {
+        let (_dir, master) = library();
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        let copy = LibraryCopy::open(&master, &options).unwrap();
+        let lib = &copy.db;
+        let entries = read::entry_rows(lib, ids::PEAK).unwrap();
+        let marks = read::entry_marks(lib).unwrap();
+        let counter = read::update_counter(lib).unwrap();
+        let tracks = vec!["10006".to_string()];
+        let smart = rbl_db::DbError::WriteRefused(SMART.into());
+        let what = "adding the tracks to the playlist";
+        let before = Before {
+            entries: &entries,
+            marks: &marks,
+            counter,
+        };
+        let Stop::Refused { reason, message } =
+            member_failed(lib, &smart, what, ids::PEAK, &tracks, &before)
+        else {
+            panic!("not refused");
+        };
+        assert_eq!(
+            (reason, message.as_str()),
+            (PlaylistRefusalReason::WrongKind, SMART)
+        );
+
+        let other_marks = EntryMarks {
+            live: marks.live + 1,
+            ..marks
+        };
+        let mut other_entries = entries.clone();
+        other_entries.pop_first();
+        for before in [
+            Before {
+                entries: &entries,
+                marks: &other_marks,
+                counter,
+            },
+            Before {
+                entries: &other_entries,
+                marks: &marks,
+                counter,
+            },
+            Before {
+                entries: &entries,
+                marks: &marks,
+                counter: counter.map(|c| c - 1),
+            },
+        ] {
+            let Stop::Failed {
+                error,
+                library_changed,
+                ..
+            } = member_failed(lib, &smart, what, ids::PEAK, &tracks, &before)
+            else {
+                panic!("refused though the copy changed");
+            };
+            assert!(library_changed);
+            assert_eq!(
+                error.message,
+                format!(
+                    "{what}: upstream refused: {SMART}; the copy's track entries or update \
+                     counter changed"
+                )
+            );
+        }
+        let overflow = rbl_db::DbError::WriteRefused("local update counter overflow".into());
+        let before = Before {
+            entries: &entries,
+            marks: &marks,
+            counter,
+        };
+        let Stop::Failed {
+            error,
+            library_changed,
+            ..
+        } = member_failed(lib, &overflow, what, ids::PEAK, &tracks, &before)
+        else {
+            panic!("an overflow refused");
+        };
+        assert!(library_changed);
+        assert_eq!(
+            error.message,
+            format!("{what}: upstream refused: local update counter overflow")
+        );
+    }
+
+    /// `written`, a member edit's, claimed otherwise by `f`.
+    fn claim(written: &Written, f: &dyn Fn(&mut MembersDone)) -> Written {
+        let mut claimed = written.clone();
+        let Done::Members(done) = &mut claimed.done else {
+            panic!("{:?}", claimed.done);
+        };
+        f(done);
+        claimed
+    }
+
+    // A member edit's read-back: after each change made, claims that do
+    // not match what the call did (another track, another count,
+    // upstream's own account otherwise, the counter, an entry claimed as
+    // it is now). Each is `failed`, `internal`, `library_changed: true`.
+
+    /// An add's read-back.
+    #[test]
+    fn an_add_that_does_not_read_back_fails() {
+        let (_dir, master) = library();
+        check_target(&master, &plain()).unwrap();
+        let written = write(
+            &master,
+            &add(ids::LOOSE, &["10006", "10003", "10007"], false),
+            granted().passphrase.as_ref(),
+        )
+        .unwrap();
+        let (out, _) = read_back(&master, &granted(), &written).unwrap();
+        assert_eq!(
+            (out.rows, out.changed, out.op),
+            (2, true, PlaylistOp::AddTracks)
+        );
+        fails(
+            &master,
+            &claim(&written, &|d| d.tracks.swap(0, 2)),
+            "not `10007` numbered 3 in the playlist `900005`",
+        );
+        fails(
+            &master,
+            &claim(&written, &|d| {
+                d.edit = MemberEdit::Add {
+                    allow_duplicates: true,
+                }
+            }),
+            "3 were asked",
+        );
+        fails(&master, &claim(&written, &|d| d.rows = 3), "counts 3 rows");
+        fails(
+            &master,
+            &claim(&written, &|d| {
+                d.added.pop();
+            }),
+            "upstream names",
+        );
+        fails(&master, &claim(&written, &|d| d.usn -= 1), "above the");
+        fails(
+            &master,
+            &claim(&written, &|d| d.content.live += 1),
+            "a track changed",
+        );
+        let mut counted = written.clone();
+        counted.marks.rows += 1;
+        fails(&master, &counted, "djmdSongPlaylist reads");
+    }
+
+    /// A remove's read-back (both entries of `10000` in Warm-up).
+    #[test]
+    fn a_remove_that_does_not_read_back_fails() {
+        let (_dir, master) = library();
+        let written = write(
+            &master,
+            &remove(ids::WARM_UP, &["10000", "10011"]),
+            granted().passphrase.as_ref(),
+        )
+        .unwrap();
+        let (out, _) = read_back(&master, &granted(), &written).unwrap();
+        assert_eq!(
+            (out.rows, out.changed, out.not_in_playlist.clone()),
+            (3, true, Some(vec!["10011".to_string()]))
+        );
+        fails(
+            &master,
+            &claim(&written, &|d| d.tracks = vec!["10001".into()]),
+            "upstream's remove took out 2 track entries, not the 1",
+        );
+        fails(
+            &master,
+            &claim(&written, &|d| d.usn += 1),
+            "after the edit the update counter",
+        );
+        // An entry claimed as it is now: its number did not move.
+        let copy = LibraryCopy::open(
+            &master,
+            &LibraryOptions {
+                passphrase: Some(FIXTURE_PASSPHRASE.into()),
+                ..LibraryOptions::default()
+            },
+        )
+        .unwrap();
+        let now = read::entry_rows(&copy.db, ids::WARM_UP).unwrap();
+        fails(
+            &master,
+            &claim(&written, &|d| {
+                let kept = "fixture-song-900002-1".to_string();
+                d.entries.insert(kept.clone(), now[&kept].clone());
+            }),
+            "the track entries written are",
+        );
+    }
+
+    /// A reorder's read-back.
+    #[test]
+    fn a_reorder_that_does_not_read_back_fails() {
+        let (_dir, master) = library();
+        let written = write(
+            &master,
+            &reorder(ids::PEAK, &["10005", "10011"]),
+            granted().passphrase.as_ref(),
+        )
+        .unwrap();
+        let (out, _) = read_back(&master, &granted(), &written).unwrap();
+        assert_eq!((out.rows, out.changed), (4, true));
+        fails(
+            &master,
+            &claim(&written, &|d| d.tracks = vec!["10002".into()]),
+            "after the reorder the playlist starts",
+        );
+        fails(
+            &master,
+            &claim(&written, &|d| d.rows = 3),
+            "upstream's reorder numbered 3 track entries, not the playlist's 4",
+        );
+        fails(
+            &master,
+            &claim(&written, &|d| d.edit = MemberEdit::Remove),
+            "upstream's remove took out 4 track entries, not the 1 of those",
         );
     }
 }

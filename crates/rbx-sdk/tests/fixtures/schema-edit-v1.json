@@ -663,7 +663,10 @@
     "playlist_ops": [
       "create",
       "rename",
-      "delete"
+      "delete",
+      "add_tracks",
+      "remove_tracks",
+      "reorder"
     ],
     "playlist_refusal_reasons": [
       "read_only_mode",
@@ -679,6 +682,14 @@
       "message": "the playlist or folder `424242` is not a live playlist or folder: no live node has that id",
       "op": "delete",
       "reason": "not_found",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "playlist_refused_track_held_twice": {
+      "id": "55",
+      "message": "the playlist `55` holds tracks more than once: `101` (upstream's reorder numbers a track's entries by the track, so they would share one number); nothing is reordered",
+      "op": "reorder",
+      "reason": "invalid_value",
       "schema_version": 1,
       "status": "refused"
     },
@@ -721,6 +732,87 @@
         ]
       },
       "rows": 0,
+      "schema_version": 1,
+      "status": "edited"
+    },
+    "playlist_reordered_unchanged": {
+      "after": [
+        "101",
+        "102"
+      ],
+      "before": [
+        "101",
+        "102"
+      ],
+      "changed": false,
+      "not_in_playlist": [],
+      "op": "reorder",
+      "overridden_checks": null,
+      "playlist": {
+        "id": "55",
+        "kind": "playlist",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      },
+      "rows": 2,
+      "schema_version": 1,
+      "status": "edited"
+    },
+    "playlist_tracks_added": {
+      "after": [
+        "101",
+        "102",
+        "103",
+        "104"
+      ],
+      "before": [
+        "101",
+        "102"
+      ],
+      "changed": true,
+      "op": "add_tracks",
+      "overridden_checks": null,
+      "playlist": {
+        "id": "55",
+        "kind": "playlist",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      },
+      "rows": 2,
+      "schema_version": 1,
+      "status": "edited"
+    },
+    "playlist_tracks_removed": {
+      "after": [
+        "102"
+      ],
+      "before": [
+        "101",
+        "102",
+        "101"
+      ],
+      "changed": true,
+      "not_in_playlist": [
+        "999"
+      ],
+      "op": "remove_tracks",
+      "overridden_checks": null,
+      "playlist": {
+        "id": "55",
+        "kind": "playlist",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      },
+      "rows": 3,
       "schema_version": 1,
       "status": "edited"
     },

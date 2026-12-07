@@ -5,8 +5,9 @@
 //! `LibraryCopy::key_names` gives too), what a delete reads before and
 //! after (the raw row, the playlist entries of a track and of a playlist),
 //! and what a playlist edit reads (the tree's rows, a node's children, a
-//! playlist's entry rows, the entries' marks, the tree as the reads show
-//! it). A My Tag edit reads a track's `djmdSongMyTag` rows and the update
+//! playlist's entry rows and those upstream cannot read, the entries' and
+//! the tracks' marks, the update counter, the tree as the reads show it). A
+//! My Tag edit reads a track's `djmdSongMyTag` rows and the update
 //! counter. The copy's queries run on its own read-only connection; an
 //! edit's or a delete's before and after run on upstream's writer's
 //! connection, between its writes. Every query only selects; nothing here
@@ -363,6 +364,8 @@ pub(crate) struct NodeRow {
     /// SQLite's type of `Name` (`text`, `null`, `blob`, ...).
     pub name_type: Option<String>,
     pub attribute: Option<String>,
+    /// SQLite's type of `Attribute` (`integer`, `null`, `text`, ...).
+    pub attribute_type: Option<String>,
     pub parent: Option<String>,
     /// SQLite's type of `ParentID` (`text`, `null`, `blob`, ...).
     pub parent_type: Option<String>,
@@ -386,7 +389,7 @@ pub(crate) fn tree_rows(
     let found = text_rows!(
         lib.connection(),
         "SELECT CAST(ID AS TEXT), CAST(rb_local_deleted = 0 AS TEXT), CAST(Seq AS TEXT), \
-                CAST(Name AS TEXT), typeof(Name), CAST(Attribute AS TEXT), \
+                CAST(Name AS TEXT), typeof(Name), CAST(Attribute AS TEXT), typeof(Attribute), \
                 CAST(ParentID AS TEXT), typeof(ParentID), CAST(rb_local_deleted AS TEXT), \
                 CAST(rb_local_usn AS TEXT), CAST(updated_at AS TEXT), CAST(ImagePath AS TEXT), \
                 CAST(SmartList AS TEXT), CAST(UUID AS TEXT), CAST(rb_data_status AS TEXT), \
@@ -394,7 +397,7 @@ pub(crate) fn tree_rows(
                 CAST(usn AS TEXT), CAST(created_at AS TEXT) \
          FROM djmdPlaylist",
         (),
-        19
+        20
     )?;
     Ok(found
         .into_iter()
@@ -408,14 +411,15 @@ pub(crate) fn tree_rows(
                     name: text(&row, 3),
                     name_type: text(&row, 4),
                     attribute: text(&row, 5),
-                    parent: text(&row, 6),
-                    parent_type: text(&row, 7),
-                    deleted: text(&row, 8),
-                    usn: text(&row, 9),
-                    updated_at: text(&row, 10),
-                    image_path: text(&row, 11),
-                    smart_list: text(&row, 12),
-                    rest: row[13..].to_vec(),
+                    attribute_type: text(&row, 6),
+                    parent: text(&row, 7),
+                    parent_type: text(&row, 8),
+                    deleted: text(&row, 9),
+                    usn: text(&row, 10),
+                    updated_at: text(&row, 11),
+                    image_path: text(&row, 12),
+                    smart_list: text(&row, 13),
+                    rest: row[14..].to_vec(),
                 },
             ))
         })
@@ -423,7 +427,8 @@ pub(crate) fn tree_rows(
 }
 
 /// One `djmdSongPlaylist` row as stored, live or not: what a playlist
-/// delete reads before and after it tombstones the row. Every column as
+/// delete reads before and after it tombstones the row, and a member edit
+/// before and after it adds, tombstones or numbers rows. Every column as
 /// text, NULL as `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EntryRow {
@@ -436,7 +441,8 @@ pub(crate) struct EntryRow {
     pub usn: Option<String>,
     pub updated_at: Option<String>,
     /// `UUID`, `rb_data_status`, `rb_local_data_status`, `rb_local_synced`,
-    /// `usn`, `created_at`: what a delete does not write.
+    /// `usn`, `created_at`: what a delete, a remove or a reorder does not
+    /// write.
     pub rest: Vec<Option<String>>,
 }
 
@@ -480,6 +486,51 @@ pub(crate) fn entry_rows(
         .collect())
 }
 
+/// The entry rows of the playlist `playlist_id` that upstream's member
+/// calls cannot read, on any connection to the library: a row whose `ID` is
+/// not stored as text (live or not: a row with no text `ID` cannot be
+/// addressed, by upstream's reads or by [`entry_rows`]), and a live row
+/// whose `ContentID` is not text or whose `TrackNo` is not an integer
+/// (upstream reads them as text and as a whole number, and fails on
+/// anything else). Each as `ID` (its text, or `NULL`) with what is wrong,
+/// by `ID`.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn malformed_entries(
+    lib: &rbl_db::Library,
+    playlist_id: &str,
+) -> Result<Vec<String>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT COALESCE(CAST(ID AS TEXT), 'NULL'), typeof(ID), typeof(ContentID), \
+                typeof(TrackNo), CAST(rb_local_deleted = 0 AS TEXT) \
+         FROM djmdSongPlaylist WHERE PlaylistID = ?1 \
+           AND (typeof(ID) != 'text' OR (rb_local_deleted = 0 \
+                AND (typeof(ContentID) != 'text' OR typeof(TrackNo) != 'integer'))) \
+         ORDER BY ID",
+        [playlist_id],
+        5
+    )?;
+    Ok(found
+        .into_iter()
+        .map(|row| {
+            let at = |i: usize| text(&row, i).unwrap_or_default();
+            let mut wrong = Vec::new();
+            if at(1) != "text" {
+                wrong.push(format!("ID {}", at(1)));
+            }
+            if at(4) == "1" {
+                if at(2) != "text" {
+                    wrong.push(format!("ContentID {}", at(2)));
+                }
+                if at(3) != "integer" {
+                    wrong.push(format!("TrackNo {}", at(3)));
+                }
+            }
+            format!("`{}` ({})", at(0), wrong.join(", "))
+        })
+        .collect())
+}
+
 /// The live children of `parent` (a node's `ID`, or upstream's `root`), on
 /// any connection to the library, in upstream's order: by `Seq`, then by
 /// `ID` (its `children_with_seq` and `move_to`). An `index` of a create
@@ -500,7 +551,8 @@ pub(crate) fn children_of(
 }
 
 /// `djmdSongPlaylist` in three numbers: what a playlist edit that writes no
-/// track entry must leave as they were.
+/// track entry must leave as they were (and, by [`content_marks`],
+/// `djmdContent`'s).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EntryMarks {
     /// Every row, live or not.
@@ -514,11 +566,30 @@ pub(crate) struct EntryMarks {
 /// [`EntryMarks`] on any connection to the library.
 #[cfg_attr(not(feature = "write"), allow(dead_code))]
 pub(crate) fn entry_marks(lib: &rbl_db::Library) -> Result<EntryMarks, LibraryError> {
+    marks_of(lib, "djmdSongPlaylist")
+}
+
+/// `djmdContent` in the three numbers of [`EntryMarks`] (every row, the live
+/// ones, the highest `rb_local_usn`), on any connection to the library: what
+/// an edit that writes no track must leave as they were.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn content_marks(lib: &rbl_db::Library) -> Result<EntryMarks, LibraryError> {
+    marks_of(lib, "djmdContent")
+}
+
+/// A table's rows, live rows and highest `rb_local_usn`. `table` is one of
+/// the SDK's own names, never input.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+fn marks_of(lib: &rbl_db::Library, table: &'static str) -> Result<EntryMarks, LibraryError> {
     let found = text_rows!(
         lib.connection(),
-        "SELECT CAST(COUNT(*) AS TEXT), CAST(COALESCE(SUM(rb_local_deleted = 0), 0) AS TEXT), \
-                CAST(MAX(rb_local_usn) AS TEXT) \
-         FROM djmdSongPlaylist",
+        &format!(
+            "SELECT CAST(COUNT(*) AS TEXT), \
+                    CAST(COALESCE(SUM(rb_local_deleted = 0), 0) AS TEXT), \
+                    CAST(MAX(rb_local_usn) AS TEXT) \
+             FROM {}",
+            quoted(table)
+        ),
         (),
         3
     )?;
@@ -526,13 +597,13 @@ pub(crate) fn entry_marks(lib: &rbl_db::Library) -> Result<EntryMarks, LibraryEr
     let count = |at: usize| {
         number(row.get(at).and_then(Option::as_ref))
             .and_then(|n| u64::try_from(n).ok())
-            .ok_or_else(|| LibraryError::Internal("djmdSongPlaylist cannot be counted".into()))
+            .ok_or_else(|| LibraryError::Internal(format!("{table} cannot be counted")))
     };
     let top_usn = match row.get(2).cloned().flatten() {
         None => None,
         Some(text) => Some(number(Some(&text)).ok_or_else(|| {
             LibraryError::Internal(format!(
-                "djmdSongPlaylist's highest rb_local_usn `{text}` is not a whole number"
+                "{table}'s highest rb_local_usn `{text}` is not a whole number"
             ))
         })?),
     };

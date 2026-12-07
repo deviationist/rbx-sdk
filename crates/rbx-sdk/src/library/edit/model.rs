@@ -1035,8 +1035,9 @@ pub enum NewPlaylistKind {
     Folder,
 }
 
-/// One change to the playlist tree, by the ids the library reads give
-/// (`LibraryCopy::playlists`): `edit_playlist`'s input
+/// One change to the playlist tree or to a playlist's tracks, by the ids
+/// the library reads give (`LibraryCopy::playlists`, `LibraryCopy::tracks`):
+/// `edit_playlist`'s input
 /// (`docs/library-edits.md`, *Playlists*). Not `PlaylistEdit`, which is an
 /// upstream type.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1059,6 +1060,27 @@ pub enum PlaylistChange {
     /// Deletes a playlist, folder or intelligent playlist, everything under
     /// it and every track entry of each. The tracks stay in the collection.
     Delete { id: String },
+    /// Adds `tracks` at the end of the playlist `id` (a playlist: not a
+    /// folder, not an intelligent playlist), in the order given, numbered
+    /// on from its last entry. A track the playlist holds already is passed
+    /// over unless `allow_duplicates`. Each track named once, each a live
+    /// track: one that is not refuses the whole add, as upstream refuses it.
+    AddTracks {
+        id: String,
+        tracks: Vec<String>,
+        allow_duplicates: bool,
+    },
+    /// Takes every entry of each of `tracks` out of the playlist `id` (a
+    /// track in it twice: both) and numbers the rest 1 to n in their order.
+    /// A track the playlist does not hold is passed over, and named in the
+    /// outcome's `not_in_playlist`. Each track named once.
+    RemoveTracks { id: String, tracks: Vec<String> },
+    /// Puts the tracks of `order` the playlist `id` holds first, in that
+    /// order, then the rest in their order, numbered 1 to n. Every entry is
+    /// written, also when the order stays. Each track named once; a
+    /// playlist that holds a track twice is refused (upstream would give
+    /// both entries one number).
+    Reorder { id: String, order: Vec<String> },
 }
 
 impl PlaylistChange {
@@ -1069,6 +1091,9 @@ impl PlaylistChange {
             Self::Create { .. } => PlaylistOp::Create,
             Self::Rename { .. } => PlaylistOp::Rename,
             Self::Delete { .. } => PlaylistOp::Delete,
+            Self::AddTracks { .. } => PlaylistOp::AddTracks,
+            Self::RemoveTracks { .. } => PlaylistOp::RemoveTracks,
+            Self::Reorder { .. } => PlaylistOp::Reorder,
         }
     }
 }
@@ -1081,6 +1106,9 @@ pub enum PlaylistOp {
     Create,
     Rename,
     Delete,
+    AddTracks,
+    RemoveTracks,
+    Reorder,
 }
 
 impl PlaylistOp {
@@ -1091,6 +1119,9 @@ impl PlaylistOp {
             Self::Create => "create",
             Self::Rename => "rename",
             Self::Delete => "delete",
+            Self::AddTracks => "add_tracks",
+            Self::RemoveTracks => "remove_tracks",
+            Self::Reorder => "reorder",
         }
     }
 }
@@ -1105,6 +1136,8 @@ impl fmt::Display for PlaylistOp {
 /// apart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
+// One per call, never held in bulk: `edited` stays unboxed, as its JSON.
+#[allow(clippy::large_enum_variant)]
 pub enum PlaylistOutcome {
     /// The change is made, read back.
     Edited(PlaylistEdited),
@@ -1148,6 +1181,9 @@ pub struct DeletedPlaylist {
 pub enum PlaylistValue {
     /// A rename's name, as stored.
     Name(String),
+    /// A member edit's playlist: the tracks of its live entries (their
+    /// `ContentID`), in its order (`TrackNo`), a track in it twice twice.
+    Members(Vec<String>),
 }
 
 /// A change made and read back.
@@ -1162,17 +1198,23 @@ pub struct PlaylistEdited {
     /// Whether the tree changed: always for a create and a delete; for a
     /// rename, whether the name differs. A rename to the name the node has
     /// is not called, so nothing is written (`rows` 0), as upstream's app
-    /// leaves it.
+    /// leaves it. For a member edit, whether the playlist's tracks (in
+    /// their order) differ: an add with nothing new and a remove with
+    /// nothing found write nothing; a reorder writes every entry either
+    /// way.
     pub changed: bool,
     /// The `djmdPlaylist` and `djmdSongPlaylist` rows written: a create's
     /// node, and with an index each of its parent's other children (all
     /// numbered again); a rename's node (none for the name it has); a
-    /// delete's nodes and their track entries.
+    /// delete's nodes and their track entries; an add's new entries; a
+    /// remove's entries taken out and those numbered again; a reorder's
+    /// every entry.
     pub rows: usize,
     /// A create: where the node is among its parent's children, from 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
-    /// A rename: the name before and after.
+    /// A rename: the name before and after. A member edit: the playlist's
+    /// tracks before and after, in its order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<PlaylistValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1181,6 +1223,11 @@ pub struct PlaylistEdited {
     /// tree, the node first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<Vec<DeletedPlaylist>>,
+    /// A remove or a reorder: the tracks given that the playlist did not
+    /// hold, in the order given (upstream passes them over); empty when it
+    /// held each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_in_playlist: Option<Vec<String>>,
     /// What the write checks found and the caller's override let through,
     /// with what the read-back's listing found. `None` without the
     /// override, and when they found nothing.
@@ -1206,17 +1253,21 @@ pub enum PlaylistRefusalReason {
     /// The id (or a create's parent) is not a number in its own decimal
     /// spelling, no live node of the tree has it, or the library reads do
     /// not show it as one node of the tree: the edit could not be read
-    /// back.
+    /// back. For a member edit, also a track id that is not a number in its
+    /// own decimal spelling, and for an add a track that is not live.
     NotFound,
     /// A create's parent is a playlist or an intelligent playlist, not a
-    /// folder.
+    /// folder; a member edit's playlist is a folder or an intelligent
+    /// playlist, not a playlist.
     WrongKind,
     /// A name upstream's app never sends (empty, a control character,
     /// white space at either end); or the tree is damaged where upstream's
     /// call would not survive it: a delete whose walk of the nodes under it
     /// would never end, a create at an index under a parent whose parents
     /// upstream's move cannot walk to the top, a rename of a node whose name
-    /// is not stored as text.
+    /// is not stored as text. For a member edit: a track named twice; a
+    /// reorder of a playlist that holds a track twice; a playlist whose
+    /// `Attribute` or track entries are not stored as upstream reads them.
     InvalidValue,
 }
 
@@ -1248,7 +1299,8 @@ impl fmt::Display for PlaylistRefusalReason {
 pub struct PlaylistRefusal {
     pub schema_version: u32,
     pub op: PlaylistOp,
-    /// A rename's or a delete's node, as given; absent for a create.
+    /// A rename's or a delete's node, or a member edit's playlist, as
+    /// given; absent for a create.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// A create's parent, as given; absent for the top of the tree and for
@@ -1265,9 +1317,9 @@ pub struct PlaylistRefusal {
 pub struct PlaylistFailure {
     pub schema_version: u32,
     pub op: PlaylistOp,
-    /// A rename's or a delete's node, as given. For a create, the node it
-    /// made when the copy holds one (a create that failed after making
-    /// it); absent otherwise.
+    /// A rename's or a delete's node, or a member edit's playlist, as
+    /// given. For a create, the node it made when the copy holds one (a
+    /// create that failed after making it); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// A create's parent, as given; absent for the top of the tree and for

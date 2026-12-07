@@ -348,9 +348,10 @@ fn the_my_tags_refusal_json_matches_the_documented_shape() {
 }
 
 /// `edit_playlist` read-only: refused before the target, the ids, the
-/// names or the options are looked at, whatever they are; nothing changes,
-/// and the library's folder lists as it did. The refusal names the node
-/// (or a create's parent) as given.
+/// names, the tracks (none too) or the options are looked at, whatever they
+/// are; nothing changes, and the library's folder lists as it did. The
+/// refusal names the node, a member edit's playlist (or a create's parent)
+/// as given.
 #[test]
 fn a_read_only_playlist_edit_refuses_before_looking_at_anything() {
     let dir = tempfile::tempdir().unwrap();
@@ -399,6 +400,19 @@ fn a_read_only_playlist_edit_refuses_before_looking_at_anything() {
         PlaylistChange::Delete {
             id: "424242".into(),
         },
+        PlaylistChange::AddTracks {
+            id: "900001".into(),
+            tracks: vec!["10000".into(), "10000".into()],
+            allow_duplicates: true,
+        },
+        PlaylistChange::RemoveTracks {
+            id: "x".into(),
+            tracks: Vec::new(),
+        },
+        PlaylistChange::Reorder {
+            id: "900002".into(),
+            order: vec!["10001".into()],
+        },
     ];
     for options in &shapes {
         for target in &targets {
@@ -412,9 +426,11 @@ fn a_read_only_playlist_edit_refuses_before_looking_at_anything() {
                 assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
                 let (id, parent) = match change {
                     PlaylistChange::Create { parent, .. } => (None, parent.clone()),
-                    PlaylistChange::Rename { id, .. } | PlaylistChange::Delete { id } => {
-                        (Some(id.clone()), None)
-                    }
+                    PlaylistChange::Rename { id, .. }
+                    | PlaylistChange::Delete { id }
+                    | PlaylistChange::AddTracks { id, .. }
+                    | PlaylistChange::RemoveTracks { id, .. }
+                    | PlaylistChange::Reorder { id, .. } => (Some(id.clone()), None),
                     other => panic!("{other:?}"),
                 };
                 assert_eq!((r.id, r.parent), (id, parent));
@@ -466,6 +482,26 @@ fn the_playlist_refusal_json_matches_the_documented_shape() {
         })
     );
     assert_eq!(PlaylistOp::Create.to_string(), "create");
+    let out = edit_playlist(
+        Path::new("master.db"),
+        &PlaylistChange::AddTracks {
+            id: "55".into(),
+            tracks: vec!["101".into()],
+            allow_duplicates: false,
+        },
+        &options,
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "op": "add_tracks",
+            "id": "55",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
 }
 
 #[test]
