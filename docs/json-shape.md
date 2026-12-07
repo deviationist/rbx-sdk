@@ -177,7 +177,13 @@ field that a summary written before it reads as 0. The library version
 stays 1. It then gained the My Tag catalog (`LibraryCopy::my_tags`: the
 My Tag category and the My Tag, new types) and `my_tags` on the track
 details (an additive field that details written before it read as an empty
-list). The library version stays 1.
+list). The library version stays 1. The edit surface then gained the field
+`analysis_lock`, a new value of the `#[non_exhaustive]` `field`, with its
+outcome (`before` and `after` as `1` or `0`, `stored_before` and
+`stored_after` as `Analysed` is stored): additive, so the edit version
+stays 1. `changed` keeps its meaning for every earlier field (upstream
+wrote the row, with a different value); for `analysis_lock`, whose row
+upstream writes either way, it says bit 7 changed.
 
 ## Tags
 
@@ -568,9 +574,11 @@ One per `edit_track` call; `status` is `edited`, `refused` or `failed`.
 enum is `#[non_exhaustive]`). `field` is one of `title`, `artist`, `album`,
 `genre`, `label`, `original_artist`, `composer`, `remixer`, `lyricist`,
 `year`, `track_number`, `disc_number`, `play_count`, `key`, `rating`,
-`color`, `comment` (also `#[non_exhaustive]`). Each `field` name is also a
-key of the track details (*Library*), and that key holds what `before`
-shows, and after the edit what `after` shows (`tests/edit_track.rs`).
+`color`, `comment`, `analysis_lock` (also `#[non_exhaustive]`). Each
+`field` name but `analysis_lock` is also a key of the track details
+(*Library*), and that key holds what `before` shows, and after the edit
+what `after` shows; for `analysis_lock` it is `analysis.locked`, a boolean
+that `before` and `after` give as `1` or `0` (`tests/edit_track.rs`).
 
 `edited`:
 
@@ -581,8 +589,8 @@ shows, and after the edit what `after` shows (`tests/edit_track.rs`).
 | `title` | string | the track's title before the edit (a title edit's new one is `after`) |
 | `field`, `value` | string | as given |
 | `column` | string | the `djmdContent` column written (`GenreID`, `Rating`, ...) |
-| `changed` | bool | upstream wrote the row; `false` when the track already showed the value, and its row, `rb_local_usn` and `updated_at` are as they were |
-| `before`, `after` | string, integer or `null` | the field as the track details show it: a name, a number, the colour's name in this library, text; `null` for none (an empty reference, a year or track number of 0, no key, no colour) |
+| `changed` | bool | upstream wrote a different value into the column; for `analysis_lock`, bit 7 changed. `false` when the track already showed the value: then, for every field but `analysis_lock`, its row, `rb_local_usn` and `updated_at` are as they were; upstream writes the analysis lock's row either way (`library-edits.md`, *Editing a field*) |
+| `before`, `after` | string, integer or `null` | the field as the track details show it: a name, a number, the colour's name in this library, text, the analysis lock as `1` or `0`; `null` for none (an empty reference, a year or track number of 0, no key, no colour) |
 | `stored_before`, `stored_after` | string, integer or `null` | the column as stored: a reference's or the key's row id and the colour id as text, numbers as integers, `null` for NULL |
 | `stored_path` | string | `FolderPath` as stored |
 | `local_path` | string | the library path through the path map, as the library reads give it |

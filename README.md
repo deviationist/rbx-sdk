@@ -85,17 +85,17 @@ track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
    on test copies first. The second edits one field of one track (title,
    artist, album, genre, label, original artist, composer, remixer,
    lyricist, year, track and disc number, DJ play count, key, rating,
-   colour, comment) through upstream's own calls (`edit_track`, feature
-   `write`). The third removes tracks from the collection, rekordbox's
-   Remove from Collection, through upstream's own removal (`delete_tracks`,
-   feature `write`): out of every playlist, the files left where they are,
-   no Undo. All three run the write checks first: they refuse while the
-   database's own SQLite sidecar files are beside the copy (`not_at_rest`)
-   or rekordbox, its agent or rbxport runs on the machine (`app_running`),
-   naming the programs that have the file open, unless the caller
-   overrides them (`override_write_checks`, recorded in the outcome's
-   `overridden_checks`); the override lifts nothing else, and the SDK
-   never asks. Nothing else in the folder refuses a write, so pass a
+   colour, comment, the analysis lock) through upstream's own calls
+   (`edit_track`, feature `write`). The third removes tracks from the
+   collection, rekordbox's Remove from Collection, through upstream's own
+   removal (`delete_tracks`, feature `write`): out of every playlist, the
+   files left where they are, no Undo. All three run the write checks
+   first: they refuse while the database's own SQLite sidecar files are
+   beside the copy (`not_at_rest`) or rekordbox, its agent or rbxport runs
+   on the machine (`app_running`), naming the programs that have the file
+   open, unless the caller overrides them (`override_write_checks`,
+   recorded in the outcome's `overridden_checks`); the override lifts
+   nothing else, and the SDK never asks. Nothing else in the folder refuses a write, so pass a
    copy, never a live library folder. After every write the copy is
    reopened, passes `quick_check` and reads back. The edit and the
    removal are proved on test copies too: the dev tool's `edit` and

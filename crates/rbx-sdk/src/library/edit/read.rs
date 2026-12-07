@@ -400,6 +400,32 @@ pub(crate) fn stored_column(
     })
 }
 
+/// `Analysed` of the live track `id` as the library reads read it, on any
+/// connection to the library: the expression of `LibraryCopy`'s
+/// `read_analysed` (NULL is 0, text and a real are truncated to a whole
+/// number), so its bit 7 is the track's `analysis.locked`. No live track
+/// with that id is `UnknownTrack`.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn analysed(lib: &rbl_db::Library, id: &str) -> Result<i64, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(CAST(CAST(COALESCE(Analysed, 0) AS REAL) AS INTEGER) AS TEXT) \
+         FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0",
+        [id],
+        1
+    )?;
+    let [row] = found.as_slice() else {
+        return Err(if found.is_empty() {
+            LibraryError::UnknownTrack(id.to_string())
+        } else {
+            LibraryError::Internal(format!("{} live rows have the id `{id}`", found.len()))
+        });
+    };
+    text(row, 0)
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or_else(|| LibraryError::Internal(format!("`Analysed` of {id} is not a number")))
+}
+
 /// The names a key edit accepts, once each, in upstream's order:
 /// `LibraryCopy::key_names`, and the list a refused key edit names.
 ///

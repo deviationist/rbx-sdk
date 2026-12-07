@@ -14,7 +14,7 @@ use crate::version::LIBRARY_SCHEMA_VERSION;
 
 /// Bit 0x80 of `djmdContent.Analysed`: the analysis lock
 /// (`rbl_index::Library::unanalysed_rows`' comment).
-const ANALYSIS_LOCK: i64 = 0x80;
+pub(crate) const ANALYSIS_LOCK: i64 = 0x80;
 
 /// A library path through the path map, as the library reads give it: the
 /// local path (unchanged when no pair matches), and whether a pair matched

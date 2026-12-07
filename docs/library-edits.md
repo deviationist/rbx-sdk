@@ -439,15 +439,19 @@ upstream's:
 | `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 stars |
 | `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written. `LibraryCopy::colors` lists the ids, 0 first, with their names. A track's `color_id` in the reads is its id here: `--set color=<color_id>` (its decimal text) leaves the track as it is (`changed: false`). Two stored values are not that decimal text. An id outside 0 to 8 (only a hand-edited library stores one) reads as 0, so it is then written as `"0"` (`changed: true`; the track shows no colour before and after). A real number reads as its whole part, as upstream's index reads it (`"3.7"` is 3), in the reads and in the edit alike, so an edit to that id leaves it as stored (`changed: false`, `"3.7"` kept); a whole part outside 0 to 8 (`"9.5"`, `"-1.5"`) is the case before |
 | `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
+| `analysis_lock` | `set_analysis_lock` | `Analysed`, bit 7 | `1` locks, `0` or empty unlocks (trimmed); every other bit is kept. `Analysed` as stored must be NULL (read as 0) or a whole number 0 to 255: upstream's call keeps only bits 0 to 6 of the stored value (`& 127`) and sets or clears bit 7, so any other value (above 255, negative, a real, text, a blob) would lose bits, a fraction or its type, and is refused `invalid_value`, naming the stored value, before the call. The reads show the lock as `analysis.locked` (`library.md`, *Analysis state*), and `before` and `after` are that, as `1` or `0`. Upstream writes the row whether or not the lock changes (below) |
 
 `EditField::column` names the column, `EditField::parse` and `as_str` the
 `snake_case` names, `EditField::ALL` lists them.
 
 The SDK checks only what it needs to pick the call: `rating` must be a whole
-number that fits upstream's argument (spaces around it are trimmed), and
+number that fits upstream's argument (spaces around it are trimmed),
 `color` must be empty, `0` or `1` to `8` (trimmed), which upstream's crate
 does not check (it stores any text) but its app never sends otherwise (its
-colour picker offers `"0"` and `1` to `8`). Every other rule is upstream's,
+colour picker offers `"0"` and `1` to `8`), and `analysis_lock` must be
+`1`, `0` or empty (trimmed), since upstream's call takes a flag. The lock's
+value needs no library, so it is checked with the id, before upstream's
+writer opens the copy. Every other rule is upstream's,
 and its refusal of a value is passed through with its message
 (`"abc" is not a whole number`, `10000 is outside 0 to 9999`,
 `6 is not a rating between 0 and 5`). A key name the library does not have,
@@ -468,11 +472,13 @@ SDK's tests instead of passing it on as another refusal:
 | `rating` | `<stars> is not a rating between 0 and 5` (`set_rating`) |
 | `key` | `<name> is not a key the library knows; ...` (`touch_key`) |
 
-Any other refusal, on any field (the title, lyricist, reference, colour and
-comment calls refuse no value), is `failed`, `internal`, with upstream's
-message and `library_changed: true`: it may come from inside upstream's
-transaction (its update counter's check is one), so the SDK does not take it
-for a refusal before any write.
+Any other refusal, on any field (the title, lyricist, reference, colour,
+comment and analysis lock calls refuse no value), is `failed`, `internal`,
+with upstream's message and `library_changed: true`: it may come from inside
+upstream's transaction (its update counter's check is one), so the SDK does
+not take it for a refusal before any write. The analysis lock's own refusal,
+`Track no longer exists`, is one of them: upstream makes it inside its
+transaction, and after step 4's lookup only another writer could cause it.
 
 The `*_with_undo` calls are used because they are what upstream's app calls,
 and they carry rekordbox's rule that **a track already showing the value is
@@ -483,11 +489,25 @@ empty or zero. The edit each returns is read for whether it is empty, then
 dropped: no Undo is kept (rekordbox has no library Undo, and upstream's is
 its app's session history).
 
+**The analysis lock is written every time.** Upstream's `set_analysis_lock`
+has no `*_with_undo` form (its app records no Undo for the lock) and writes
+the row whether or not bit 7 already holds the value: a new `rb_local_usn`
+and `updated_at` on the track's row, and the update counter moved. The SDK
+calls it as upstream's app does, every time: skipping the call when the
+track already shows the lock would be a rule upstream does not have. So for
+`analysis_lock`, `changed` says whether the lock changed (bit 7 before and
+after), and the read-back expects the row written also when `changed` is
+false; the rule above (unchanged means not written) does not apply to it. A
+caller that wants nothing written for a lock the track already has compares
+with `analysis.locked` first. Upstream's app also clears its own legacy
+lock list when its GRID panel locks a track; that list is the app's, not
+the library's, so it is not here.
+
 Not editable upstream, so not here: the album artist (it lives on the
 shared album row), the mix name, the "Message" and "Publish track
 information" fields. A typed BPM is upstream's app's alone (its grid editor
-retimes the grid), so not here either. My Tags, artwork, Reload Tag and the
-analysis lock are upstream crate calls, left for later rounds.
+retimes the grid), so not here either. My Tags, artwork and Reload Tag are
+upstream crate calls, left for later rounds.
 
 Refused before anything is written:
 
@@ -498,7 +518,7 @@ Refused before anything is written:
 | `target_unsafe` | *The target and the write checks* |
 | `app_running` | tier 2 of the write checks: rekordbox, its agent or rbxport running on this machine; not with the override |
 | `not_found` | the id is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy: the library reads address a track by its id as a number, so such an edit could not be read back); or no live track has the id (looked up as given, after the writer opens the copy and before any write) |
-| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8` |
+| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8`, or `analysis_lock` is not `1`, `0` or empty (checked with the id, before the writer opens the copy), or the track's `Analysed` is not NULL or a whole number 0 to 255 for an `analysis_lock` edit (read in the writer's session, step 5) |
 
 The steps, in order. The library does not change before step 6; every
 refusal comes before it. From step 6 on, a failure is `failed` with
@@ -508,7 +528,9 @@ refusal comes before it. From step 6 on, a failure is `failed` with
 2. The target and the write checks (*The target and the write checks*).
    Then the id: one that is not a number in its own decimal spelling
    (`10001`, not `010001`, ` 10001` or `x-1`) is `refused`, `not_found`,
-   before anything is opened for writing.
+   before anything is opened for writing. Then an `analysis_lock` value
+   that is not `1`, `0` or empty: `refused`, `invalid_value`, also before
+   anything is opened.
 3. Upstream's `Writer` on the copy, automatic backups off.
 4. The id is not a live track (`Writer::has_track`, the id as given):
    `refused`, `not_found`. This is after the writer opens the copy and
@@ -516,15 +538,19 @@ refusal comes before it. From step 6 on, a failure is `failed` with
 5. Before, in the writer's own session: the track's title and stored path,
    the field as the track details show it (from upstream's details, the
    colour's stored id read and named as upstream's index reads and names
-   it: `"3.7"` is 3, `rbl_index::Library::color_name`), and
-   the column as stored with the row's `rb_local_usn` and `updated_at`.
+   it: `"3.7"` is 3, `rbl_index::Library::color_name`; the analysis lock
+   from `Analysed` as the library reads read it), and the column as stored
+   with the row's `rb_local_usn` and `updated_at`. For the analysis lock,
+   `Analysed` as stored that is not NULL or a whole number 0 to 255 is
+   `refused`, `invalid_value` here, before any write.
 6. The upstream call (the table above). Its refusal of the value (the pinned
    messages, above) is `refused`, `invalid_value`, with upstream's message;
    upstream makes those before it writes anything. Any other refusal is
    `failed`, `internal`, with upstream's message, and any other error is
    `failed`; both with `library_changed: true`.
 7. After, in the same session: `changed` (the edit upstream returned is not
-   empty), the field as shown, the column as stored.
+   empty; for the analysis lock, bit 7 before and after), the field as
+   shown, the column as stored.
 8. The writer is dropped. No sidecar file of the database may remain; with
    the override, those left are recorded in `overridden_checks` instead
    (*Read-back*).
@@ -532,8 +558,11 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    fresh private copy (`library.md`, *The copy rule*), and `quick_check`
    passes. Then the read-back: the track's details (`LibraryCopy::track`)
    show `after`; the column holds `stored_after`; when `changed` is false,
-   the row's `rb_local_usn` and `updated_at` are what they were. A mismatch
-   is `failed`, `internal`, `library_changed: true`.
+   the row's `rb_local_usn` and `updated_at` are what they were. For the
+   analysis lock instead: bit 7 of `Analysed` as asked, every other bit as
+   it was, and the row written (its `rb_local_usn` above the one before), also
+   when `changed` is false. A mismatch is `failed`, `internal`,
+   `library_changed: true`.
 10. `edited`.
 
 Every upstream call is guarded: a panic in one is `failed` (`internal`),
@@ -566,7 +595,7 @@ audio file). `title` is the track's title before the edit.
 
 | May change | Must not change |
 |---|---|
-| the track's `djmdContent` row: the field's column, `rb_local_usn`, `updated_at`; a new `djmdArtist`, `djmdAlbum`, `djmdGenre` or `djmdLabel` row for a new name (it stays, as upstream leaves it, if the track is edited again); `agentRegistry.localUpdateCount` | every other row and table; the share folder; every audio file |
+| the track's `djmdContent` row: the field's column (for `analysis_lock`, bit 7 of `Analysed` only), `rb_local_usn`, `updated_at`; a new `djmdArtist`, `djmdAlbum`, `djmdGenre` or `djmdLabel` row for a new name (it stays, as upstream leaves it, if the track is edited again); `agentRegistry.localUpdateCount` | every other row and table; the share folder; every audio file |
 
 Besides the target, an edit writes only the library reads' private
 temporary copies (the read-back's), under the system's temp directory, and
