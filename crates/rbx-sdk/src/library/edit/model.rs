@@ -1063,17 +1063,19 @@ pub enum PlaylistChange {
     /// Adds `tracks` at the end of the playlist `id` (a playlist: not a
     /// folder, not an intelligent playlist), in the order given, numbered
     /// on from its last entry. A track the playlist holds already is passed
-    /// over unless `allow_duplicates`. Each track named once, each a live
-    /// track: one that is not refuses the whole add, as upstream refuses it.
+    /// over unless `allow_duplicates`, and named in the outcome's
+    /// `already_in_playlist`. Each track named once, each a live track: one
+    /// that is not refuses the whole add, as upstream refuses it.
     AddTracks {
         id: String,
         tracks: Vec<String>,
         allow_duplicates: bool,
     },
     /// Takes every entry of each of `tracks` out of the playlist `id` (a
-    /// track in it twice: both) and numbers the rest 1 to n in their order.
-    /// A track the playlist does not hold is passed over, and named in the
-    /// outcome's `not_in_playlist`. Each track named once.
+    /// track in it twice: both) and, when it took any out, numbers the rest
+    /// 1 to n in their order. A track the playlist does not hold is passed
+    /// over, and named in the outcome's `not_in_playlist`; with nothing
+    /// found nothing is written. Each track named once.
     RemoveTracks { id: String, tracks: Vec<String> },
     /// Puts the tracks of `order` the playlist `id` holds first, in that
     /// order, then the rest in their order, numbered 1 to n. Every entry is
@@ -1201,7 +1203,8 @@ pub struct PlaylistEdited {
     /// leaves it. For a member edit, whether the playlist's tracks (in
     /// their order) differ: an add with nothing new and a remove with
     /// nothing found write nothing; a reorder writes every entry either
-    /// way.
+    /// way, and numbers a playlist that was not numbered 1 to n again with
+    /// `changed` false (`rows` shows the writes).
     pub changed: bool,
     /// The `djmdPlaylist` and `djmdSongPlaylist` rows written: a create's
     /// node, and with an index each of its parent's other children (all
@@ -1223,6 +1226,11 @@ pub struct PlaylistEdited {
     /// tree, the node first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<Vec<DeletedPlaylist>>,
+    /// An add: the tracks given that the playlist held already, passed
+    /// over, in the order given; empty when it held none, and with
+    /// duplicates allowed (they are added again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub already_in_playlist: Option<Vec<String>>,
     /// A remove or a reorder: the tracks given that the playlist did not
     /// hold, in the order given (upstream passes them over); empty when it
     /// held each.

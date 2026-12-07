@@ -1519,6 +1519,7 @@ fn tracks_are_added_at_the_end_numbered_on() {
     assert_eq!(e.before, Some(tracks(&["10003", "10004"])));
     assert_eq!(e.after, Some(tracks(&["10003", "10004", "10006", "10007"])));
     assert_eq!((e.index, e.removed, e.not_in_playlist), (None, None, None));
+    assert_eq!(e.already_in_playlist, Some(at(&["10003"])));
     assert_eq!(e.overridden_checks, None);
     let copy = still_opens(&lib);
     assert_eq!(
@@ -1542,6 +1543,7 @@ fn tracks_are_added_at_the_end_numbered_on() {
         e.after,
         Some(tracks(&["10003", "10004", "10006", "10007", "10003"]))
     );
+    assert_eq!(e.already_in_playlist, Some(vec![]));
     assert_eq!(
         entries(&still_opens(&lib), playlist::LOOSE).last(),
         Some(&("10003".to_string(), 5))
@@ -1556,6 +1558,7 @@ fn tracks_are_added_at_the_end_numbered_on() {
     ));
     assert_eq!((e.changed, e.rows), (false, 0));
     assert_eq!(e.before, e.after);
+    assert_eq!(e.already_in_playlist, Some(at(&["10006", "10004"])));
     untouched(&lib, &bytes, "nothing new");
 
     // An empty playlist, made: numbered from 1. A track held twice
@@ -1949,9 +1952,14 @@ fn a_playlist_upstream_cannot_read_is_refused() {
 }
 
 /// A playlist numbered with a gap and with two entries on one number (a
-/// damaged numbering): an add numbers on from the highest; a remove and a
-/// reorder number the playlist 1 to n, the two that shared a number in
-/// either order, and read back.
+/// damaged numbering): an add numbers on from the highest; a remove that
+/// takes something out and a reorder number the playlist 1 to n, the two
+/// that shared a number in either order, and read back. A reorder to the
+/// order a gapped playlist has numbers it again too: `changed: false`,
+/// every entry written. A remove that finds nothing (a track not held, a
+/// track held only in a deleted entry), on a playlist with a gap and a tie
+/// or numbered from 0, numbers nothing: `changed: false`, `rows: 0`, the
+/// file as it was.
 #[test]
 fn a_damaged_numbering_is_numbered_again() {
     let lib = library(&LibrarySpec::default());
@@ -2007,6 +2015,58 @@ fn a_damaged_numbering_is_numbered_again() {
         .map(|(_, no)| no)
         .collect();
     assert_eq!(now, [1, 2, 3]);
+
+    // The order it has, with a gap: numbered again, not changed.
+    let lib = library(&LibrarySpec::default());
+    raw_sql(
+        &lib,
+        "UPDATE djmdSongPlaylist SET TrackNo = 9 WHERE ID = 'fixture-song-900003-3';",
+    );
+    let e = playlist_edited(edit_playlist(
+        &lib.master,
+        &reorder(playlist::PEAK, &["10007"]),
+        &options,
+    ));
+    assert_eq!((e.changed, e.rows), (false, 4));
+    assert_eq!(
+        entries(&still_opens(&lib), playlist::PEAK),
+        numbered(&[("10007", 1), ("10010", 2), ("10002", 3), ("10005", 4)])
+    );
+
+    // A remove that finds nothing numbers nothing again.
+    let lib = library(&LibrarySpec::default());
+    raw_sql(
+        &lib,
+        "UPDATE djmdSongPlaylist SET TrackNo = 1 WHERE ID = 'fixture-song-900003-1';
+         UPDATE djmdSongPlaylist SET TrackNo = 9 WHERE ID = 'fixture-song-900003-3';
+         UPDATE djmdSongPlaylist SET rb_local_deleted = 1 WHERE ID = 'fixture-song-900003-2';
+         UPDATE djmdSongPlaylist SET TrackNo = TrackNo - 1 WHERE PlaylistID = '900005';",
+    );
+    let bytes = fs::read(&lib.master).unwrap();
+    for (playlist, tracks, not_in) in [
+        (playlist::PEAK, &["10011"][..], &["10011"][..]),
+        (playlist::PEAK, &["10002"], &["10002"]),
+        (playlist::LOOSE, &["10011", "10000"], &["10011", "10000"]),
+    ] {
+        let e = playlist_edited(edit_playlist(
+            &lib.master,
+            &remove_tracks(playlist, tracks),
+            &options,
+        ));
+        assert_eq!((e.changed, e.rows), (false, 0), "{playlist} {tracks:?}");
+        assert_eq!(e.before, e.after);
+        assert_eq!(e.not_in_playlist, Some(at(not_in)));
+        untouched(&lib, &bytes, "a remove that finds nothing");
+    }
+    let copy = still_opens(&lib);
+    assert_eq!(
+        entries(&copy, playlist::PEAK),
+        numbered(&[("10007", 1), ("10010", 1), ("10005", 9)])
+    );
+    assert_eq!(
+        entries(&copy, playlist::LOOSE),
+        numbered(&[("10003", 0), ("10004", 1)])
+    );
 }
 
 /// The update counter at its maximum: upstream refuses inside its
@@ -2067,6 +2127,7 @@ fn the_json_of_each_member_change() {
             "playlist": { "id": "900005", "name": "Loose", "kind": "playlist", "path": ["Loose"] },
             "changed": true, "rows": 1,
             "before": ["10003", "10004"], "after": ["10003", "10004", "10006"],
+            "already_in_playlist": ["10003"],
             "overridden_checks": null,
         })
     );

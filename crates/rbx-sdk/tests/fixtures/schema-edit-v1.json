@@ -686,8 +686,8 @@
       "status": "refused"
     },
     "playlist_refused_track_held_twice": {
-      "id": "55",
-      "message": "the playlist `55` holds tracks more than once: `101` (upstream's reorder numbers a track's entries by the track, so they would share one number); nothing is reordered",
+      "id": "56",
+      "message": "the playlist `56` holds tracks more than once: `101` (upstream's reorder numbers a track's entries by the track, so they would share one number); nothing is reordered",
       "op": "reorder",
       "reason": "invalid_value",
       "schema_version": 1,
@@ -768,6 +768,9 @@
         "103",
         "104"
       ],
+      "already_in_playlist": [
+        "101"
+      ],
       "before": [
         "101",
         "102"
@@ -794,8 +797,7 @@
       ],
       "before": [
         "101",
-        "102",
-        "101"
+        "102"
       ],
       "changed": true,
       "not_in_playlist": [
@@ -812,7 +814,7 @@
           "Warm-up"
         ]
       },
-      "rows": 3,
+      "rows": 2,
       "schema_version": 1,
       "status": "edited"
     },

@@ -180,7 +180,10 @@ it (`library-undo.md`, *Audit*).
 | Remove tracks | `remove_tracks_with_undo(id, tracks)` `:2525` → `remove_tracks` `:2497` | every live row of each track in the playlist (a second copy too) tombstoned, then the rest numbered 1..n, only the rows whose number moves (`renumber` `:7067`) | an intelligent playlist | no: nothing found writes nothing |
 | Reorder | `reorder_with_undo(id, order)` `:2913` → `reorder` `:2870` | the tracks named first, in the order given, then the rest in their order; every member's `TrackNo` rewritten, one USN each | an intelligent playlist | yes: every row, also those whose number stays |
 
-- **What the crate does not refuse**, though upstream's app never sends it:
+- **What the crate does not refuse**, though upstream's app never sends it
+  (the repeated and the doubled track aside, which the app does send on a
+  drag in a playlist, every track in view; the crate numbers them wrongly
+  either way):
   a parent that is a playlist or an intelligent playlist (`create_node_with`
   checks only that the parent exists, `:1112`); a folder as the target of
   an add, remove or reorder (`add_tracks_allowing` checks existence and

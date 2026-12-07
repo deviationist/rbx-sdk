@@ -347,6 +347,7 @@ fn playlist_created() -> PlaylistEdited {
         before: None,
         after: None,
         removed: None,
+        already_in_playlist: None,
         not_in_playlist: None,
         overridden_checks: None,
     }
@@ -365,6 +366,7 @@ fn playlist_renamed_unchanged() -> PlaylistEdited {
         before: Some(PlaylistValue::Name("Warm-up".into())),
         after: Some(PlaylistValue::Name("Warm-up".into())),
         removed: None,
+        already_in_playlist: None,
         not_in_playlist: None,
         overridden_checks: Some(WriteChecks {
             sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
@@ -414,12 +416,14 @@ fn playlist_deleted() -> PlaylistEdited {
             removed(&warm_up(), 2),
             removed(&fast, 0),
         ]),
+        already_in_playlist: None,
         not_in_playlist: None,
         overridden_checks: None,
     }
 }
 
-/// Two tracks added to a playlist, one it held passed over.
+/// Two tracks added to Warm-up (which holds `101` and `102`), one it held
+/// passed over.
 fn playlist_tracks_added() -> PlaylistEdited {
     let members =
         |ids: &[&str]| PlaylistValue::Members(ids.iter().map(|id| (*id).into()).collect());
@@ -433,13 +437,14 @@ fn playlist_tracks_added() -> PlaylistEdited {
         before: Some(members(&["101", "102"])),
         after: Some(members(&["101", "102", "103", "104"])),
         removed: None,
+        already_in_playlist: Some(vec!["101".into()]),
         not_in_playlist: None,
         overridden_checks: None,
     }
 }
 
-/// A track held twice removed, the one left numbered again, a track not
-/// held named.
+/// A track removed from Warm-up, the one left numbered again (two rows),
+/// a track not held named.
 fn playlist_tracks_removed() -> PlaylistEdited {
     let members =
         |ids: &[&str]| PlaylistValue::Members(ids.iter().map(|id| (*id).into()).collect());
@@ -448,17 +453,18 @@ fn playlist_tracks_removed() -> PlaylistEdited {
         op: PlaylistOp::RemoveTracks,
         playlist: warm_up(),
         changed: true,
-        rows: 3,
+        rows: 2,
         index: None,
-        before: Some(members(&["101", "102", "101"])),
+        before: Some(members(&["101", "102"])),
         after: Some(members(&["102"])),
         removed: None,
+        already_in_playlist: None,
         not_in_playlist: Some(vec!["999".into()]),
         overridden_checks: None,
     }
 }
 
-/// A reorder to the order the playlist has: every entry written all the
+/// A reorder of Warm-up to the order it has: every entry written all the
 /// same.
 fn playlist_reordered_unchanged() -> PlaylistEdited {
     let members = PlaylistValue::Members(vec!["101".into(), "102".into()]);
@@ -472,6 +478,7 @@ fn playlist_reordered_unchanged() -> PlaylistEdited {
         before: Some(members.clone()),
         after: Some(members),
         removed: None,
+        already_in_playlist: None,
         not_in_playlist: Some(Vec::new()),
         overridden_checks: None,
     }
@@ -747,10 +754,10 @@ fn built() -> Value {
             PlaylistOutcome::Refused(PlaylistRefusal {
                 schema_version: EDIT_SCHEMA_VERSION,
                 op: PlaylistOp::Reorder,
-                id: Some("55".into()),
+                id: Some("56".into()),
                 parent: None,
                 reason: PlaylistRefusalReason::InvalidValue,
-                message: "the playlist `55` holds tracks more than once: `101` (upstream's \
+                message: "the playlist `56` holds tracks more than once: `101` (upstream's \
                           reorder numbers a track's entries by the track, so they would share \
                           one number); nothing is reordered"
                     .into(),
@@ -1040,8 +1047,9 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
 
 /// A playlist outcome gives each operation's own fields only: `index` for
 /// a create, `before` and `after` for a rename and a member edit (names, or
-/// tracks), `removed` for a delete, `not_in_playlist` for a remove and a
-/// reorder; an outcome without them reads with `None`. A refusal names the node or the
+/// tracks), `removed` for a delete, `already_in_playlist` for an add,
+/// `not_in_playlist` for a remove and a reorder; an outcome without them
+/// reads with `None`. A refusal names the node or the
 /// parent as given, and neither for a create at the top.
 #[test]
 fn a_playlist_outcome_has_its_operations_fields_only() {
@@ -1079,7 +1087,7 @@ fn a_playlist_outcome_has_its_operations_fields_only() {
     );
     assert_eq!(
         keys(PlaylistOutcome::Edited(playlist_tracks_added())),
-        with(&["after", "before"])
+        with(&["after", "already_in_playlist", "before"])
     );
     for remove_or_reorder in [playlist_tracks_removed(), playlist_reordered_unchanged()] {
         assert_eq!(

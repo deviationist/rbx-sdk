@@ -1736,8 +1736,9 @@ fn the_crate_writes_tracks_under_a_folder() {
 /// The holes of a track named twice (`invalid_value`): an add with
 /// duplicates allowed writes it twice (without, it passes over the second);
 /// a reorder numbers it twice, its entry left with the second number and
-/// nothing numbered 1; a remove looks for the second in vain. Upstream's
-/// app never sends a track twice.
+/// nothing numbered 1; a remove looks for the second in vain. The SDK
+/// refuses it for what the crate writes, whoever sends it (upstream's app
+/// sends every track in view on a drag, a track held twice twice).
 #[test]
 fn the_crate_takes_a_track_named_twice() {
     let lib = library(&LibrarySpec::default());
@@ -1881,19 +1882,21 @@ fn reorder_with_undo_writes_every_entry() {
 }
 
 /// What upstream's member calls cannot read: a live entry whose `TrackNo`
-/// is NULL or text, or whose `ContentID` is NULL, and a playlist whose
-/// `Attribute` is NULL. Each call fails (`Invalid column type`) with
-/// nothing written: the add and the reorder read the entries first, the
-/// remove reads them as it numbers the rest, inside its transaction, and
-/// each reads the `Attribute` as a whole number. Why `edit_playlist`
-/// refuses such a playlist first (`invalid_value`).
+/// is NULL, text or a real number, or whose `ContentID` is NULL, and a
+/// playlist whose `Attribute` is NULL or text. Each call fails (`Invalid
+/// column type`) with nothing written: the add and the reorder read the
+/// entries first, the remove reads them as it numbers the rest, inside its
+/// transaction, and each reads the `Attribute` as a whole number. Why
+/// `edit_playlist` refuses such a playlist first (`invalid_value`).
 #[test]
 fn member_calls_fail_on_what_they_cannot_read() {
     for damage in [
         "UPDATE djmdSongPlaylist SET TrackNo = NULL WHERE ID = 'fixture-song-900003-1';",
         "UPDATE djmdSongPlaylist SET TrackNo = 'x' WHERE ID = 'fixture-song-900003-1';",
+        "UPDATE djmdSongPlaylist SET TrackNo = 2.5 WHERE ID = 'fixture-song-900003-1';",
         "UPDATE djmdSongPlaylist SET ContentID = NULL WHERE ID = 'fixture-song-900003-1';",
         "UPDATE djmdPlaylist SET Attribute = NULL WHERE ID = '900003';",
+        "UPDATE djmdPlaylist SET Attribute = 'x' WHERE ID = '900003';",
     ] {
         let lib = library(&LibrarySpec::default());
         fixture_sql(&lib.master, damage).unwrap();

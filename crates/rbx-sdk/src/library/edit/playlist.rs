@@ -27,10 +27,12 @@
 //! checks only that the parent exists), a name the app never sends (empty,
 //! a control character, white space it trims at either end), tracks added
 //! to a folder (the crate checks only that the target is a live node and
-//! not an intelligent playlist; remove and reorder do not check its kind),
-//! a track named twice in one member edit (an add with duplicates allowed
-//! writes it twice, a reorder numbers it twice), and a reorder of a
-//! playlist that holds a track twice (both entries get one number). So is
+//! not an intelligent playlist; remove and reorder do not check its kind).
+//! So is what the crate writes wrongly, whoever sends it: a track named
+//! twice in one member edit (an add with duplicates allowed writes it
+//! twice, a reorder numbers it twice), and a reorder of a playlist that
+//! holds a track twice (both entries get one number; upstream's app sends
+//! such a reorder on a drag, every track in view). So is
 //! a change upstream's call does not survive in a damaged tree: a delete
 //! whose walk of the nodes under it would not end (parents that loop), a
 //! create at an index whose parents upstream's move cannot walk to the top
@@ -166,10 +168,11 @@ fn broken(message: impl Into<String>) -> Stop {
 /// (`wrong_kind`). Each track is named once (`invalid_value`). An add
 /// takes live tracks only, all or none (`not_found`), as upstream refuses
 /// the whole add for one; a track the playlist holds already is passed over
-/// unless `allow_duplicates`, and an add with nothing new writes nothing.
-/// A remove takes every entry of each track out and numbers the rest 1 to
-/// n; a track not in the playlist is named in `not_in_playlist`, and a
-/// remove with nothing found writes nothing. A reorder puts the tracks
+/// unless `allow_duplicates` (named in `already_in_playlist`), and an add
+/// with nothing new writes nothing. A remove takes every entry of each
+/// track out and then numbers the rest 1 to n; a track not in the playlist
+/// is named in `not_in_playlist`, and a remove with nothing found writes
+/// nothing, however the playlist is numbered. A reorder puts the tracks
 /// named first and the rest after them, numbered 1 to n, and writes every
 /// entry, also when the order stays (`changed: false`); a playlist that
 /// holds a track twice is refused (`invalid_value`: upstream would give
@@ -475,21 +478,29 @@ fn listed<S: AsRef<str>>(ids: &[S]) -> String {
 /// mention.
 fn repeated(ids: &[String]) -> Vec<&String> {
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut named: HashSet<&str> = HashSet::new();
     let mut twice: Vec<&String> = Vec::new();
     for id in ids {
-        if !seen.insert(id.as_str()) && !twice.contains(&id) {
+        if !seen.insert(id.as_str()) && named.insert(id.as_str()) {
             twice.push(id);
         }
     }
     twice
 }
 
+/// Up to ten numbers, as [`listed`] gives ids.
+fn listed_numbers(numbers: impl IntoIterator<Item = i64>) -> String {
+    let all: Vec<String> = numbers.into_iter().map(|n| n.to_string()).collect();
+    listed(&all)
+}
+
 /// Step 3 for a member edit, which needs no library: the playlist's id and
 /// each track's in their own decimal spelling (`not_found`: the library
 /// reads address a node and a track by its id as a number, so the edit
 /// could not be read back), and each track named once (`invalid_value`:
-/// upstream's crate would add one twice with duplicates allowed, and
-/// number one twice in a reorder; the app never sends one twice).
+/// upstream's crate would add one twice with duplicates allowed and number
+/// one twice in a reorder, leaving a gap; the SDK refuses it for what the
+/// crate writes, whoever sends it).
 fn check_tracks_input(id: &str, tracks: &[String], edit: MemberEdit) -> Result<(), Stop> {
     if !addressable(id) {
         return Err(refuse(
@@ -528,8 +539,7 @@ fn check_tracks_input(id: &str, tracks: &[String], edit: MemberEdit) -> Result<(
         return Err(refuse(
             PlaylistRefusalReason::InvalidValue,
             format!(
-                "tracks named more than once: {}: name each track once ({why}; upstream's app \
-                 never sends a track twice); {}",
+                "tracks named more than once: {}: name each track once ({why}); {}",
                 listed(&twice),
                 edit.nothing()
             ),
@@ -1959,6 +1969,8 @@ struct MemberEffect {
     /// Entries made, and live entries taken out.
     added: u64,
     taken: u64,
+    /// An add's tracks passed over, the playlist holding them already.
+    already_in_playlist: Option<Vec<String>>,
     /// A remove's or a reorder's tracks the playlist did not hold.
     not_in_playlist: Option<Vec<String>>,
 }
@@ -1977,8 +1989,10 @@ fn same_rows(done: &MembersDone, now: &BTreeMap<String, EntryRow>) -> Result<(),
             .filter(|k| !done.entries.contains_key(*k))
             .collect();
         return Err(broken(format!(
-            "after the edit the playlist `{}` lost the track entries {gone:?} and gained {new:?}",
-            done.id
+            "after the edit the playlist `{}` lost the track entries [{}] and gained [{}]",
+            done.id,
+            listed(&gone),
+            listed(&new)
         )));
     }
     for (entry, row) in done.entries.iter().filter(|(_, row)| !row.live) {
@@ -1996,8 +2010,8 @@ fn numbered_from_one(is: &[Live], what: &str) -> Result<(), Stop> {
     for (at, live) in is.iter().enumerate() {
         if i64::try_from(at + 1).ok() != Some(live.no) {
             return Err(broken(format!(
-                "after the {what} the playlist's entries are numbered {:?}, not 1 to {}",
-                is.iter().map(|l| l.no).collect::<Vec<_>>(),
+                "after the {what} the playlist's entries are numbered [{}], not 1 to {}",
+                listed_numbers(is.iter().map(|l| l.no)),
                 is.len()
             )));
         }
@@ -2017,10 +2031,12 @@ fn in_their_order(is: &[Live], kept: &[&Live], what: &str) -> Result<(), Stop> {
         .windows(2)
         .all(|pair| before.get(pair[0].id.as_str()) <= before.get(pair[1].id.as_str()));
     if is.len() != kept.len() || got != want || !ordered {
+        let got: Vec<&str> = is.iter().map(|l| l.id.as_str()).collect();
+        let want: Vec<&str> = kept.iter().map(|l| l.id.as_str()).collect();
         return Err(broken(format!(
-            "after the {what} the playlist's other entries are {:?}, not {:?} in their order",
-            is.iter().map(|l| &l.id).collect::<Vec<_>>(),
-            kept.iter().map(|l| &l.id).collect::<Vec<_>>()
+            "after the {what} the playlist's other entries are [{}], not [{}] in their order",
+            listed(&got),
+            listed(&want)
         )));
     }
     Ok(())
@@ -2038,11 +2054,10 @@ fn added_read_back(
     allow_duplicates: bool,
 ) -> Result<MemberEffect, Stop> {
     let held: HashSet<&str> = was.iter().map(|l| l.track.as_str()).collect();
-    let want: Vec<&String> = done
+    let (want, already): (Vec<&String>, Vec<&String>) = done
         .tracks
         .iter()
-        .filter(|t| allow_duplicates || !held.contains(t.as_str()))
-        .collect();
+        .partition(|t| allow_duplicates || !held.contains(t.as_str()));
     for (entry, row) in &done.entries {
         if now.get(entry) != Some(row) {
             return Err(broken(format!(
@@ -2058,9 +2073,13 @@ fn added_read_back(
         .collect();
     let said: BTreeSet<&str> = done.added.iter().map(String::as_str).collect();
     if new.len() != want.len() || done.rows != want.len() || new != said {
+        let new: Vec<&str> = new.into_iter().collect();
+        let said: Vec<&str> = said.into_iter().collect();
         return Err(broken(format!(
-            "after the add the new track entries are {new:?}; upstream names {said:?} and \
-             counts {} rows; {} were asked",
+            "after the add the new track entries are [{}]; upstream names [{}] and counts {} \
+             rows; {} were asked",
+            listed(&new),
+            listed(&said),
             done.rows,
             want.len()
         )));
@@ -2068,9 +2087,10 @@ fn added_read_back(
     let top = was.last().map_or(0, |l| l.no);
     let (old, fresh) = is.split_at(was.len().min(is.len()));
     if is.len() != was.len() + want.len() || old != was {
+        let holds: Vec<&str> = is.iter().map(|l| l.id.as_str()).collect();
         return Err(broken(format!(
-            "after the add the playlist holds {:?}, not the {} entries before and {} more",
-            is.iter().map(|l| &l.id).collect::<Vec<_>>(),
+            "after the add the playlist holds [{}], not the {} entries before and {} more",
+            listed(&holds),
             was.len(),
             want.len()
         )));
@@ -2097,15 +2117,18 @@ fn added_read_back(
         wrote: new.into_iter().map(ToString::to_string).collect(),
         added: u64::try_from(want.len()).unwrap_or(u64::MAX),
         taken: 0,
+        already_in_playlist: Some(already.into_iter().cloned().collect()),
         not_in_playlist: None,
     })
 }
 
 /// A remove's read-back: every live entry of the tracks given tombstoned
 /// (nothing else on it changed, its `TrackNo` included), upstream's count
-/// of them; the rest numbered 1 to n in their order, an entry written only
-/// when its number moved (and then only its number); every other row as it
-/// was.
+/// of them; when it took any out, the rest numbered 1 to n in their order,
+/// an entry written only when its number moved (and then only its number);
+/// every other row as it was. When it took none out, upstream numbers
+/// nothing again: every row as it was, nothing written, however the
+/// playlist was numbered.
 fn removed_read_back(
     done: &MembersDone,
     now: &BTreeMap<String, EntryRow>,
@@ -2130,6 +2153,30 @@ fn removed_read_back(
         )));
     }
     same_rows(done, now)?;
+    if gone.is_empty() {
+        // Nothing found: nothing written. Upstream numbers the rest again
+        // only when it took something out; a playlist not numbered 1 to n
+        // stays so, and an entry written would be a wrongful one.
+        if now != &done.entries {
+            let changed: Vec<&String> = now
+                .iter()
+                .filter(|(entry, row)| done.entries.get(*entry) != Some(*row))
+                .map(|(entry, _)| entry)
+                .collect();
+            return Err(broken(format!(
+                "after the remove, which found nothing to take out, the track entries [{}] \
+                 changed",
+                listed(&changed)
+            )));
+        }
+        return Ok(MemberEffect {
+            wrote: BTreeSet::new(),
+            added: 0,
+            taken: 0,
+            already_in_playlist: None,
+            not_in_playlist: Some(not_in),
+        });
+    }
     let mut wrote = BTreeSet::new();
     for live in &gone {
         let (before, after) = (&done.entries[&live.id], &now[&live.id]);
@@ -2162,6 +2209,7 @@ fn removed_read_back(
         wrote,
         added: 0,
         taken: u64::try_from(gone.len()).unwrap_or(u64::MAX),
+        already_in_playlist: None,
         not_in_playlist: Some(not_in),
     })
 }
@@ -2200,15 +2248,22 @@ fn reordered_read_back(
     let first: Vec<&String> = is.iter().take(named.len()).map(|l| &l.track).collect();
     if is.len() != was.len() || first != named {
         return Err(broken(format!(
-            "after the reorder the playlist starts {first:?}, not {named:?}"
+            "after the reorder the playlist starts [{}], not [{}]",
+            listed(&first),
+            listed(&named)
         )));
     }
-    let rest: Vec<&Live> = was.iter().filter(|l| !named.contains(&&l.track)).collect();
+    let first_named: HashSet<&str> = named.iter().map(|t| t.as_str()).collect();
+    let rest: Vec<&Live> = was
+        .iter()
+        .filter(|l| !first_named.contains(l.track.as_str()))
+        .collect();
     in_their_order(&is[named.len()..], &rest, "reorder")?;
     Ok(MemberEffect {
         wrote: was.iter().map(|l| l.id.clone()).collect(),
         added: 0,
         taken: 0,
+        already_in_playlist: None,
         not_in_playlist: Some(not_in.into_iter().cloned().collect()),
     })
 }
@@ -2219,6 +2274,7 @@ struct MembersRead {
     before: Vec<String>,
     after: Vec<String>,
     rows: usize,
+    already_in_playlist: Option<Vec<String>>,
     not_in_playlist: Option<Vec<String>>,
 }
 
@@ -2284,9 +2340,12 @@ fn members_read_back(
         .map_err(|e| fail_library(&e, true))?;
     let since: BTreeSet<String> = since.into_iter().collect();
     if since != effect.wrote {
+        let since: Vec<&String> = since.iter().collect();
+        let wrote: Vec<&String> = effect.wrote.iter().collect();
         return Err(broken(format!(
-            "after the edit the track entries written are {since:?}, not {:?}",
-            effect.wrote
+            "after the edit the track entries written are [{}], not [{}]",
+            listed(&since),
+            listed(&wrote)
         )));
     }
     let rows = written.marks.rows.checked_add(effect.added);
@@ -2322,6 +2381,7 @@ fn members_read_back(
         before: tracks_of(&was),
         after: tracks_of(&is),
         rows: effect.wrote.len(),
+        already_in_playlist: effect.already_in_playlist,
         not_in_playlist: effect.not_in_playlist,
     })
 }
@@ -2338,6 +2398,7 @@ fn checked(written: &Written, after: &After) -> Result<PlaylistEdited, Stop> {
         before: None,
         after: None,
         removed: None,
+        already_in_playlist: None,
         not_in_playlist: None,
         overridden_checks: None,
     };
@@ -2400,6 +2461,7 @@ fn checked(written: &Written, after: &After) -> Result<PlaylistEdited, Stop> {
             PlaylistEdited {
                 before: Some(PlaylistValue::Members(read.before)),
                 after: Some(PlaylistValue::Members(read.after)),
+                already_in_playlist: read.already_in_playlist,
                 not_in_playlist: read.not_in_playlist,
                 ..edited(done.edit.op(), read.playlist, changed, read.rows)
             }
@@ -3822,5 +3884,124 @@ mod tests {
             &claim(&written, &|d| d.edit = MemberEdit::Remove),
             "upstream's remove took out 4 track entries, not the 1 of those",
         );
+        // The entries before claimed in another order (two numbers
+        // swapped): the rest is not in its order.
+        fails(
+            &master,
+            &claim(&written, &|d| {
+                let no = |d: &MembersDone, id: &str| d.entries[id].track_no.clone();
+                let (first, second) = (
+                    no(d, "fixture-song-900003-0"),
+                    no(d, "fixture-song-900003-1"),
+                );
+                d.entries.get_mut("fixture-song-900003-0").unwrap().track_no = second;
+                d.entries.get_mut("fixture-song-900003-1").unwrap().track_no = first;
+            }),
+            "the playlist's other entries are [`fixture-song-900003-0`, \
+             `fixture-song-900003-1`, `fixture-song-900003-2`], not [`fixture-song-900003-1`, \
+             `fixture-song-900003-0`, `fixture-song-900003-2`] in their order",
+        );
+        // A node of the tree claimed otherwise before: the edit changed it.
+        let mut renamed = written.clone();
+        renamed.tree.rows.get_mut(ids::LOOSE).unwrap().name = Some("Other".into());
+        fails(
+            &master,
+            &renamed,
+            "the playlist tree's row `900005` changed, though the edit does not touch it",
+        );
+    }
+
+    /// A remove that finds nothing writes nothing, however the playlist is
+    /// numbered: its read-back expects every entry row as it was. A
+    /// renumbering it did not make (an entry claimed numbered otherwise
+    /// before) fails, though that entry would pass as one numbered again.
+    #[test]
+    fn a_remove_that_found_nothing_reads_back_nothing_written() {
+        let (_dir, master) = library();
+        let written = write(
+            &master,
+            &remove(ids::PEAK, &["10011"]),
+            granted().passphrase.as_ref(),
+        )
+        .unwrap();
+        let (out, _) = read_back(&master, &granted(), &written).unwrap();
+        assert_eq!((out.rows, out.changed), (0, false));
+        fails(
+            &master,
+            &claim(&written, &|d| {
+                let row = d.entries.get_mut("fixture-song-900003-3").unwrap();
+                row.track_no = Some("9".into());
+                row.usn = Some("999".into());
+            }),
+            "after the remove, which found nothing to take out, the track entries \
+             [`fixture-song-900003-3`] changed",
+        );
+    }
+
+    /// Live entries numbered 1 to n, in order; anything else names the
+    /// numbers.
+    #[test]
+    fn entries_must_be_numbered_from_one() {
+        let live = |nos: &[i64]| -> Vec<Live> {
+            nos.iter()
+                .enumerate()
+                .map(|(at, no)| Live {
+                    id: format!("e{at}"),
+                    track: format!("{}", 100 + at),
+                    no: *no,
+                })
+                .collect()
+        };
+        assert!(numbered_from_one(&live(&[]), "remove").is_ok());
+        assert!(numbered_from_one(&live(&[1, 2, 3]), "remove").is_ok());
+        for (nos, says) in [
+            (&[0, 1, 2][..], "numbered [`0`, `1`, `2`], not 1 to 3"),
+            (&[1, 3], "numbered [`1`, `3`], not 1 to 2"),
+            (&[1, 1], "numbered [`1`, `1`], not 1 to 2"),
+            (
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13],
+                "numbered [`1`, `2`, `3`, `4`, `5`, `6`, `7`, `8`, `9`, `10`, and 2 more], not 1 \
+                 to 12",
+            ),
+        ] {
+            let Err(Stop::Failed { error, .. }) = numbered_from_one(&live(nos), "reorder") else {
+                panic!("{nos:?} taken");
+            };
+            assert!(error.message.contains(says), "{}", error.message);
+        }
+    }
+
+    /// The rest in their order before: entries that shared a number may
+    /// come in either order; one out of order, one missing or one more is
+    /// a failure.
+    #[test]
+    fn the_rest_must_keep_their_order() {
+        let at = |id: &str, no: i64| Live {
+            id: id.into(),
+            track: format!("t{id}"),
+            no,
+        };
+        let (a, b, c) = (at("a", 1), at("b", 1), at("c", 5));
+        let kept = [&a, &b, &c];
+        let renumbered = |ids: &[&str]| -> Vec<Live> {
+            ids.iter()
+                .enumerate()
+                .map(|(n, id)| at(id, i64::try_from(n + 1).unwrap()))
+                .collect()
+        };
+        assert!(in_their_order(&renumbered(&["a", "b", "c"]), &kept, "remove").is_ok());
+        assert!(in_their_order(&renumbered(&["b", "a", "c"]), &kept, "remove").is_ok());
+        for ids in [
+            &["c", "a", "b"][..],
+            &["a", "c", "b"],
+            &["a", "b"],
+            &["a", "b", "c", "d"],
+            &["a", "b", "d"],
+        ] {
+            assert!(
+                in_their_order(&renumbered(ids), &kept, "remove").is_err(),
+                "{ids:?} taken"
+            );
+        }
     }
 }

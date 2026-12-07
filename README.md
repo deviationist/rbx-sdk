@@ -98,8 +98,9 @@ track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
    under it, the tracks left in the collection; tracks added to a playlist,
    removed from it, or put in a new order; what upstream's crate would
    write and its app never sends (a child under a playlist, tracks under a
-   folder, a track named twice, a reorder of a playlist holding a track
-   twice) is refused. All of them run the
+   folder), and what the crate writes wrongly (a track named twice, a
+   reorder of a playlist holding a track twice), is refused. All of them
+   run the
    write checks first: they refuse while the database's own SQLite sidecar files are
    beside the copy (`not_at_rest`) or rekordbox, its agent or rbxport runs
    on the machine (`app_running`), naming the programs that have the file

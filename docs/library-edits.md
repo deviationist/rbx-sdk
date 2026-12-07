@@ -882,8 +882,8 @@ ids the library reads give (`LibraryCopy::playlists`,
 | `Rename { id, name }` | `rename_with_undo(id, name)`, as the app's Rename | the node's `Name`, `rb_local_usn`, `updated_at`. Upstream's crate writes the row also when the name stays (pinned); its app does not call it then, and **neither does the SDK**: a rename to the name the node has writes nothing (`changed: false`, `rows: 0`) |
 | `Delete { id }` | `delete_playlist_with_undo(id)`, as the app's Delete | the node, every live node under it and every live track entry (`djmdSongPlaylist`) of each tombstoned (`rb_local_deleted = 1`, `rb_local_usn`, `updated_at`): per node, its entries share one USN, then the node the next. The siblings keep their `Seq`; the tracks stay in the collection |
 | `AddTracks { id, tracks, allow_duplicates }` | `add_tracks_with_undo(id, tracks, allow_duplicates)`, as the app's drop on a playlist and Add To Playlist | a new `djmdSongPlaylist` row per track, in the order given, at the end: `TrackNo` on from the playlist's highest (a gap kept), a new `ID` and `UUID`, one USN each, counted up. A track the playlist holds is passed over unless `allow_duplicates`, which adds it again; with nothing new nothing is written |
-| `RemoveTracks { id, tracks }` | `remove_tracks_with_undo(id, tracks)`, as the app's Remove from Playlist | every live entry of each track tombstoned (both of a track held twice; `rb_local_deleted`, `rb_local_usn`, `updated_at`, its `TrackNo` kept), a USN per track; then the rest numbered 1 to n in their order, **only an entry whose number moves written** (`TrackNo`, `rb_local_usn`, `updated_at`), each its own USN. A track the playlist does not hold is passed over; with nothing found nothing is written |
-| `Reorder { id, order }` | `reorder_with_undo(id, order)`, as the app's drag in a playlist and Renumber Track Order | the tracks of `order` the playlist holds first, in that order, then the rest in their order, numbered 1 to n: **every live entry written** (`TrackNo`, `rb_local_usn`, `updated_at`), also one whose number stays and when the order stays (pinned), each its own USN. A track the playlist does not hold is passed over |
+| `RemoveTracks { id, tracks }` | `remove_tracks_with_undo(id, tracks)`, as the app's Remove from Playlist | every live entry of each track tombstoned (both of a track held twice; `rb_local_deleted`, `rb_local_usn`, `updated_at`, its `TrackNo` kept), a USN per track; then, when it took any out, the rest numbered 1 to n in their order, **only an entry whose number moves written** (`TrackNo`, `rb_local_usn`, `updated_at`), each its own USN. A track the playlist does not hold is passed over; with nothing found nothing is written, a playlist not numbered 1 to n included |
+| `Reorder { id, order }` | `reorder_with_undo(id, order)`, as the app's drag in a playlist and Renumber Track Order | the tracks of `order` the playlist holds first, in that order, then the rest in their order, numbered 1 to n: **every live entry written** (`TrackNo`, `rb_local_usn`, `updated_at`), also one whose number stays and when the order stays (pinned), each its own USN. A track the playlist does not hold is passed over. The order it has, on a playlist not numbered 1 to n (a gap, a tie, from 0), numbers it 1 to n: `changed: false`, the entries' `TrackNo` rewritten (`rows` shows the writes) |
 
 `parent: None` is the top of the tree (upstream's `root`). `index` counts
 from 0 among the parent's live children in upstream's order (by `Seq`, then
@@ -916,15 +916,18 @@ refused first, and pinned by a test that shows the crate would write it
 shows up: **a child under a playlist or an intelligent playlist**
 (`create_with_undo` checks only that the parent is a live node; the app's
 tree puts a new node inside a folder or beside a playlist, never in one),
-**a name the app never sends** (the crate stores any text), **tracks
+**a name the app never sends** (the crate stores any text), and **tracks
 added to a folder** (`add_tracks_with_undo` checks only that the target is
 a live node and not an intelligent playlist; the remove and the reorder
-check no kind; the app's tree takes dropped tracks only on a playlist),
-**a track named twice** in one member edit (an add with duplicates allowed
-writes it twice, a reorder numbers it twice and leaves a gap, a remove looks
-for the second in vain; the app sends a selection, each track once), and
-**a reorder of a playlist that holds a track twice** (upstream's reorder
-numbers a track's entries by the track, so both get one number). And a
+check no kind; the app's tree takes dropped tracks only on a playlist).
+So is what the crate writes wrongly, whoever sends it (pinned the same
+way): **a track named twice** in one member edit (an add with duplicates
+allowed writes it twice, a reorder numbers it twice and leaves a gap, a
+remove looks for the second in vain), and **a reorder of a playlist that
+holds a track twice** (upstream's reorder numbers a track's entries by the
+track, so both get one number). Upstream's app does send both: its drag in
+a playlist and its Renumber Track Order send every track in view, so a
+track held twice goes twice. And a
 change upstream's call does not survive in a damaged tree, which rekordbox
 does not make: a delete whose walk of the nodes under it would never end
 (read from upstream's `tombstone_subtree`, which keeps no list of the nodes
@@ -1027,10 +1030,13 @@ refusal comes before it. From step 7 on, a failure is `failed` with
      highest before, in the order given;
    - **remove**: every live entry of the tracks given tombstoned, nothing
      else on it changed (its `TrackNo` included), as many as upstream
-     counts; the rest numbered 1 to n in their order (entries that shared
-     a number in either order), an entry written only when its number
-     moved, and then only its number and bookkeeping; every row not live
-     before as it was;
+     counts; when it took something out, the rest numbered 1 to n in
+     their order (entries that shared a number in either order), an entry
+     written only when its number moved, and then only its number and
+     bookkeeping; when it took nothing out, every entry row as it was and
+     none written, however the playlist was numbered (upstream numbers
+     again only after taking something out); every row not live before as
+     it was;
    - **reorder**: every live entry written, nothing changed but its number
      and bookkeeping, as many as upstream counts; numbered 1 to n, the
      tracks named first in the order given, then the rest in their order;
@@ -1065,16 +1071,19 @@ The outcome (`json-shape.md`, *Playlist outcome*) gives the node as the
 library reads give it (`{ id, name, kind, path }`: the node made, the node
 renamed, the node deleted as it was, a member edit's playlist), `changed`
 (always for a create and a delete; for a rename, whether the name differs;
-for a member edit, whether the playlist's tracks in their order differ)
-and `rows` (0 for a rename to the name the node has, an add with nothing
-new and a remove with nothing found; a remove's entries taken out and
-those numbered again; a reorder's every entry, also when nothing moved); a
-create's `index`; a rename's names `before` and `after`; a delete's
-`removed`, the node and every node under it in the order of the tree, each
-with the track entries it held (`track_count`); a member edit's `before`
-and `after`, the playlist's tracks in its order (a track held twice twice);
-a remove's and a reorder's `not_in_playlist`, the tracks given it did not
-hold, in the order given.
+for a member edit, whether the playlist's tracks in their order differ:
+a reorder to the order a playlist not numbered 1 to n has numbers it again
+with `changed` false) and `rows` (0 for a rename to the name the node has,
+an add with nothing new and a remove with nothing found; a remove's
+entries taken out and those numbered again; a reorder's every entry, also
+when nothing moved); a create's `index`; a rename's names `before` and
+`after`; a delete's `removed`, the node and every node under it in the
+order of the tree, each with the track entries it held (`track_count`); a
+member edit's `before` and `after`, the playlist's tracks in its order (a
+track held twice twice); an add's `already_in_playlist`, the tracks given
+it passed over because the playlist held them (none with duplicates
+allowed), and a remove's and a reorder's `not_in_playlist`, the tracks
+given it did not hold, each in the order given.
 
 ### What a playlist edit may change
 
