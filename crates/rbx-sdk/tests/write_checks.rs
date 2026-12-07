@@ -1,4 +1,5 @@
-//! The write checks on fixture copies, for each of `add_track`, `edit_track`,
+//! The write checks on fixture copies, for each of `add_track`, `edit_track`
+//! (a field, and an artwork set, which writes into the share),
 //! `delete_tracks`, `edit_my_tags` and `edit_playlist` (the tree, and the
 //! members: add, reorder, remove in turn): the database's own
 //! sidecar files (tier 1), a program running (tier 2, the process check
@@ -57,15 +58,17 @@ enum Write {
     MyTags,
     Playlist,
     Members,
+    Artwork,
 }
 
-const WRITES: [Write; 6] = [
+const WRITES: [Write; 7] = [
     Write::Add,
     Write::Edit,
     Write::Delete,
     Write::MyTags,
     Write::Playlist,
     Write::Members,
+    Write::Artwork,
 ];
 
 /// The track the member writes move: added to `Loose` (duplicates
@@ -238,6 +241,39 @@ impl Write {
                             copy.track(TRACK).unwrap().summary.genre.as_deref(),
                             Some(genre.as_str())
                         );
+                        Got::Written(e.overridden_checks)
+                    }
+                    EditOutcome::Refused(r) => Got::Refused {
+                        reason: r.reason.to_string(),
+                        message: r.message,
+                    },
+                    EditOutcome::Failed(f) => Got::Failed {
+                        error: f.error,
+                        changed: f.library_changed,
+                    },
+                }
+            }
+            Write::Artwork => {
+                // A new image each time, `w<n>.png`, filed for the track.
+                let image = t.lib.audio.join(format!("w{n}.png"));
+                fs::write(&image, rbx_sdk::testing::png_image(20 + n, 10)).unwrap();
+                let options = EditTrackOptions {
+                    access,
+                    override_write_checks: override_checks,
+                    ..edit_granted(None)
+                };
+                let edit = set(EditField::Artwork, &image.to_string_lossy());
+                let outcome = if nothing_running {
+                    edit_track(master, TRACK, &edit, &options)
+                } else {
+                    rbx_sdk::edit_track(master, TRACK, &edit, &options)
+                };
+                match outcome {
+                    EditOutcome::Edited(e) => {
+                        assert!(e.changed);
+                        assert_eq!(e.artwork_files.as_ref().map(Vec::len), Some(3));
+                        let shown = t.lib.copy().track(TRACK).unwrap().artwork_path;
+                        assert_eq!(shown.map(rbx_sdk::FieldValue::Text), e.after);
                         Got::Written(e.overridden_checks)
                     }
                     EditOutcome::Refused(r) => Got::Refused {
@@ -809,6 +845,16 @@ fn a_held_connection_refuses_and_the_override_writes_beside_it() {
                     &held,
                     "SELECT CAST(count(*) AS TEXT) FROM djmdPlaylist \
                      WHERE Name = 'w2' AND rb_local_deleted = 0"
+                )
+                .as_deref(),
+                Some("1")
+            ),
+            // The second write's image, filed under the share.
+            Write::Artwork => assert_eq!(
+                text(
+                    &held,
+                    "SELECT CAST(ImagePath LIKE '/PIONEER/Artwork/%/artwork.png' AS TEXT) \
+                     FROM djmdContent WHERE ID = '10001'"
                 )
                 .as_deref(),
                 Some("1")

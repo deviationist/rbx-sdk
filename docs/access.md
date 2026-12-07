@@ -133,7 +133,12 @@ check counts the calls.
   `tests/edit_playlist_no_events.rs`: a library in use or a program running
   is refused with `master.db` never opened, and a granted edit, My Tag
   edit, delete or playlist edit writes nothing outside the target's folder
-  and never opens an audio file or the share folder.
+  and never opens an audio file or the share folder;
+  `tests/edit_artwork_no_events.rs`: an artwork edit in a library in use is
+  refused with `master.db` and the image never opened, and a granted
+  artwork set writes only the target, its one new folder in the share and
+  private temp copies (removed when it returns), never the image given or
+  any other file of the share; a clear does not open the share.
 - `scripts/check-write-surface.py`: see `README.md`.
 
 ## Opting in

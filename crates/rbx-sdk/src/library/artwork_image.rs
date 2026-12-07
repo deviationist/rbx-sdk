@@ -196,8 +196,11 @@ fn mtime_ns(t: SystemTime) -> Option<i64> {
 /// The file's bytes, at most `limit`, and its modification time:
 /// `not_a_file`, `too_large` or `unreadable` otherwise. The metadata comes
 /// first, links followed, so a folder, a FIFO or a device is refused before
-/// it is opened.
-fn read_file(path: &Path, limit: u64) -> Result<(Vec<u8>, i64), ArtworkImageRefusal> {
+/// it is opened; the open does not block, and the opened file is checked
+/// again. The artwork write reads its image again with it for the
+/// read-back, and the files upstream filed.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn read_file(path: &Path, limit: u64) -> Result<(Vec<u8>, i64), ArtworkImageRefusal> {
     use ArtworkImageReason as R;
     let shown = path.display();
     let meta = match fs::metadata(path) {
@@ -277,12 +280,22 @@ fn read_opened(path: &Path, file: File, limit: u64) -> Result<(Vec<u8>, i64), Ar
 ///
 /// Feature `rekordbox`; needs no library, no `write` and no `AccessMode`.
 pub fn check_artwork_image(path: &Path) -> Result<ArtworkImage, ArtworkImageRefusal> {
+    check_capped(path, MAX_ARTWORK_BYTES).map(|(image, _)| image)
+}
+
+/// [`check_artwork_image`], with the bytes it read and checked: the artwork
+/// write files exactly these (through a private copy of them), so what
+/// upstream files is what was checked, whatever happens to the file after.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn check_artwork_image_bytes(
+    path: &Path,
+) -> Result<(ArtworkImage, Vec<u8>), ArtworkImageRefusal> {
     check_capped(path, MAX_ARTWORK_BYTES)
 }
 
-/// [`check_artwork_image`] with the size limit as an argument, so the unit
-/// tests can reach it without a 32 MiB file.
-fn check_capped(path: &Path, limit: u64) -> Result<ArtworkImage, ArtworkImageRefusal> {
+/// [`check_artwork_image_bytes`] with the size limit as an argument, so the
+/// unit tests can reach it without a 32 MiB file.
+fn check_capped(path: &Path, limit: u64) -> Result<(ArtworkImage, Vec<u8>), ArtworkImageRefusal> {
     use ArtworkImageReason as R;
     let shown = path.display();
     if !path.is_absolute() {
@@ -324,7 +337,7 @@ fn check_capped(path: &Path, limit: u64) -> Result<ArtworkImage, ArtworkImageRef
             ));
         }
     };
-    Ok(ArtworkImage {
+    let image = ArtworkImage {
         schema_version: LIBRARY_SCHEMA_VERSION,
         path: path.to_string_lossy().into_owned(),
         format,
@@ -333,7 +346,8 @@ fn check_capped(path: &Path, limit: u64) -> Result<ArtworkImage, ArtworkImageRef
         sha256: sha256_hex(&bytes),
         width: decoded.width(),
         height: decoded.height(),
-    })
+    };
+    Ok((image, bytes))
 }
 
 #[cfg(test)]
@@ -384,8 +398,9 @@ mod tests {
             refusal.message
         );
         // At the limit it is taken.
-        let image = check_capped(&path, size).unwrap();
+        let (image, bytes) = check_capped(&path, size).unwrap();
         assert_eq!(image.size, size);
+        assert_eq!(bytes, png, "the bytes checked are given back");
         assert_eq!((image.width, image.height), (3, 2));
     }
 

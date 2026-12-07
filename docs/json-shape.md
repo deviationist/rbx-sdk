@@ -609,18 +609,31 @@ One per `edit_track` call; `status` is `edited`, `refused` or `failed`.
 |---|---|
 | `edited` | below |
 | `refused` | `schema_version`, `id`, `field`, `value` (both as given), `reason`, `message` |
-| `failed` | `schema_version`, `id`, `field`, `value`, `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy). Any `failed` stops a run of edits on the copy (`library-edits.md`, *Several edits on one copy*) |
+| `failed` | `schema_version`, `id`, `field`, `value`, `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy); for an `artwork` set only, `share_changed` and `share_files` (below). Any `failed` stops a run of edits on the copy (`library-edits.md`, *Several edits on one copy*) |
 
 `reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`,
-`app_running`, `not_found`, `invalid_value`. The set may grow (the Rust
-enum is `#[non_exhaustive]`). `field` is one of `title`, `artist`, `album`,
-`genre`, `label`, `original_artist`, `composer`, `remixer`, `lyricist`,
-`year`, `track_number`, `disc_number`, `play_count`, `key`, `rating`,
-`color`, `comment`, `analysis_lock` (also `#[non_exhaustive]`). Each
-`field` name but `analysis_lock` is also a key of the track details
+`app_running`, `not_found`, `invalid_value`, `share_missing` (an artwork
+set: the copy has no share folder; new in `0.12.0`). The set may grow (the
+Rust enum is `#[non_exhaustive]`). `field` is one of `title`, `artist`,
+`album`, `genre`, `label`, `original_artist`, `composer`, `remixer`,
+`lyricist`, `year`, `track_number`, `disc_number`, `play_count`, `key`,
+`rating`, `color`, `comment`, `analysis_lock`, `artwork` (also
+`#[non_exhaustive]`; `artwork` new in `0.12.0`). Each `field` name but
+`analysis_lock` and `artwork` is also a key of the track details
 (*Library*), and that key holds what `before` shows, and after the edit
 what `after` shows; for `analysis_lock` it is `analysis.locked`, a boolean
-that `before` and `after` give as `1` or `0` (`tests/edit_track.rs`).
+that `before` and `after` give as `1` or `0` (`tests/edit_track.rs`); for
+`artwork` it is `artwork_path` (`tests/edit_artwork.rs`).
+
+A failed `artwork` set adds (`library-edits.md`, *Artwork*):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `share_changed` | bool | `share/PIONEER/Artwork`, listed again, holds an entry it did not hold before upstream's call, lacks one, or could not be listed; `false` when the failure came before the call |
+| `share_files` | array of strings, absent | the files the new entries hold (upstream's, which no row may name), share-relative, in name order; reported, never removed. Absent when the listing could not be taken |
+
+Both are absent for a clear (which writes no file) and for every other
+field, so an outcome written before them reads as before.
 
 `edited`:
 
@@ -631,12 +644,13 @@ that `before` and `after` give as `1` or `0` (`tests/edit_track.rs`).
 | `title` | string | the track's title before the edit (a title edit's new one is `after`) |
 | `field`, `value` | string | as given |
 | `column` | string | the `djmdContent` column written (`GenreID`, `Rating`, ...) |
-| `changed` | bool | upstream wrote a different value into the column; for `analysis_lock`, bit 7 changed. `false` when the track already showed the value: then, for every field but `analysis_lock`, its row, `rb_local_usn` and `updated_at` are as they were; upstream writes the analysis lock's row either way (`library-edits.md`, *Editing a field*) |
+| `changed` | bool | upstream wrote a different value into the column; for `analysis_lock`, bit 7 changed. `false` when the track already showed the value: then, for every field but `analysis_lock`, its row, `rb_local_usn` and `updated_at` are as they were; upstream writes the analysis lock's row either way (`library-edits.md`, *Editing a field*). An artwork set is always `true` (a new folder and path); a clear of a track without artwork is `false`, nothing written |
 | `before`, `after` | string, integer or `null` | the field as the track details show it: a name, a number, the colour's name in this library, text, the analysis lock as `1` or `0`; `null` for none (an empty reference, a year or track number of 0, no key, no colour) |
 | `stored_before`, `stored_after` | string, integer or `null` | the column as stored: a reference's or the key's row id and the colour id as text, numbers as integers, `null` for NULL |
 | `stored_path` | string | `FolderPath` as stored |
 | `local_path` | string | the library path through the path map, as the library reads give it |
 | `mapped` | bool, absent | whether a pair of the map matched; absent when no map is set, as in the library reads |
+| `artwork_files` | array, absent | for `artwork` only: each file the call wrote into the share, read back, `{ path, size, sha256 }` (as an add's `files`), the path share-relative, in name order (`artwork.<ext>`, `artwork_m.jpg`, `artwork_s.jpg`); `[]` for a clear. Absent for every other field |
 | `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders, holders_error }` (*Write checks*; the holders are those the check found, the read-back does not look for them), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
 
 ```json
@@ -650,6 +664,24 @@ that `before` and `after` give as `1` or `0` (`tests/edit_track.rs`).
                          "apps_running": [],
                          "holders": [{ "pid": 4121, "name": "sqlitebrowser" }],
                          "holders_error": null } }
+```
+
+An artwork set (abridged `sha256`):
+
+```json
+{ "status": "edited", "schema_version": 1, "id": "123456789", "title": "click 120",
+  "field": "artwork", "value": "/srv/covers/click.png", "column": "ImagePath",
+  "changed": true, "before": null,
+  "after": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png",
+  "stored_before": "",
+  "stored_after": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png",
+  "stored_path": "/Volumes/Music/set/click 120.aiff",
+  "local_path": "/local/music/set/click 120.aiff", "mapped": true,
+  "artwork_files": [
+    { "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png", "size": 48213, "sha256": "…" },
+    { "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork_m.jpg", "size": 9120, "sha256": "…" },
+    { "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork_s.jpg", "size": 2311, "sha256": "…" } ],
+  "overridden_checks": null }
 ```
 
 ### My Tag edit outcome

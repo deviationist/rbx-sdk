@@ -407,7 +407,7 @@ impl fmt::Debug for EditTrackOptions {
 }
 
 /// A field of a track that `edit_track` writes: the plain fields of
-/// upstream's information panel, and the analysis lock
+/// upstream's information panel, the analysis lock and the artwork
 /// (`docs/library-edits.md`, *Editing a field*). The name is `snake_case`,
 /// in the JSON and on a command line ([`EditField::parse`], `Display`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -436,11 +436,15 @@ pub enum EditField {
     /// as `analysis.locked`. `1` locks, `0` or empty unlocks. Upstream
     /// writes the row even when the lock already holds the value.
     AnalysisLock,
+    /// The artwork (`ImagePath`): an image's absolute path files a copy of
+    /// it in the share, empty clears it (the files stay). The reads show it
+    /// as `artwork_path` (`docs/library-edits.md`, *Artwork*).
+    Artwork,
 }
 
 impl EditField {
     /// Every field, in declaration order.
-    pub const ALL: [EditField; 18] = [
+    pub const ALL: [EditField; 19] = [
         Self::Title,
         Self::Artist,
         Self::Album,
@@ -459,6 +463,7 @@ impl EditField {
         Self::Color,
         Self::Comment,
         Self::AnalysisLock,
+        Self::Artwork,
     ];
 
     /// The `snake_case` name.
@@ -483,6 +488,7 @@ impl EditField {
             Self::Color => "color",
             Self::Comment => "comment",
             Self::AnalysisLock => "analysis_lock",
+            Self::Artwork => "artwork",
         }
     }
 
@@ -515,6 +521,7 @@ impl EditField {
             Self::Color => "ColorID",
             Self::Comment => "Commnt",
             Self::AnalysisLock => "Analysed",
+            Self::Artwork => "ImagePath",
         }
     }
 }
@@ -598,6 +605,12 @@ pub struct Edited {
     /// for a track with an empty library path, as in the library reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapped: Option<bool>,
+    /// For `artwork` only: each file the call wrote into the share, read
+    /// back (`artwork.<ext>`, `artwork_m.jpg`, `artwork_s.jpg`), the path
+    /// share-relative, in name order; empty for a clear. Absent for every
+    /// other field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_files: Option<Vec<WrittenFile>>,
     /// What the write checks found and the caller's override let through,
     /// with what the read-back's listing found. `None` without the
     /// override, and when they found nothing.
@@ -629,7 +642,12 @@ pub enum EditRefusalReason {
     /// empty), or a lock edit of a track whose `Analysed` upstream's call
     /// would change beyond the lock (not NULL or a whole number 0 to 255).
     /// For `edit_my_tags`: upstream refuses a tag id (`no My Tag <id>`).
+    /// For `artwork`: the image check refuses the image
+    /// (`check_artwork_image`, with its message).
     InvalidValue,
+    /// An artwork set: `<folder of master_db>/share` is not a folder (or is
+    /// a link to one). New in `0.12.0`.
+    ShareMissing,
 }
 
 impl EditRefusalReason {
@@ -643,6 +661,7 @@ impl EditRefusalReason {
             Self::AppRunning => "app_running",
             Self::NotFound => "not_found",
             Self::InvalidValue => "invalid_value",
+            Self::ShareMissing => "share_missing",
         }
     }
 }
@@ -678,6 +697,19 @@ pub struct EditFailure {
     /// been changed and should be discarded. Any failure stops a run of
     /// edits on the copy, either way.
     pub library_changed: bool,
+    /// For an `artwork` set only: whether `share/PIONEER/Artwork`, listed
+    /// again after the failure, holds an entry it did not hold before
+    /// upstream's call or lacks one it held, or could not be listed again.
+    /// `false` when the failure came before the call. Absent for a clear
+    /// (which writes no file) and every other field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_changed: Option<bool>,
+    /// With `share_changed`: the files the new entries hold (each new file,
+    /// and every file under a new folder), share-relative, in name order:
+    /// files upstream wrote that no row may name. Reported, never removed.
+    /// Absent when the listing could not be taken again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_files: Option<Vec<String>>,
 }
 
 /// The `field` of every `edit_my_tags` outcome.

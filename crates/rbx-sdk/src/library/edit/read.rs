@@ -618,6 +618,75 @@ fn marks_of(lib: &rbl_db::Library, table: &'static str) -> Result<EntryMarks, Li
     })
 }
 
+/// The `djmdContent` rows whose `rb_local_usn` is above `top_usn` (every
+/// row with one, for `None`), by `ID`: the tracks written since
+/// [`content_marks`] gave it.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn content_written_since(
+    lib: &rbl_db::Library,
+    top_usn: Option<i64>,
+) -> Result<Vec<String>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT) FROM djmdContent \
+         WHERE rb_local_usn IS NOT NULL AND (?1 IS NULL OR rb_local_usn > ?1) ORDER BY ID",
+        [top_usn],
+        1
+    )?;
+    Ok(found.into_iter().filter_map(|row| text(&row, 0)).collect())
+}
+
+/// Every column of the live track `id`'s `djmdContent` row, by name, as
+/// stored: a value as its type and text (`integer:7`, `text:abc`, `real:1.5`,
+/// a blob as `blob:<hex>`), NULL as `None`; on any connection to the
+/// library. What a write that changes a few columns compares the rest by.
+/// No live track with that id is `UnknownTrack`.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn content_row(
+    lib: &rbl_db::Library,
+    id: &str,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, LibraryError> {
+    let conn = lib.connection();
+    let columns: Vec<String> = text_rows!(
+        conn,
+        "SELECT CAST(name AS TEXT) FROM pragma_table_info('djmdContent') ORDER BY cid",
+        (),
+        1
+    )?
+    .into_iter()
+    .filter_map(|row| text(&row, 0))
+    .collect();
+    if columns.is_empty() {
+        return Err(LibraryError::Internal("djmdContent has no columns".into()));
+    }
+    let select = columns
+        .iter()
+        .map(|column| {
+            let c = quoted(column);
+            format!(
+                "CASE typeof({c}) WHEN 'null' THEN NULL \
+                 WHEN 'blob' THEN 'blob:' || hex({c}) \
+                 ELSE typeof({c}) || ':' || CAST({c} AS TEXT) END"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let found = text_rows!(
+        conn,
+        &format!("SELECT {select} FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0"),
+        [id],
+        columns.len()
+    )?;
+    let [row] = found.as_slice() else {
+        return Err(if found.is_empty() {
+            LibraryError::UnknownTrack(id.to_string())
+        } else {
+            LibraryError::Internal(format!("{} live rows have the id `{id}`", found.len()))
+        });
+    };
+    Ok(columns.into_iter().zip(row.iter().cloned()).collect())
+}
+
 /// The `djmdSongPlaylist` rows whose `rb_local_usn` is above `top_usn`
 /// (every row with one, for `None`), by `ID`: the rows written since
 /// [`entry_marks`] gave it.
