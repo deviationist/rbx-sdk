@@ -9,6 +9,8 @@
 //! nothing), `add` (`add_track`), `anlz_write` (the analysis files),
 //! `track_edit` (`edit_track`) and `delete` (`delete_tracks`) only with
 //! `write`, and the last four hold every write site of the edit surface.
+//! `my_tags` (`edit_my_tags`, a track's My Tags) is built only with `write`
+//! too and holds that call's write site.
 
 #[cfg(feature = "write")]
 mod add;
@@ -17,6 +19,8 @@ mod anlz_write;
 #[cfg(feature = "write")]
 mod delete;
 mod model;
+#[cfg(feature = "write")]
+mod my_tags;
 mod names;
 pub(crate) mod read;
 mod summary;
@@ -37,6 +41,9 @@ pub use model::{
     FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, TableDump,
     WrittenFile,
 };
+pub use model::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
+#[cfg(feature = "write")]
+pub use my_tags::edit_my_tags;
 pub use summary::summarize_analysis;
 #[cfg(feature = "write")]
 pub use track_edit::edit_track;

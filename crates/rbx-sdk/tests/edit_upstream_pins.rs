@@ -7,7 +7,10 @@
 //! lookup and the refusals before any write; that `set_analysis_lock`
 //! keeps the other bits and writes the row even when the lock holds; the
 //! rows `delete_tracks`
-//! changes, its renumbering, and what it passes over. A change upstream
+//! changes, its renumbering, and what it passes over; the rows
+//! `update_my_tags_with_undo` writes for each operation, its numbering per
+//! tag, that it writes nothing when the set stays, and its refusals before
+//! any write. A change upstream
 //! fails here, loudly, before it reaches an add, an edit or a delete. The
 //! nightly canary runs it with `write` against each candidate. Feature
 //! `write`; fixture libraries in temp folders.
@@ -839,4 +842,215 @@ fn delete_tracks_passes_over_what_is_not_a_live_track() {
         .parse()
         .unwrap();
     assert_eq!(counter(&lib), row_usn + 1);
+}
+
+/// The fixture's My Tags (upstream's fixture builder): the category
+/// Situation with Peak and Warm-up, no track tagged.
+const PEAK: &str = rbl_db::fixture::MY_TAG_PEAK;
+const WARM_UP: &str = rbl_db::fixture::MY_TAG_WARM_UP;
+const SITUATION: &str = rbl_db::fixture::MY_TAG_CATEGORY;
+
+/// `update_my_tags_with_undo`, the call `edit_my_tags` makes.
+fn my_tags(
+    lib: &Lib,
+    id: &str,
+    tags: &[&str],
+    op: rbl_db::write::MyTagOperation,
+) -> rbl_db::Result<(rbl_db::write::Changed, rbl_db::write::TrackTagEdit)> {
+    let tags: Vec<String> = tags.iter().map(ToString::to_string).collect();
+    writer(lib).update_my_tags_with_undo(id, &tags, op)
+}
+
+/// The `djmdSongMyTag` rows of `track`, by row id.
+fn song_rows(lib: &Lib, track: &str) -> BTreeMap<String, BTreeMap<String, Option<String>>> {
+    rows_by_id(&lib.copy(), "djmdSongMyTag")
+        .into_iter()
+        .filter(|(_, r)| r["ContentID"].as_deref() == Some(track))
+        .collect()
+}
+
+/// `update_my_tags_with_undo`, what `edit_my_tags` wraps, for each
+/// operation: a tag new to the track gets one row (its columns as below),
+/// numbered one past the highest live number of that tag; a membership
+/// taken off is tombstoned (`rb_local_deleted`, `rb_local_usn`,
+/// `updated_at`); the rows one call writes share one update number, which
+/// the counter then holds; `rows` counts them. Repeated ids count once.
+/// Every other table, and every other track's rows, stay.
+#[test]
+fn update_my_tags_with_undo_writes_these_rows() {
+    use rbl_db::write::MyTagOperation::{Add, Remove, Replace};
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdSongMyTag", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    assert!(rows_by_id(&lib.copy(), "djmdSongMyTag").is_empty());
+
+    // Add: one row, the first of Peak's list; then another track's, the
+    // second.
+    let counted = counter(&lib);
+    let (changed, edit) = my_tags(&lib, TRACK, &[PEAK, PEAK], Add).unwrap();
+    assert!(!edit.is_empty());
+    assert_eq!(changed.rows, 1);
+    assert!(changed.usn > counted);
+    assert_eq!(counter(&lib), changed.usn);
+    let rows = song_rows(&lib, TRACK);
+    let [(first_id, first)] = rows.iter().collect::<Vec<_>>()[..] else {
+        panic!("{rows:?}");
+    };
+    let usn = changed.usn.to_string();
+    let filled: Vec<(&str, Option<&str>)> = first
+        .iter()
+        .filter(|(c, _)| !["ID", "UUID", "created_at", "updated_at"].contains(&c.as_str()))
+        .map(|(c, v)| (c.as_str(), v.as_deref()))
+        .collect();
+    assert_eq!(
+        filled,
+        [
+            ("ContentID", Some(TRACK)),
+            ("MyTagID", Some(PEAK)),
+            ("TrackNo", Some("1")),
+            ("rb_data_status", Some("0")),
+            ("rb_local_data_status", Some("0")),
+            ("rb_local_deleted", Some("0")),
+            ("rb_local_synced", Some("0")),
+            ("rb_local_usn", Some(usn.as_str())),
+            ("usn", None),
+        ]
+    );
+    assert!(first["UUID"].is_some() && first["UUID"].as_deref() != Some(first_id.as_str()));
+    assert_eq!(first["created_at"], first["updated_at"]);
+    let (first_id, first) = (first_id.clone(), first.clone());
+    let (changed, _) = my_tags(&lib, "10002", &[PEAK], Add).unwrap();
+    assert_eq!(changed.rows, 1);
+    let other = song_rows(&lib, "10002");
+    assert_eq!(
+        other.values().next().unwrap()["TrackNo"].as_deref(),
+        Some("2")
+    );
+
+    // Replace Peak with Warm-up: Peak's row tombstoned, a Warm-up row
+    // added, one update number for both, the counter at it.
+    let (changed, _) = my_tags(&lib, TRACK, &[WARM_UP], Replace).unwrap();
+    assert_eq!(changed.rows, 2);
+    let usn = changed.usn.to_string();
+    assert_eq!(counter(&lib), changed.usn);
+    let rows = song_rows(&lib, TRACK);
+    assert_eq!(
+        moved(&first, &rows[&first_id]),
+        ["rb_local_deleted", "rb_local_usn", "updated_at"]
+    );
+    assert_eq!(rows[&first_id]["rb_local_deleted"].as_deref(), Some("1"));
+    assert_eq!(
+        rows[&first_id]["rb_local_usn"].as_deref(),
+        Some(usn.as_str())
+    );
+    let warm: Vec<_> = rows
+        .values()
+        .filter(|r| r["MyTagID"].as_deref() == Some(WARM_UP))
+        .collect();
+    assert_eq!(warm.len(), 1);
+    assert_eq!(warm[0]["rb_local_usn"].as_deref(), Some(usn.as_str()));
+    assert_eq!(warm[0]["TrackNo"].as_deref(), Some("1"));
+    assert_eq!(
+        song_rows(&lib, "10002"),
+        other,
+        "the other track's rows stay"
+    );
+
+    // Remove, and Replace with none: tombstoned. A tombstoned row is not
+    // counted in the numbering: with both Peak rows gone, a new one is 1.
+    let (changed, _) = my_tags(&lib, TRACK, &[WARM_UP], Remove).unwrap();
+    assert_eq!(changed.rows, 1);
+    let (changed, _) = my_tags(&lib, "10002", &[], Replace).unwrap();
+    assert_eq!(changed.rows, 1);
+    let (changed, _) = my_tags(&lib, "10003", &[PEAK], Add).unwrap();
+    assert_eq!(changed.rows, 1);
+    let third = song_rows(&lib, "10003");
+    assert_eq!(
+        third.values().next().unwrap()["TrackNo"].as_deref(),
+        Some("1")
+    );
+    let live = rows_by_id(&lib.copy(), "djmdSongMyTag")
+        .values()
+        .filter(|r| r["rb_local_deleted"].as_deref() == Some("0"))
+        .count();
+    assert_eq!(live, 1);
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+}
+
+/// `update_my_tags_with_undo` writes nothing, the counter included, when
+/// the track's set stays, whichever way it is asked for. `edit_my_tags`
+/// reads back that nothing was written then.
+#[test]
+fn update_my_tags_with_undo_writes_nothing_when_the_set_stays() {
+    use rbl_db::write::MyTagOperation::{Add, Remove, Replace};
+    let lib = library(&LibrarySpec::default());
+    my_tags(&lib, TRACK, &[PEAK], Add).unwrap();
+    let all = tables_but(&lib.copy(), &[]);
+    let cases: [(&[&str], rbl_db::write::MyTagOperation); 7] = [
+        (&[PEAK], Replace),
+        (&[PEAK, PEAK], Replace),
+        (&[PEAK], Add),
+        (&[], Add),
+        (&[WARM_UP], Remove),
+        (&[], Remove),
+        (&[], Replace),
+    ];
+    for (tags, op) in cases {
+        let id = if tags.is_empty() && op == Replace {
+            "10002"
+        } else {
+            TRACK
+        };
+        let (changed, edit) = my_tags(&lib, id, tags, op).unwrap();
+        assert_eq!(changed.rows, 0, "{op:?} {tags:?}");
+        assert!(edit.is_empty(), "{op:?} {tags:?}");
+        assert_eq!(tables_but(&lib.copy(), &[]), all, "{op:?} {tags:?}");
+    }
+}
+
+/// `update_my_tags_with_undo` refuses, before any write and on every
+/// operation, a tag that is not a live tag's id: an unknown id, the
+/// category, a deleted tag, an empty or padded id, with `no My Tag <id>`
+/// (the first in sorted order), and a track that is not live, `no track
+/// <id>`, before the tags. `edit_my_tags` takes the first as the tag's
+/// refusal (`invalid_value`). A live tag whose category is gone is not
+/// refused: upstream checks the tag's own row only.
+#[test]
+fn update_my_tags_with_undo_refuses_before_any_write() {
+    use rbl_db::write::MyTagOperation::{Add, Remove, Replace};
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        &format!(
+            "INSERT INTO djmdMyTag (ID, Seq, Name, Attribute, ParentID, UUID, rb_local_deleted, \
+             created_at, updated_at) VALUES \
+             ('700009', 3, 'Gone', 0, '{SITUATION}', 'gone', 1, '2026-01-01', '2026-01-01'), \
+             ('700010', 1, 'Orphan', 0, '700099', 'orphan', 0, '2026-01-01', '2026-01-01');"
+        ),
+    )
+    .unwrap();
+    my_tags(&lib, TRACK, &[PEAK], Add).unwrap();
+    let all = tables_but(&lib.copy(), &[]);
+    for bad in ["424242", SITUATION, "700009", "", " 700002"] {
+        for op in [Replace, Add, Remove] {
+            for tags in [vec![bad], vec![WARM_UP, bad]] {
+                let Err(rbl_db::DbError::WriteRefused(message)) = my_tags(&lib, TRACK, &tags, op)
+                else {
+                    panic!("{op:?} {tags:?} not refused");
+                };
+                assert_eq!(message, format!("no My Tag {bad}"), "{op:?} {tags:?}");
+                assert_eq!(tables_but(&lib.copy(), &[]), all, "{op:?} {tags:?}");
+            }
+        }
+    }
+    for id in ["424242", " 10001", ""] {
+        let Err(rbl_db::DbError::WriteRefused(message)) = my_tags(&lib, id, &["424242"], Add)
+        else {
+            panic!("{id:?} not refused");
+        };
+        assert_eq!(message, format!("no track {id}"));
+        assert_eq!(tables_but(&lib.copy(), &[]), all, "{id:?}");
+    }
+    let (changed, _) = my_tags(&lib, TRACK, &["700010"], Add).unwrap();
+    assert_eq!(changed.rows, 1, "a tag of no live category is taken");
 }

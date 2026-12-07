@@ -1,5 +1,6 @@
 //! The access mode: a read-only write call (a key write, `add_track`,
-//! `edit_track`, `delete_tracks`) refuses before it looks at anything. Needs the feature `write` (`docs/access.md`). What a granted
+//! `edit_track`, `delete_tracks`, `edit_my_tags`) refuses before it looks at
+//! anything. Needs the feature `write` (`docs/access.md`). What a granted
 //! key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -15,6 +16,7 @@ use rbx_sdk::{
     EditField, EditOutcome, EditRefusalReason, EditTrackOptions, FieldEdit, KeyRefusalReason,
     KeyWriteOptions, KeyWriteOutcome, PathMap, EDIT_SCHEMA_VERSION, TAGS_SCHEMA_VERSION,
 };
+use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp, MyTagsOutcome};
 
 const MESSAGE: &str = "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
 
@@ -250,6 +252,94 @@ fn a_read_only_delete_refuses_before_looking_at_anything() {
     }
     assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
     assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+/// `edit_my_tags` read-only: refused before the target, the id, the tags
+/// or the options are looked at, whatever they are, for every operation;
+/// nothing changes, and the library's folder lists as it did.
+#[test]
+fn a_read_only_my_tag_edit_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let before = snapshot(&master);
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing();
+    let shapes = [
+        EditTrackOptions::default(),
+        EditTrackOptions {
+            path_map: Some(PathMap::parse("/Volumes/Music=/x").unwrap()),
+            passphrase: Some("wrong".into()),
+            ..EditTrackOptions::default()
+        },
+    ];
+    let targets = [
+        master.clone(),
+        dir.path().join("missing.db"),
+        dir.path().to_path_buf(),
+        PathBuf::new(),
+    ];
+    let tag_lists: [&[&str]; 3] = [&["700002"], &["700002", "424242", ""], &[]];
+    for options in &shapes {
+        for target in &targets {
+            for id in ["10000", "424242", ""] {
+                for op in MyTagOp::ALL {
+                    for list in tag_lists {
+                        let tags: Vec<String> = list.iter().map(ToString::to_string).collect();
+                        let edit = MyTagEdit {
+                            op,
+                            tags: tags.clone(),
+                        };
+                        let MyTagsOutcome::Refused(r) = edit_my_tags(target, id, &edit, options)
+                        else {
+                            panic!("not refused: {} {id} {op} {tags:?}", target.display());
+                        };
+                        assert_eq!(r.reason, EditRefusalReason::ReadOnlyMode);
+                        assert_eq!(r.message, MESSAGE);
+                        assert_eq!(
+                            (r.id.as_str(), r.field.as_str(), r.op, &r.tags),
+                            (id, "my_tags", op, &tags)
+                        );
+                        assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
+    assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+#[test]
+fn the_my_tags_refusal_json_matches_the_documented_shape() {
+    let out = edit_my_tags(
+        Path::new("master.db"),
+        "10000",
+        &MyTagEdit {
+            op: MyTagOp::Add,
+            tags: vec!["700002".into()],
+        },
+        &EditTrackOptions::default(),
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "id": "10000",
+            "field": "my_tags",
+            "op": "add",
+            "tags": ["700002"],
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
 }
 
 #[test]

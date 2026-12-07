@@ -2,10 +2,11 @@
 
 The SDK's library edits, each on a library copy: **adding a track**
 (`add_track`), with its analysis, **editing one field of a track**
-(`edit_track`) and **removing tracks from the collection**
-(`delete_tracks`), with the read-only read-back that checks them. The plans
-are `docs/plans/add-track.md` and `docs/plans/edit-delete-tracks.md`; the
-JSON shape is `json-shape.md` (*Edits*).
+(`edit_track`), **a track's My Tags** (`edit_my_tags`) and **removing
+tracks from the collection** (`delete_tracks`), with the read-only
+read-back that checks them. The plans are `docs/plans/add-track.md`,
+`docs/plans/edit-delete-tracks.md` and `docs/plans/more-edits.md`; the JSON
+shape is `json-shape.md` (*Edits*).
 
 Every edit is proved on test copies only; nothing here installs into a live
 library. Whether rekordbox accepts a track added this way, on another
@@ -17,10 +18,10 @@ reading back after every write (*Editing a field*, *Deleting tracks*).
 
 ## Access
 
-`add_track`, `edit_track` and `delete_tracks` exist only with the cargo
-feature `write`, and their options carry `access` (`AddTrackOptions.access`,
-`EditTrackOptions.access`, `DeleteTracksOptions.access`, default
-`ReadOnly`). Read-only is refused first, before the target, the local path,
+`add_track`, `edit_track`, `edit_my_tags` and `delete_tracks` exist only
+with the cargo feature `write`, and their options carry `access`
+(`AddTrackOptions.access`, `EditTrackOptions.access` for both edits,
+`DeleteTracksOptions.access`, default `ReadOnly`). Read-only is refused first, before the target, the local path,
 the track, the ids or anything else is looked at: `refused`, reason
 `read_only_mode`, the message of `access.md`. The options, outcome and
 read-back types need `rekordbox` only, as the tag write types do.
@@ -28,13 +29,15 @@ read-back types need `rekordbox` only, as the tag write types do.
 ## The target and the write checks
 
 `add_track(master_db, local_path, options)`,
-`edit_track(master_db, id, edit, options)` and
+`edit_track(master_db, id, edit, options)`,
+`edit_my_tags(master_db, id, edit, options)` and
 `delete_tracks(master_db, ids, options)`. `master_db` is a **copy the
 caller owns**, in a folder of its own. For an add, the library's share
 folder is beside it: `<folder of master_db>/share`, which the caller makes.
 The analysis and artwork files go there, at the share-relative paths the
 library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit or
-a delete writes no share folder and needs none.
+a delete writes no share folder and needs none; neither does a My Tag
+edit.
 
 Refused before anything is written, by the guard the edits share
 (`library/edit/target.rs`, which only lists, stats, compares paths and
@@ -506,7 +509,8 @@ the library's, so it is not here.
 Not editable upstream, so not here: the album artist (it lives on the
 shared album row), the mix name, the "Message" and "Publish track
 information" fields. A typed BPM is upstream's app's alone (its grid editor
-retimes the grid), so not here either. My Tags, artwork and Reload Tag are
+retimes the grid), so not here either. A track's My Tags are a set, not a
+value: they have their own call (*My Tags*). Artwork and Reload Tag are
 upstream crate calls, left for later rounds.
 
 Refused before anything is written:
@@ -612,6 +616,127 @@ call upstream's app makes. A consumer writes the value as edited, trimmed,
 into the file at `local_path`, after the library edit and only for a track
 the edit changed; an emptied key empties the tag's key. No key display
 format applies: a key is written as edited.
+
+## My Tags
+
+`edit_my_tags(master_db, id, edit, options)`: **the My Tags of one track**
+per call, through `Writer::update_my_tags_with_undo`, read back. It is the
+call upstream's automation makes for `add my tags` and `remove my tags`,
+and the one under its app's own: the Info tab's `set_my_tags_with_undo` is
+it with `Replace`, and a tick in the My Tag panel (`put_my_tag_with_undo`)
+reads the track's set and replaces it. `edit` is a `MyTagEdit { op, tags }`:
+upstream's three operations and the tags, **by id**, as the catalog gives
+them (`LibraryCopy::my_tags`, `library.md`, *Lists for an edit form*).
+Naming a tag (`<category>/<name>`) is the caller's: two tags may share a
+name, and the id tells them apart. `options` is `EditTrackOptions`; its
+`path_map` is only for the outcome's `local_path`.
+
+| `op` | The track's tags after |
+|---|---|
+| `replace` | exactly the tags given; none clears them (the Info tab's edit) |
+| `add` | its tags and the tags given (`add my tags`; what a tick in the My Tag panel does) |
+| `remove` | its tags but the tags given (`remove my tags`; what an untick does) |
+
+Upstream takes each tag once (a repeated id counts once). In one
+transaction it tombstones each live `djmdSongMyTag` row of a tag the track
+loses (`rb_local_deleted = 1`), and gives each tag the track gains one new
+row, at the end of that tag's list (`TrackNo` one past the highest live
+one, a new `ID` and `UUID`). The rows it writes share one update number,
+which the update counter then holds. **A set the track already has writes
+nothing**: no row, and the counter as it was (`changed: false`, `rows: 0`);
+so do `add` and `remove` with no tags. `replace` with no tags clears the
+track's tags. Rows are tombstoned, never removed.
+
+The tags are given to upstream as they are, and upstream checks each,
+before it writes anything, on every operation (`remove` too): an id that
+is not a live tag's (an unknown id, a deleted tag, a category's id, an
+empty or padded id) is refused `no My Tag <id>`, the first such id in
+sorted order. That refusal is pinned against upstream's source and is
+`invalid_value` with upstream's message; any other refusal (its `no track
+<id>`, which can follow step 4's lookup only through another writer, and
+its update counter's) is `failed`, `internal`, `library_changed: true`, as
+for `edit_track`. Upstream checks the tag's own row only, so a live tag
+whose category is gone is taken (only a hand-edited library has one; the
+catalog does not list it).
+
+Not taken: upstream's app's "Add My Tag to the Comments" preference, which
+rewrites the comment after the edit. Upstream's automation leaves the
+comment, and so does the SDK: the read-back checks the track's row is as
+it was. There is no Undo (upstream's is its app's session history).
+
+Refused before anything is written: `read_only_mode`, `not_at_rest`,
+`target_unsafe`, `app_running` (as for `edit_track`), `not_found` (the id
+is not a number in its own decimal spelling, or no live track has it, as
+for `edit_track`) and `invalid_value` (upstream refuses a tag, above).
+
+The steps, in order. The library does not change before step 6; every
+refusal comes before it. From step 6 on, a failure is `failed` with
+`library_changed: true`: discard the copy.
+
+1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
+2. The target and the write checks (*The target and the write checks*).
+   Then the id: one that is not a number in its own decimal spelling is
+   `refused`, `not_found`, before anything is opened for writing.
+3. Upstream's `Writer` on the copy, automatic backups off.
+4. The id is not a live track (`Writer::has_track`): `refused`,
+   `not_found`.
+5. Before, in the writer's own session: the track's title and stored path;
+   the catalog; every `djmdSongMyTag` row of the track, live and
+   tombstoned; its comment as stored, with its row's `rb_local_usn` and
+   `updated_at`; the update counter. Every read here and in step 9 reports
+   its errors: a read that fails is a failure, never "no tags".
+6. `update_my_tags_with_undo(id, tags, op)`. Its refusal of a tag is
+   `refused`, `invalid_value`; any other refusal or error is `failed`,
+   `library_changed: true`.
+7. After, in the same session: the track's rows again. `changed` is
+   whether its set of live tags changed; `rows` is upstream's count.
+8. The writer is dropped. No sidecar file of the database may remain; with
+   the override, those left are recorded in `overridden_checks` instead
+   (*Read-back*).
+9. **The library still opens**: the copy is reopened and decrypted through
+   a fresh private copy, and `quick_check` passes. Then the read-back, each
+   read with its errors surfaced:
+   - the catalog is the one before;
+   - the track's `djmdSongMyTag` rows, read directly, are those the
+     writer's session left, and are as upstream writes them: the live
+     tags are the set the operation makes from the tags before and the
+     tags given; a row of a tag the track keeps, and every row that was
+     not live, is as it was; a live row of a tag the track loses is
+     tombstoned with the update number upstream gave, its tag and number
+     kept; each tag the track gains has one new live row with that
+     number, and there is no other new row; `rows` counts the rows
+     tombstoned and added;
+   - the update counter holds that number when rows were written, and is
+     as it was when none were;
+   - the track's comment, `rb_local_usn` and `updated_at` are as they
+     were;
+   - the track's details (`LibraryCopy::track`) name the tags its live rows
+     hold, as the catalog names them.
+
+   A mismatch is `failed`, `internal`, `library_changed: true`.
+10. `edited`.
+
+Every upstream call is guarded, as for `edit_track`; nothing unwinds out of
+`edit_my_tags`. Several edits on one copy follow *Several edits on one
+copy*: a refused tag or track lets the next edit be tried.
+
+The outcome (`json-shape.md`, *My Tag edit outcome*) gives `field`
+`my_tags` (so every line of a run of edits has a `field`), `op`, `tags` as
+given, `changed`, the track's tags `before` and `after` (each once, the
+catalog's in its order as `{ id, name, category }`, named as
+`TrackDetails::my_tags` names them, then any id the catalog does not list,
+in id order, with an empty name and category), upstream's `rows`, the
+stored and local path, and `overridden_checks`.
+
+### What a My Tag edit may change
+
+| May change | Must not change |
+|---|---|
+| the track's `djmdSongMyTag` rows: new rows, and `rb_local_deleted`, `rb_local_usn` and `updated_at` of the rows it tombstones; `agentRegistry.localUpdateCount` | `djmdMyTag` (the catalog); `djmdContent` (the comment included); other tracks' memberships; every other row and table; the share folder; every audio file |
+
+Besides the target, a My Tag edit writes only the library reads' private
+temporary copies (the read-back's), under the system's temp directory, and
+removes them when it is done.
 
 ## Deleting tracks
 
@@ -769,19 +894,21 @@ Read-only, always through private copies:
 
 ## Write sites
 
-Every write of the edit surface to the target is in four files built only
+Every write of the edit surface to the target is in five files built only
 with `write`: `library/edit/add.rs` (upstream's `Writer` and the reviewed
 statements above), `library/edit/anlz_write.rs` (the analysis folders and
 files), `library/edit/track_edit.rs` (upstream's `Writer` and its field
-edit calls; no SQL of its own) and `library/edit/delete.rs` (upstream's
-`Writer` and its removal; no SQL of its own). The shared target guard
+edit calls; no SQL of its own), `library/edit/my_tags.rs` (upstream's
+`Writer` and its My Tag call; no SQL of its own) and
+`library/edit/delete.rs` (upstream's `Writer` and its removal; no SQL of
+its own). The shared target guard
 (`library/edit/target.rs`) is built only with `write` and writes nothing;
 the folder listing it shares with the in-use read (`library/in_use.rs`) is
 built with `rekordbox` and only lists, and the process check
 (`library/apps.rs`, `rekordbox`) only reads the process list.
 The private temporary copies are the library reads' own (`library/open.rs`,
 allowlisted with them). Each site is a `[write]` entry of
-`scripts/write-surface-allowlist.txt`; the check fails if any of the four
+`scripts/write-surface-allowlist.txt`; the check fails if any of the five
 files could be built without the feature (README, *Merge gate*). Upstream's `durable` helpers are not used for the files, so
 the guard sees each write.
 

@@ -5,7 +5,12 @@
 //!
 //! Linux only (inotify), feature `write`.
 #![cfg(all(feature = "write", target_os = "linux"))]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 use std::fs;
 use std::mem::MaybeUninit;
@@ -16,6 +21,7 @@ use rbx_sdk::{
     add_track, delete_tracks, edit_track, swap_key, write_key, AddTrackOptions,
     DeleteTracksOptions, EditField, EditTrackOptions, FieldEdit, KeyWriteOptions,
 };
+use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 fn drain(fd: &rustix::fd::OwnedFd) -> Vec<(ReadFlags, String)> {
@@ -122,6 +128,25 @@ fn write_calls_raise_no_event() {
             let _ = delete_tracks(&dir.path().join("master.db"), &ids, &options);
             for file in &files {
                 let _ = delete_tracks(file, &ids, &options);
+            }
+        }
+    }
+    // A read-only My Tag edit, every operation, pointed at the folder as a
+    // library and at each file, with tags and with none.
+    for op in MyTagOp::ALL {
+        for tags in [vec!["700002".to_string(), "424242".to_string()], Vec::new()] {
+            let edit = MyTagEdit { op, tags };
+            for options in [
+                EditTrackOptions::default(),
+                EditTrackOptions {
+                    passphrase: Some("wrong".into()),
+                    ..EditTrackOptions::default()
+                },
+            ] {
+                let _ = edit_my_tags(&dir.path().join("master.db"), "10000", &edit, &options);
+                for file in &files {
+                    let _ = edit_my_tags(file, "10000", &edit, &options);
+                }
             }
         }
     }

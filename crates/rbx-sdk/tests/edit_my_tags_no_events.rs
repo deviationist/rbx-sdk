@@ -1,0 +1,227 @@
+//! `edit_my_tags` and inotify. A library in use (each sidecar file of the
+//! database beside the copy) or a program running: refused with
+//! `master.db` never opened, so never opened for writing, and its bytes as
+//! they were.
+//! With write access: nothing written outside the target's folder that is
+//! watched (its private temp copies are elsewhere), and the audio file the
+//! map names and the share folder not even opened. Own binary on purpose
+//! (see `library_paths_no_open.rs`): the claim is about everything the
+//! process does while the watch is on. Keep it the only test here.
+//!
+//! Linux only (inotify), feature `write`.
+#![cfg(all(feature = "write", target_os = "linux"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
+
+mod edit_common;
+
+use std::fs;
+use std::mem::MaybeUninit;
+use std::path::{Path, PathBuf};
+
+use edit_common::{edit_granted, edit_my_tags, library, tag_edit, tags_edited, tags_refused};
+use rbl_db::fixture::{MY_TAG_PEAK, MY_TAG_WARM_UP};
+use rbx_sdk::testing::{with_apps_running, LibrarySpec};
+use rbx_sdk::{EditRefusalReason, MyTagOp, RunningApp};
+use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+
+/// Every event since the last drain, with the watch's path and the name.
+fn drain(
+    fd: &rustix::fd::OwnedFd,
+    watches: &[(i32, PathBuf)],
+) -> Vec<(ReadFlags, PathBuf, String)> {
+    let mut buf = [MaybeUninit::<u8>::uninit(); 8192];
+    let mut reader = inotify::Reader::new(fd, &mut buf);
+    let mut seen = Vec::new();
+    loop {
+        match reader.next() {
+            Ok(event) => {
+                let name = event
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let at = watches
+                    .iter()
+                    .find(|(wd, _)| *wd == event.wd())
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_default();
+                seen.push((event.events(), at, name));
+            }
+            Err(rustix::io::Errno::AGAIN) => break,
+            Err(e) => panic!("inotify read failed: {e}"),
+        }
+    }
+    seen
+}
+
+const WRITES: ReadFlags = ReadFlags::MODIFY
+    .union(ReadFlags::CLOSE_WRITE)
+    .union(ReadFlags::ATTRIB)
+    .union(ReadFlags::CREATE)
+    .union(ReadFlags::DELETE)
+    .union(ReadFlags::MOVED_FROM)
+    .union(ReadFlags::MOVED_TO);
+
+fn watch(fd: &rustix::fd::OwnedFd, path: &Path) -> (i32, PathBuf) {
+    let all = WatchFlags::OPEN
+        | WatchFlags::ACCESS
+        | WatchFlags::CLOSE_WRITE
+        | WatchFlags::CLOSE_NOWRITE
+        | WatchFlags::MODIFY
+        | WatchFlags::ATTRIB
+        | WatchFlags::CREATE
+        | WatchFlags::DELETE
+        | WatchFlags::MOVED_FROM
+        | WatchFlags::MOVED_TO;
+    (
+        inotify::add_watch(fd, path, all).unwrap(),
+        path.to_path_buf(),
+    )
+}
+
+#[test]
+fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() {
+    let lib = library(&LibrarySpec::default());
+    let outside = lib.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), b"keep").unwrap();
+    fs::create_dir_all(lib.share.join("PIONEER/Artwork")).unwrap();
+    // The file the map names for the track: a My Tag edit opens no audio
+    // file.
+    let audio_folder = lib.audio.join("alpha");
+    fs::create_dir(&audio_folder).unwrap();
+    let audio = audio_folder.join("deep-current.mp3");
+    fs::write(&audio, b"not really audio").unwrap();
+    let map = format!("/library-prefix/music={}", lib.audio.display());
+    let options = edit_granted(Some(&map));
+    let folder = lib.folder();
+
+    let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    let watches: Vec<(i32, PathBuf)> = [
+        folder.clone(),
+        lib.master.clone(),
+        lib.share.clone(),
+        lib.share.join("PIONEER"),
+        lib.share.join("PIONEER/Artwork"),
+        lib.share.join("PIONEER/USBANLZ"),
+        lib.audio.clone(),
+        audio_folder.clone(),
+        audio.clone(),
+        outside.clone(),
+        lib.root.path().to_path_buf(),
+    ]
+    .iter()
+    .map(|p| watch(&fd, p))
+    .collect();
+    drain(&fd, &watches);
+
+    // In use: each file kind on its own, empty and not.
+    let bytes = fs::read(&lib.master).unwrap();
+    let add = tag_edit(MyTagOp::Add, &[MY_TAG_PEAK]);
+    for name in ["master.db-wal", "master.db-shm", "master.db-journal"] {
+        for content in [&b""[..], b"in use"] {
+            fs::write(folder.join(name), content).unwrap();
+            drain(&fd, &watches);
+            let r = tags_refused(edit_my_tags(&lib.master, "10001", &add, &options));
+            assert_eq!(
+                r.reason,
+                EditRefusalReason::NotAtRest,
+                "{name}: {}",
+                r.message
+            );
+            let events = drain(&fd, &watches);
+            let wrote: Vec<_> = events
+                .iter()
+                .filter(|(e, _, _)| e.intersects(WRITES))
+                .collect();
+            assert!(wrote.is_empty(), "{name}: writes while in use: {wrote:?}");
+            let on_master: Vec<_> = events
+                .iter()
+                .filter(|(_, at, n)| *at == lib.master || n == "master.db")
+                .collect();
+            assert!(
+                on_master.is_empty(),
+                "{name}: master.db was opened: {on_master:?}"
+            );
+            assert_eq!(fs::read(&lib.master).unwrap(), bytes, "{name}");
+            fs::remove_file(folder.join(name)).unwrap();
+        }
+    }
+    drain(&fd, &watches);
+
+    // A program running (the process check stood in for): refused
+    // `app_running` the same way, `master.db` never opened.
+    let r = tags_refused(with_apps_running(&[RunningApp::Rbxport], || {
+        rbx_sdk::edit_my_tags(&lib.master, "10001", &add, &options)
+    }));
+    assert_eq!(r.reason, EditRefusalReason::AppRunning, "{}", r.message);
+    let events = drain(&fd, &watches);
+    let wrote: Vec<_> = events
+        .iter()
+        .filter(|(e, _, _)| e.intersects(WRITES))
+        .collect();
+    assert!(wrote.is_empty(), "writes while rbxport runs: {wrote:?}");
+    let on_master: Vec<_> = events
+        .iter()
+        .filter(|(_, at, n)| *at == lib.master || n == "master.db")
+        .collect();
+    assert!(
+        on_master.is_empty(),
+        "master.db was opened while rbxport runs: {on_master:?}"
+    );
+    assert_eq!(fs::read(&lib.master).unwrap(), bytes);
+    drain(&fd, &watches);
+
+    // Granted: writes inside the target's folder only; the audio, the share
+    // folder and everything else watched are not even opened. The same set
+    // again and an empty Add write nothing.
+    let untouched = [
+        lib.share.clone(),
+        lib.share.join("PIONEER"),
+        lib.share.join("PIONEER/Artwork"),
+        lib.share.join("PIONEER/USBANLZ"),
+        lib.audio.clone(),
+        audio_folder.clone(),
+        audio.clone(),
+        outside.clone(),
+    ];
+    for edit in [
+        tag_edit(MyTagOp::Add, &[MY_TAG_PEAK]),
+        tag_edit(MyTagOp::Add, &[MY_TAG_PEAK]),
+        tag_edit(MyTagOp::Replace, &[MY_TAG_WARM_UP]),
+        tag_edit(MyTagOp::Add, &[]),
+        tag_edit(MyTagOp::Remove, &[MY_TAG_WARM_UP]),
+    ] {
+        let e = tags_edited(edit_my_tags(&lib.master, "10001", &edit, &options));
+        assert_eq!(e.local_path, audio.to_string_lossy());
+        let events = drain(&fd, &watches);
+        let outside_writes: Vec<_> = events
+            .iter()
+            .filter(|(e, at, _)| e.intersects(WRITES) && !at.starts_with(&folder))
+            .collect();
+        assert!(
+            outside_writes.is_empty(),
+            "{edit:?}: writes outside the target's folder: {outside_writes:?}"
+        );
+        let opened: Vec<_> = events
+            .iter()
+            .filter(|(_, at, _)| untouched.contains(at))
+            .collect();
+        assert!(opened.is_empty(), "{edit:?}: touched: {opened:?}");
+        // The control: a changed edit wrote the library.
+        if e.changed {
+            assert!(
+                events
+                    .iter()
+                    .any(|(e, at, _)| *at == lib.master && e.contains(ReadFlags::MODIFY)),
+                "{events:?}"
+            );
+        }
+    }
+    assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read(&audio).unwrap(), b"not really audio");
+}
