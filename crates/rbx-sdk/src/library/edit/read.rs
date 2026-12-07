@@ -6,9 +6,11 @@
 //! after (the raw row, the playlist entries of a track and of a playlist),
 //! and what a playlist edit reads (the tree's rows, a node's children, a
 //! playlist's entry rows, the entries' marks, the tree as the reads show
-//! it). The copy's queries run on its own read-only connection; an edit's
-//! or a delete's before and after run on upstream's writer's connection,
-//! between its writes. Every query only selects; nothing here writes.
+//! it). A My Tag edit reads a track's `djmdSongMyTag` rows and the update
+//! counter. The copy's queries run on its own read-only connection; an
+//! edit's or a delete's before and after run on upstream's writer's
+//! connection, between its writes. Every query only selects; nothing here
+//! writes.
 
 use super::model::{FieldValue, RowSnapshot, TableDump};
 use super::names::{KeyRow, LibraryKeys};
@@ -655,6 +657,72 @@ pub(crate) fn analysed(lib: &rbl_db::Library, id: &str) -> Result<i64, LibraryEr
     text(row, 0)
         .and_then(|v| v.parse::<i64>().ok())
         .ok_or_else(|| LibraryError::Internal(format!("`Analysed` of {id} is not a number")))
+}
+
+/// One `djmdSongMyTag` row (a track's membership of a My Tag), as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SongMyTag {
+    /// The row's own id.
+    pub id: String,
+    /// `MyTagID`: the tag.
+    pub tag: String,
+    /// `TrackNo`: `None` for NULL or a value that is not a number.
+    pub track_no: Option<i64>,
+    /// `rb_local_deleted = 0`, as upstream reads a live row.
+    pub live: bool,
+    pub rb_local_usn: Option<i64>,
+    pub updated_at: Option<String>,
+}
+
+/// Every `djmdSongMyTag` row of the track `id` (its id as stored, as
+/// upstream's My Tag calls match it), live and tombstoned, by row id, on any
+/// connection to the library. A failed read is an error, never "no rows".
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn song_my_tags(
+    lib: &rbl_db::Library,
+    id: &str,
+) -> Result<Vec<SongMyTag>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT), CAST(MyTagID AS TEXT), CAST(TrackNo AS TEXT), \
+                CAST((rb_local_deleted = 0) AS TEXT), CAST(rb_local_usn AS TEXT), \
+                CAST(updated_at AS TEXT) \
+         FROM djmdSongMyTag WHERE ContentID = ?1 ORDER BY ID",
+        [id],
+        6
+    )?;
+    Ok(found
+        .into_iter()
+        .map(|row| SongMyTag {
+            id: text(&row, 0).unwrap_or_default(),
+            tag: text(&row, 1).unwrap_or_default(),
+            track_no: number(row[2].as_ref()),
+            live: row[3].as_deref() == Some("1"),
+            rb_local_usn: number(row[4].as_ref()),
+            updated_at: text(&row, 5),
+        })
+        .collect())
+}
+
+/// The update counter, `agentRegistry.localUpdateCount`'s `int_1`, on any
+/// connection to the library: `None` when the row is missing or its value
+/// is not a number. Two rows is an error (upstream refuses to write then).
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn update_counter(lib: &rbl_db::Library) -> Result<Option<i64>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(int_1 AS TEXT) FROM agentRegistry WHERE registry_id = 'localUpdateCount'",
+        (),
+        1
+    )?;
+    match found.as_slice() {
+        [] => Ok(None),
+        [row] => Ok(number(row[0].as_ref())),
+        _ => Err(LibraryError::Internal(format!(
+            "{} rows of agentRegistry are the local update counter",
+            found.len()
+        ))),
+    }
 }
 
 /// The names a key edit accepts, once each, in upstream's order:

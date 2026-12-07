@@ -1,6 +1,7 @@
 //! The write checks on fixture copies, for each of `add_track`, `edit_track`,
-//! `delete_tracks` and `edit_playlist`: the database's own sidecar files (tier 1), a program
-//! running (tier 2, the process check stood in for), the override and what
+//! `delete_tracks`, `edit_my_tags` and `edit_playlist`: the database's own
+//! sidecar files (tier 1), a program running (tier 2, the process check
+//! stood in for), the override and what
 //! it never lifts, a real connection holding the copy open, and the
 //! read-back with the override. The held connection is tried in this
 //! process and in another one (this test binary run again as
@@ -29,8 +30,8 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::SystemTime;
 
 use edit_common::{
-    add_track, click_wav, delete_granted, delete_tracks, edit_granted, edit_track, library,
-    row_only, set, Lib,
+    add_track, click_wav, delete_granted, delete_tracks, edit_granted, edit_my_tags, edit_track,
+    library, row_only, set, tag_edit, Lib,
 };
 use edit_common::{create, edit_playlist, playlist_granted, rename};
 use rbx_sdk::testing::{with_apps_running, LibrarySpec, FIXTURE_PASSPHRASE};
@@ -40,6 +41,7 @@ use rbx_sdk::{
     WriteChecks,
 };
 use rbx_sdk::{EditPlaylistOptions, NewPlaylistKind, PlaylistOutcome};
+use rbx_sdk::{MyTagOp, MyTagsOutcome};
 
 /// The track the edits change.
 const TRACK: &str = "10001";
@@ -49,10 +51,27 @@ enum Write {
     Add,
     Edit,
     Delete,
+    MyTags,
     Playlist,
 }
 
-const WRITES: [Write; 4] = [Write::Add, Write::Edit, Write::Delete, Write::Playlist];
+const WRITES: [Write; 5] = [
+    Write::Add,
+    Write::Edit,
+    Write::Delete,
+    Write::MyTags,
+    Write::Playlist,
+];
+
+/// The tag a My Tag write `n` puts on the track, alone (a Replace): Peak
+/// for an odd `n`, Warm-up for an even one, so the next write is a new set.
+fn my_tag(n: u32) -> &'static str {
+    if n % 2 == 1 {
+        rbl_db::fixture::MY_TAG_PEAK
+    } else {
+        rbl_db::fixture::MY_TAG_WARM_UP
+    }
+}
 
 /// What one call gave, alike for the three.
 #[derive(Debug)]
@@ -250,6 +269,37 @@ impl Write {
                         message: r.message,
                     },
                     DeleteOutcome::Failed(f) => Got::Failed {
+                        error: f.error,
+                        changed: f.library_changed,
+                    },
+                }
+            }
+            Write::MyTags => {
+                let tag = my_tag(n);
+                let options = EditTrackOptions {
+                    access,
+                    override_write_checks: override_checks,
+                    ..edit_granted(None)
+                };
+                let edit = tag_edit(MyTagOp::Replace, &[tag]);
+                let outcome = if nothing_running {
+                    edit_my_tags(master, TRACK, &edit, &options)
+                } else {
+                    rbx_sdk::edit_my_tags(master, TRACK, &edit, &options)
+                };
+                match outcome {
+                    MyTagsOutcome::Edited(e) => {
+                        assert_eq!(e.after.len(), 1, "{e:?}");
+                        let shown = t.lib.copy().track(TRACK).unwrap().my_tags;
+                        assert_eq!(shown.len(), 1, "{shown:?}");
+                        assert_eq!(shown[0].id, tag);
+                        Got::Written(e.overridden_checks)
+                    }
+                    MyTagsOutcome::Refused(r) => Got::Refused {
+                        reason: r.reason.to_string(),
+                        message: r.message,
+                    },
+                    MyTagsOutcome::Failed(f) => Got::Failed {
                         error: f.error,
                         changed: f.library_changed,
                     },
@@ -456,9 +506,9 @@ fn a_program_running_refuses_and_the_override_writes() {
 /// sidecar files beside the copy and a program running, read-only mode,
 /// `target_unsafe` (a symlink, two hard links), the add's `share_missing`,
 /// `not_absolute`, `unsupported_format` and `already_in_library`, the
-/// edit's `not_found` and `invalid_value`, the playlist edit's `not_found`
-/// and `wrong_kind`, and a delete with no ids refuse (or fail) exactly as
-/// without it, with nothing written.
+/// edit's and the My Tag edit's `not_found` and `invalid_value`, the
+/// playlist edit's `not_found` and `wrong_kind`, and a delete with no ids
+/// refuse (or fail) exactly as without it, with nothing written.
 #[test]
 fn the_override_lifts_nothing_else() {
     let running = [RunningApp::Rbxport];
@@ -546,6 +596,23 @@ fn the_override_lifts_nothing_else() {
             rbx_sdk::edit_track(&t.lib.master, id, &edit, &options)
         }) {
             EditOutcome::Refused(r) => assert_eq!(r.reason.to_string(), want, "{}", r.message),
+            other => panic!("expected refused {want}, got {other:#?}"),
+        }
+    }
+    assert_eq!(t.master(), before, "nothing written");
+
+    // The My Tag edit's own refusals.
+    for (id, tag, want) in [
+        ("424242", rbl_db::fixture::MY_TAG_PEAK, "not_found"),
+        ("x-1", rbl_db::fixture::MY_TAG_PEAK, "not_found"),
+        (TRACK, "424242", "invalid_value"),
+        (TRACK, rbl_db::fixture::MY_TAG_CATEGORY, "invalid_value"),
+    ] {
+        let edit = tag_edit(MyTagOp::Add, &[tag]);
+        match with_apps_running(&running, || {
+            rbx_sdk::edit_my_tags(&t.lib.master, id, &edit, &options)
+        }) {
+            MyTagsOutcome::Refused(r) => assert_eq!(r.reason.to_string(), want, "{}", r.message),
             other => panic!("expected refused {want}, got {other:#?}"),
         }
     }
@@ -651,6 +718,15 @@ fn a_held_connection_refuses_and_the_override_writes_beside_it() {
                 )
                 .as_deref(),
                 Some("1")
+            ),
+            Write::MyTags => assert_eq!(
+                text(
+                    &held,
+                    "SELECT group_concat(MyTagID) FROM djmdSongMyTag \
+                     WHERE ContentID = '10001' AND rb_local_deleted = 0"
+                )
+                .as_deref(),
+                Some(my_tag(2))
             ),
             Write::Playlist => assert_eq!(
                 text(

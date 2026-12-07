@@ -32,6 +32,7 @@
 //! collection (`delete_tracks`) and editing the playlist tree
 //! (`edit_playlist`), need `write` as well; their options, outcome and
 //! read-back types need `rekordbox` only (`docs/library-edits.md`).
+//! So does the My Tag edit of one track (`edit_my_tags`).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
@@ -61,6 +62,8 @@ pub use error::{AnalyzeError, ErrorInfo, ErrorKind};
 #[cfg(feature = "rekordbox")]
 pub use error::{LibraryError, TagError};
 #[cfg(feature = "write")]
+pub use library::edit_my_tags;
+#[cfg(feature = "write")]
 pub use library::edit_playlist;
 #[cfg(feature = "write")]
 pub use library::{add_track, delete_tracks, edit_track};
@@ -88,6 +91,8 @@ pub use library::{
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
     PlaylistRefusalReason, PlaylistValue,
 };
+#[cfg(feature = "rekordbox")]
+pub use library::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
 pub use model::{
     AudioInfo, BpmGrid, FileAnalysis, FileFailure, FileOutcome, GridBeat, KeyResult, Mode,
     Provenance, StepOutcome, TempoSegment, WaveformResult,

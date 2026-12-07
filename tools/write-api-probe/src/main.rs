@@ -12,6 +12,7 @@ mod probe {
     // One `use` per item: rustc folds a braced list into a single E0432.
     use rbx_sdk::add_track;
     use rbx_sdk::delete_tracks;
+    use rbx_sdk::edit_my_tags;
     use rbx_sdk::edit_playlist;
     use rbx_sdk::edit_track;
     use rbx_sdk::swap_key;
@@ -33,6 +34,11 @@ mod probe {
         let _ = rbx_sdk::edit_track(master, "1", &edit, &edit_options);
         let delete_options = rbx_sdk::DeleteTracksOptions::default();
         let _ = rbx_sdk::delete_tracks(master, &["1".to_string()], &delete_options);
+        let my_tags = rbx_sdk::MyTagEdit {
+            op: rbx_sdk::MyTagOp::Add,
+            tags: Vec::new(),
+        };
+        let _ = rbx_sdk::edit_my_tags(master, "1", &my_tags, &edit_options);
         let change = rbx_sdk::PlaylistChange::Delete { id: "1".into() };
         let playlist_options = rbx_sdk::EditPlaylistOptions::default();
         let _ = rbx_sdk::edit_playlist(master, &change, &playlist_options);

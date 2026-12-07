@@ -3,8 +3,9 @@
 //!
 //! The types exist with the feature `rekordbox` alone, as the tag write types
 //! do: they are inert, so a consumer can build options and read outcome JSON
-//! without the write API. Only `add_track`, `edit_track` and `delete_tracks`
-//! need `write`, and `edit_playlist` (its types are under *playlists*).
+//! without the write API. Only `add_track`, `edit_track`, `edit_my_tags`,
+//! `delete_tracks` and `edit_playlist` need `write` (the playlist types are
+//! under *playlists*).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::AccessMode;
 use crate::error::ErrorInfo;
-use crate::library::model::{PlaylistKind, PlaylistRef, WriteChecks};
+use crate::library::model::{MyTagRef, PlaylistKind, PlaylistRef, WriteChecks};
 use crate::options::AnalyzeOptions;
 use crate::path_map::PathMap;
 
@@ -367,7 +368,8 @@ pub struct AnalysisFilesSummary {
     pub has_3ex: bool,
 }
 
-/// How `edit_track` runs. Start from [`Default`] and set what differs.
+/// How `edit_track` and `edit_my_tags` run. Start from [`Default`] and set
+/// what differs.
 #[derive(Clone, Default, PartialEq)]
 pub struct EditTrackOptions {
     /// `ReadOnly` (the default) refuses the call before anything is looked
@@ -626,6 +628,7 @@ pub enum EditRefusalReason {
     /// is not empty, 0 or 1 to 8, an analysis lock that is not 1, 0 or
     /// empty), or a lock edit of a track whose `Analysed` upstream's call
     /// would change beyond the lock (not NULL or a whole number 0 to 255).
+    /// For `edit_my_tags`: upstream refuses a tag id (`no My Tag <id>`).
     InvalidValue,
 }
 
@@ -670,6 +673,151 @@ pub struct EditFailure {
     pub id: String,
     pub field: EditField,
     pub value: String,
+    pub error: ErrorInfo,
+    /// True once upstream's call has started: the library copy may have
+    /// been changed and should be discarded. Any failure stops a run of
+    /// edits on the copy, either way.
+    pub library_changed: bool,
+}
+
+/// The `field` of every `edit_my_tags` outcome.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) const MY_TAGS_FIELD: &str = "my_tags";
+
+/// How `edit_my_tags` changes a track's My Tags: upstream's
+/// `MyTagOperation` (`docs/library-edits.md`, *My Tags*). The name is
+/// `snake_case`, in the JSON and on a command line ([`MyTagOp::parse`],
+/// `Display`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MyTagOp {
+    /// The track's tags become exactly the tags given; none clears them.
+    Replace,
+    /// The tags given are put on the track; the others stay.
+    Add,
+    /// The tags given are taken off the track; the others stay.
+    Remove,
+}
+
+impl MyTagOp {
+    /// Every operation, in declaration order.
+    pub const ALL: [MyTagOp; 3] = [Self::Replace, Self::Add, Self::Remove];
+
+    /// The `snake_case` name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Add => "add",
+            Self::Remove => "remove",
+        }
+    }
+
+    /// The operation of a `snake_case` name; `None` for any other name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|op| op.as_str() == name)
+    }
+}
+
+impl fmt::Display for MyTagOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A change to one track's My Tags: the operation and the tags, by id, as
+/// the catalog gives them ([`MyTag::id`](crate::library::MyTag::id)). The
+/// SDK takes ids only; naming a tag is the caller's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MyTagEdit {
+    pub op: MyTagOp,
+    /// Tag ids, given on to upstream as they are; a repeated id counts once.
+    pub tags: Vec<String>,
+}
+
+/// What one `edit_my_tags` call did. The `status` field tells the three
+/// apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MyTagsOutcome {
+    /// The track's My Tags are as asked (or already were), read back.
+    Edited(MyTagsEdited),
+    /// Declined before anything was written: the library is unchanged.
+    Refused(MyTagsRefusal),
+    /// Something went wrong; `library_changed` says whether the library copy
+    /// may have been changed.
+    Failed(MyTagsFailure),
+}
+
+/// A track's My Tags edited and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MyTagsEdited {
+    pub schema_version: u32,
+    pub id: String,
+    /// The track's title.
+    pub title: String,
+    /// Always `my_tags`.
+    pub field: String,
+    pub op: MyTagOp,
+    /// As given.
+    pub tags: Vec<String>,
+    /// Whether the track's set of tags changed. False when it already was
+    /// as asked: then upstream wrote nothing (no `djmdSongMyTag` row, and
+    /// the update counter as it was).
+    pub changed: bool,
+    /// The track's tags before and after, each once: the catalog's tags in
+    /// the catalog's order, named as `TrackDetails::my_tags` names them,
+    /// then any id the catalog does not list (a hand-edited library's), in
+    /// id order, with an empty name and category.
+    pub before: Vec<MyTagRef>,
+    pub after: Vec<MyTagRef>,
+    /// The `djmdSongMyTag` rows upstream wrote: one per membership taken
+    /// off (tombstoned) and one per tag put on. 0 when nothing changed.
+    pub rows: usize,
+    /// `FolderPath` as stored.
+    pub stored_path: String,
+    /// The library path through the path map (unchanged when no pair
+    /// matches), as the library reads give it.
+    pub local_path: String,
+    /// Whether a pair of the map matched. Absent when no map is set and
+    /// for a track with an empty library path, as in the library reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped: Option<bool>,
+    /// What the write checks found and the caller's override let through,
+    /// with what the read-back's listing found. `None` without the
+    /// override, and when they found nothing.
+    pub overridden_checks: Option<WriteChecks>,
+}
+
+/// A My Tag edit declined before anything was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MyTagsRefusal {
+    pub schema_version: u32,
+    pub id: String,
+    /// Always `my_tags`.
+    pub field: String,
+    pub op: MyTagOp,
+    /// As given.
+    pub tags: Vec<String>,
+    pub reason: EditRefusalReason,
+    pub message: String,
+}
+
+/// A My Tag edit that failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MyTagsFailure {
+    pub schema_version: u32,
+    pub id: String,
+    /// Always `my_tags`.
+    pub field: String,
+    pub op: MyTagOp,
+    /// As given.
+    pub tags: Vec<String>,
     pub error: ErrorInfo,
     /// True once upstream's call has started: the library copy may have
     /// been changed and should be discarded. Any failure stops a run of

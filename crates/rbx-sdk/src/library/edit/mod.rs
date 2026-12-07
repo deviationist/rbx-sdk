@@ -1,6 +1,6 @@
 //! Library edits: adding a track to a library copy, editing one field of a
-//! track, removing tracks from the collection and editing the playlist
-//! tree, and the read-back that checks them. The contract is
+//! track or its My Tags, removing tracks from the collection and editing
+//! the playlist tree, and the read-back that checks them. The contract is
 //! `docs/library-edits.md`; the JSON shape is `docs/json-shape.md`
 //! (*Edits*).
 //!
@@ -9,8 +9,10 @@
 //! `rekordbox`; `target` (the target guard the edits share, which writes
 //! nothing), `add` (`add_track`), `anlz_write` (the analysis files),
 //! `track_edit` (`edit_track`) and `delete` (`delete_tracks`) only with
-//! `write`, and the last four hold every write site of the edit surface,
-//! with `playlist` (`edit_playlist`, also `write`).
+//! `write`, and the last four hold every write site of the edit surface.
+//! `my_tags` (`edit_my_tags`, a track's My Tags) and `playlist`
+//! (`edit_playlist`, the playlist tree) are built only with `write` too and
+//! hold those calls' write sites.
 
 #[cfg(feature = "write")]
 mod add;
@@ -19,6 +21,8 @@ mod anlz_write;
 #[cfg(feature = "write")]
 mod delete;
 mod model;
+#[cfg(feature = "write")]
+mod my_tags;
 mod names;
 #[cfg(feature = "write")]
 mod playlist;
@@ -46,6 +50,9 @@ pub use model::{
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
     PlaylistRefusalReason, PlaylistValue,
 };
+pub use model::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
+#[cfg(feature = "write")]
+pub use my_tags::edit_my_tags;
 #[cfg(feature = "write")]
 pub use playlist::edit_playlist;
 pub use summary::summarize_analysis;

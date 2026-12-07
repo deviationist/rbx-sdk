@@ -1,6 +1,6 @@
-//! Shape lock for the edit surface (the add, edit, delete and playlist
-//! outcomes, the read-back): a hand-built value of each type serialises to exactly the
-//! fixture and round-trips. Any change here is a
+//! Shape lock for the edit surface (the add, edit, My Tag edit, delete and
+//! playlist outcomes, the read-back): a hand-built value of each type
+//! serialises to exactly the fixture and round-trips. Any change here is a
 //! deliberate fixture edit in the same PR (`docs/json-shape.md`, versioning
 //! rule). Needs the feature `rekordbox` (the types exist without `write`).
 #![cfg(feature = "rekordbox")]
@@ -22,6 +22,7 @@ use rbx_sdk::{
     DeletedPlaylist, EditedPlaylist, PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome,
     PlaylistRefusal, PlaylistRefusalReason, PlaylistValue,
 };
+use rbx_sdk::{MyTagOp, MyTagRef, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
 use serde_json::Value;
 
 const ANALYSIS: &str = "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT";
@@ -208,6 +209,60 @@ fn edited_cleared() -> Edited {
         stored_before: Some(FieldValue::Text("7".into())),
         stored_after: None,
         ..edited_unchanged()
+    }
+}
+
+fn tag(id: &str, name: &str, category: &str) -> MyTagRef {
+    MyTagRef {
+        id: id.into(),
+        name: name.into(),
+        category: category.into(),
+    }
+}
+
+/// A My Tag added through a map: the track's tags before and after, named.
+fn edited_my_tags_add() -> MyTagsEdited {
+    MyTagsEdited {
+        schema_version: EDIT_SCHEMA_VERSION,
+        id: "123456789".into(),
+        title: "click 120".into(),
+        field: "my_tags".into(),
+        op: MyTagOp::Add,
+        tags: vec!["67".into()],
+        changed: true,
+        before: vec![tag("71", "Peak", "Situation")],
+        after: vec![
+            tag("71", "Peak", "Situation"),
+            tag("67", "Warm-up", "Situation"),
+        ],
+        rows: 1,
+        stored_path: "/Volumes/Music/set/click 120.aiff".into(),
+        local_path: "/local/music/set/click 120.aiff".into(),
+        mapped: Some(true),
+        overridden_checks: None,
+    }
+}
+
+/// A tag removed that the track did not have, no map, the write checks
+/// overridden: nothing written, `mapped` absent, and a tag the catalog does
+/// not list (an empty name and category).
+fn edited_my_tags_unchanged() -> MyTagsEdited {
+    let tags = vec![tag("71", "Peak", "Situation"), tag("99", "", "")];
+    MyTagsEdited {
+        op: MyTagOp::Remove,
+        changed: false,
+        before: tags.clone(),
+        after: tags,
+        rows: 0,
+        local_path: "/Volumes/Music/set/click 120.aiff".into(),
+        mapped: None,
+        overridden_checks: Some(WriteChecks {
+            sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
+            apps_running: Vec::new(),
+            holders: Some(Vec::new()),
+            holders_error: None,
+        }),
+        ..edited_my_tags_add()
     }
 }
 
@@ -480,6 +535,62 @@ fn built() -> Value {
         assert_eq!(back, outcome, "{name} round-trips");
         out.insert(name.into(), value);
     }
+    let my_tags: Vec<(&str, MyTagsOutcome)> = vec![
+        (
+            "edited_my_tags_add",
+            MyTagsOutcome::Edited(edited_my_tags_add()),
+        ),
+        (
+            "edited_my_tags_unchanged",
+            MyTagsOutcome::Edited(edited_my_tags_unchanged()),
+        ),
+        (
+            "edit_my_tags_refused_invalid_value",
+            MyTagsOutcome::Refused(MyTagsRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: "my_tags".into(),
+                op: MyTagOp::Replace,
+                tags: vec!["67".into(), "424242".into()],
+                reason: EditRefusalReason::InvalidValue,
+                message: "no My Tag 424242".into(),
+            }),
+        ),
+        (
+            "edit_my_tags_failed_after_the_call",
+            MyTagsOutcome::Failed(MyTagsFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: "my_tags".into(),
+                op: MyTagOp::Add,
+                tags: vec!["67".into()],
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "the read-back of 123456789 shows the My Tags {} in the track's \
+                              details, not {67}"
+                        .into(),
+                },
+                library_changed: true,
+            }),
+        ),
+    ];
+    for (name, outcome) in my_tags {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: MyTagsOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let ops: Vec<Value> = MyTagOp::ALL
+        .iter()
+        .map(|op| {
+            let json = serde_json::to_value(op).unwrap();
+            assert_eq!(json, Value::from(op.as_str()));
+            assert_eq!(MyTagOp::parse(op.as_str()), Some(*op));
+            assert_eq!(op.to_string(), op.as_str());
+            json
+        })
+        .collect();
+    out.insert("edit_my_tag_ops".into(), Value::Array(ops));
     let deletes: Vec<(&str, DeleteOutcome)> = vec![
         ("deleted_mapped", DeleteOutcome::Deleted(deleted_mapped())),
         (
@@ -829,8 +940,8 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
     let mut found = 0;
     walk(&fixture, &mut found);
     // 5 add outcomes, the row snapshot, the summary, 8 edit outcomes, 4
-    // delete outcomes and 6 playlist outcomes.
-    assert_eq!(found, 25);
+    // My Tag edit outcomes, 4 delete outcomes and 6 playlist outcomes.
+    assert_eq!(found, 29);
 }
 
 /// A playlist outcome gives each operation's own fields only: `index` for

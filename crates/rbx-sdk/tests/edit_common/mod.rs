@@ -273,6 +273,38 @@ pub fn edit_failed(outcome: EditOutcome) -> EditFailure {
     }
 }
 
+/// `rbx_sdk::edit_my_tags`, nothing running (as [`add_track`]).
+pub fn edit_my_tags(
+    master: &Path,
+    id: &str,
+    edit: &rbx_sdk::MyTagEdit,
+    options: &EditTrackOptions,
+) -> rbx_sdk::MyTagsOutcome {
+    with_apps_running(&[], || rbx_sdk::edit_my_tags(master, id, edit, options))
+}
+
+/// A My Tag edit: the operation and the tag ids.
+pub fn tag_edit(op: rbx_sdk::MyTagOp, tags: &[&str]) -> rbx_sdk::MyTagEdit {
+    rbx_sdk::MyTagEdit {
+        op,
+        tags: tags.iter().map(ToString::to_string).collect(),
+    }
+}
+
+pub fn tags_edited(outcome: rbx_sdk::MyTagsOutcome) -> rbx_sdk::MyTagsEdited {
+    match outcome {
+        rbx_sdk::MyTagsOutcome::Edited(e) => e,
+        other => panic!("expected edited, got {other:#?}"),
+    }
+}
+
+pub fn tags_refused(outcome: rbx_sdk::MyTagsOutcome) -> rbx_sdk::MyTagsRefusal {
+    match outcome {
+        rbx_sdk::MyTagsOutcome::Refused(r) => r,
+        other => panic!("expected refused, got {other:#?}"),
+    }
+}
+
 /// Granted delete options with the fixture passphrase and an optional map.
 pub fn delete_granted(map: Option<&str>) -> DeleteTracksOptions {
     DeleteTracksOptions {

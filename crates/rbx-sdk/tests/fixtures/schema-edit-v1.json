@@ -316,6 +316,39 @@
       "comment",
       "analysis_lock"
     ],
+    "edit_my_tag_ops": [
+      "replace",
+      "add",
+      "remove"
+    ],
+    "edit_my_tags_failed_after_the_call": {
+      "error": {
+        "kind": "internal",
+        "message": "the read-back of 123456789 shows the My Tags {} in the track's details, not {67}"
+      },
+      "field": "my_tags",
+      "id": "123456789",
+      "library_changed": true,
+      "op": "add",
+      "schema_version": 1,
+      "status": "failed",
+      "tags": [
+        "67"
+      ]
+    },
+    "edit_my_tags_refused_invalid_value": {
+      "field": "my_tags",
+      "id": "123456789",
+      "message": "no My Tag 424242",
+      "op": "replace",
+      "reason": "invalid_value",
+      "schema_version": 1,
+      "status": "refused",
+      "tags": [
+        "67",
+        "424242"
+      ]
+    },
     "edit_refusal_reasons": [
       "read_only_mode",
       "target_unsafe",
@@ -393,6 +426,90 @@
       "stored_path": "/Volumes/Music/set/click 120.aiff",
       "title": "click 120",
       "value": "Techno"
+    },
+    "edited_my_tags_add": {
+      "after": [
+        {
+          "category": "Situation",
+          "id": "71",
+          "name": "Peak"
+        },
+        {
+          "category": "Situation",
+          "id": "67",
+          "name": "Warm-up"
+        }
+      ],
+      "before": [
+        {
+          "category": "Situation",
+          "id": "71",
+          "name": "Peak"
+        }
+      ],
+      "changed": true,
+      "field": "my_tags",
+      "id": "123456789",
+      "local_path": "/local/music/set/click 120.aiff",
+      "mapped": true,
+      "op": "add",
+      "overridden_checks": null,
+      "rows": 1,
+      "schema_version": 1,
+      "status": "edited",
+      "stored_path": "/Volumes/Music/set/click 120.aiff",
+      "tags": [
+        "67"
+      ],
+      "title": "click 120"
+    },
+    "edited_my_tags_unchanged": {
+      "after": [
+        {
+          "category": "Situation",
+          "id": "71",
+          "name": "Peak"
+        },
+        {
+          "category": "",
+          "id": "99",
+          "name": ""
+        }
+      ],
+      "before": [
+        {
+          "category": "Situation",
+          "id": "71",
+          "name": "Peak"
+        },
+        {
+          "category": "",
+          "id": "99",
+          "name": ""
+        }
+      ],
+      "changed": false,
+      "field": "my_tags",
+      "id": "123456789",
+      "local_path": "/Volumes/Music/set/click 120.aiff",
+      "op": "remove",
+      "overridden_checks": {
+        "apps_running": [],
+        "holders": [],
+        "holders_error": null,
+        "sidecars": [
+          "master.db-shm",
+          "master.db-wal"
+        ]
+      },
+      "rows": 0,
+      "schema_version": 1,
+      "status": "edited",
+      "stored_path": "/Volumes/Music/set/click 120.aiff",
+      "tags": [
+        "67"
+      ],
+      "title": "click 120"
     },
     "edited_overridden": {
       "after": "Techno",
