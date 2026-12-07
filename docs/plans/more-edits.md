@@ -3,9 +3,9 @@
 Status: proposed 2026-12-06. Cycle 1 (the analysis lock, My Tags,
 playlists): the operator's decisions recorded 2026-12-07 (*Decisions
 recorded*), released 2026-12-07 as SDK `0.11.0` and rb-cli `0.13.0`.
-Cycle 2 (artwork, Reload Tag): proposed 2026-12-07, decisions 5 to 9 open
-(*Cycle 2*, *Open decisions (cycle 2)*), for SDK `0.12.0` and rb-cli
-`0.14.0`. Cycle 3 (cues): planned. Base branch: `main`. Slug:
+Cycle 2 (artwork, Reload Tag): proposed 2026-12-07, the operator's
+decisions 5 to 9 recorded 2026-12-07 (*Decisions recorded*), for SDK
+`0.12.0` and rb-cli `0.14.0`. Cycle 3 (cues): planned. Base branch: `main`. Slug:
 `more-edits`. The follow-ups of `edit-delete-tracks.md` (*Follow-ups*, and
 the fields its decision 1 left out), surveyed together and cut into
 development cycles (`docs/releasing.md`, *Development cycles*), each one SDK
@@ -37,6 +37,11 @@ shows it, how each stays safe, and what fits one cycle.
   the call, as it refuses a colour outside 0 to 8 today; each such check is
   listed (*Chosen in this plan*) and pinned by a test that shows the crate
   would write it.
+- **Follow rbxport's app as closely as possible.** What the SDK writes, and
+  when it refuses, is what upstream's app (`src-tauri`) does around the
+  same crate call. Any departure is the operator's explicit choice and is
+  marked as such where it is planned (decision 7 is one: the image checks
+  are stricter than the app's Add Artwork).
 - **Safety.** The operator: "ensure that we don't break anything. This goes
   for our audio files and Rekordbox DB file." Every new write follows the
   pattern below (*The pattern every new write follows*). A call that writes
@@ -780,8 +785,10 @@ three playlists of five tracks; folders are made by the flow.
 Proposed 2026-12-07, after cycle 1's release (SDK `0.11.0`, rb-cli
 `0.13.0`). The cut: artwork (set and clear) and Reload Tag, in one SDK
 release (`0.12.0`) and one rb-cli release (`0.14.0`). Five choices are the
-operator's (*Open decisions (cycle 2)*, decisions 5 to 9); the plan below is
-written as each recommends, and each says what its other options change.
+operator's, decisions 5 to 9, recorded 2026-12-07 (*Decisions recorded*):
+the plan below is written as decided. Decision 7 is a marked departure from
+rbxport's app; decision 9 follows the app, against the planner's
+recommendation.
 Upstream is still read at `v1.11.0`; SDK `file:line`s in this section are
 `main` at `e01f514` (`0.11.0`), rb-cli's are `main` at `97c1a68` (`0.13.0`).
 
@@ -893,7 +900,11 @@ pub struct ArtworkImageRefusal { pub reason: ArtworkImageReason, pub message: St
 - `artwork_path` is upstream's `rbl_index::Library::artwork_path_of`
   (`crates/rbl-index/src/lib.rs:647`), the read upstream's app makes for its
   Artwork tab (`src-tauri/src/details.rs:109`).
-- **The image checks**, in this order (decision 7, as recommended):
+- **The image checks**, in this order (decision 7). **Knowingly stricter
+  than rbxport, by the operator's choice**: the app's Add Artwork
+  (`src-tauri/src/details.rs:542`) passes the chosen file straight to
+  `set_artwork_with_undo`, which checks only the extension; the SDK
+  refuses, before anything is written, files the app would file:
 
 | Reason | Refused when | Why |
 |---|---|---|
@@ -1127,7 +1138,7 @@ the SDK does about it:
   whose stored path is their local path. `rb library paths --db <copy>`
   with no map lists which library paths are files here.
 
-Decision 5 asks whether to take it at all.
+Decision 5: taken, as planned.
 
 **SDK (S10)**:
 
@@ -1153,7 +1164,6 @@ reused (`path_map` only to report `local_path`). The steps:
      `library/importable.rs:26`, upstream's `is_audio`);
    - `unreadable`: its tags cannot be read (the SDK's `tags::read_tags`,
      over upstream's read);
-   - `invalid_value`: the tag's key, by decision 9 (*The key*, below);
    - for a track with no artwork (`ImagePath` NULL or `""`): the share
      guard (`share_missing`, `target_unsafe`).
 6. Before, in the session: the track's row as stored, every column; every
@@ -1177,8 +1187,11 @@ reused (`path_map` only to report `local_path`). The steps:
       exactly upstream's edits' columns; `rb_local_usn` is above the one
       before (the title is always written);
     - every lookup row there before is as it was; rows were added only to
-      the five tables, live, each named by a value of the file's tags and
-      named by the track's row (or, for an album artist, by its new album);
+      the five lookup tables (`djmdArtist`, `djmdAlbum`, `djmdGenre`,
+      `djmdLabel`, `djmdKey`), live, each named by a value of the file's
+      tags and named by the track's row (or, for an album artist, by its new
+      album), and each listed in the outcome's `new_rows`; a new `djmdKey`
+      row is named exactly as the tag spells the key;
     - no other table moved;
     - the audio file's size, mtime and SHA-256 are as before;
     - a cover: when `ImagePath` went from none to a path, the artwork
@@ -1193,17 +1206,18 @@ reused (`path_map` only to report `local_path`). The steps:
 `updated_at`. A tag the file leaves empty leaves its column (the title
 aside, above).
 
-**The key** (decision 9). Upstream looks the tag's key up by its exact name
-and makes a row for any other (`tag_key_id`, `write.rs:6861`), where
-`add_track` never leaves a row for a key the library holds under another
-name (`fix_row`, `library/edit/add.rs:691`; `library-edits.md`, *Keys*). As
-recommended, when no live `djmdKey` row has exactly the tag's key, the SDK
-parses it (`names::parse_key`, `library/edit/names.rs:115`) and refuses
-(`invalid_value`) a key the library holds under another name
-(`LibraryKeys::row_holding`, `:235`), a name not in the library's notation
-(`LibraryKeys::name_for`, `:220`), and a tag key that is no key; the
-message gives the library's name for it. A key the library lacks, named in
-its notation, is made as upstream makes it, as an add would make it.
+**The key** (decision 9: as rbxport's app). Upstream looks the tag's key up
+by its exact name and makes a row for any other (`tag_key_id`,
+`write.rs:6861`). The app's Reload Tag (`src-tauri/src/commands.rs:4362`)
+calls `reload_tags_with_undo` with no key check of its own, so a key the
+library holds under another name (`8A` in a library that names it `Am`)
+gets a new `djmdKey` row named as the tag spells it. The SDK does the same:
+no key check, no refusal. The new row is in the outcome's `new_rows`, and
+the read-back checks it (a live row, named exactly as the tag's key, the
+one the track's `KeyID` names). This differs from `add_track`, which never
+leaves a row for a key the library holds under another name (`fix_row`,
+`library/edit/add.rs:691`; `library-edits.md`, *Keys*); the docs say so,
+and rb's dry run names the row a reload would make.
 
 **Outcome** (`status`):
 
@@ -1215,8 +1229,7 @@ its notation, is made as upstream makes it, as an add would make it.
 
 `reason`: `read_only_mode`, `not_at_rest`, `target_unsafe`, `app_running`,
 `not_found`, `share_missing`, `file_unreachable`, `unsupported_format`,
-`unreadable`, `invalid_value` (`EditRefusalReason`, which gains the new
-ones additively).
+`unreadable` (`EditRefusalReason`, which gains the new ones additively).
 
 ```json
 { "status": "reloaded", "schema_version": 1, "id": "123456789", "title": "click 120",
@@ -1279,10 +1292,10 @@ rb library reload-tags --dry-run [OPTIONS] ...   # what each reload would do; wr
   120" -> "Click (Extended)", artist "Someone" -> "Someone Else" (a new
   artist); written again: genre, year; a cover would be filed (JPEG
   600×600)`; `would reload; nothing would change (5 columns written
-  again)`; `would refuse (file_unreachable: …)`; `would refuse
-  (invalid_value: the tag's key 8A is Am in this library)`. It says what it
-  cannot know: the ids of new rows, and which album upstream picks for an
-  album name and its album artist.
+  again)`; `would refuse (file_unreachable: …)`; `key 8A: a new key row
+  "8A" (this library names the key Am)`. It says what it cannot know: the
+  ids of new rows, and which album upstream picks for an album name and its
+  album artist.
 - Text: `10001: reloaded: title: "click 120" -> "Click (Extended)"; artist:
   Someone -> Someone Else (new); 6 columns written`; `10001: reloaded,
   nothing changed (5 columns written again)`; `10001: cover filed:
@@ -1316,7 +1329,8 @@ rb library reload-tags --dry-run [OPTIONS] ...   # what each reload would do; wr
 | Artwork set | on a fixture track with no artwork and on one with: the new folder with three files, `artwork.<ext>` the image byte for byte, the small sizes 240 and 80 from a 300×100 image (cut to the middle), the old folder untouched, the image's bytes and mtime unchanged, `artwork_path` read back, every other column and table unchanged; an upper-case `.JPEG` filed as `artwork.jpeg` |
 | Artwork clear | a track with artwork: `""`, its files stay; a track with NULL and one with `""`: not called, the copy's SHA-256 unchanged |
 | Reload Tag | on a fixture track whose file is tagged (the SDK's `testing` helpers): after an `edit_track` of its title, artist and genre, the reload puts the tags back (`changes`); an artist the library lacks makes one row (`new_rows`); the same reload again changes nothing and writes the row (`changed: false`, the update number moved); a file with no title tag gives its file name; a track with no artwork whose file has a cover: filed (`written`); with no picture (`none`); with a GIF (`passed_over`); an analysed track keeps its BPM |
-| Reload refusals | a stored path that is not a file here (`file_unreachable`, the message naming the mapped path), a text file with an audio name (`unreadable`), a tag key the library holds in another notation (`invalid_value`): each with the copy's SHA-256 unchanged |
+| Reload refusals | a stored path that is not a file here (`file_unreachable`, the message naming the mapped path), a text file with an audio name (`unreadable`): each with the copy's SHA-256 unchanged |
+| Reload Tag and the key | a tag key the library holds in another notation (`8A` where it has `Am`): reloaded, one new `djmdKey` row named `8A`, the track's `KeyID` on it, the row in `new_rows`; a key the library has by that exact name: no new row |
 | The audio file | an inotify watch on the audio file and its folder through every reload test: no modify, close-write, attribute, create, delete or move event; its size, mtime and SHA-256 unchanged |
 | Write checks, in use, still opens | as in cycle 1, for `artwork` and `reload_tags` |
 | Failure | a trigger that aborts the row's update (upstream's own test does it for a reload, `crates/rbl-db/tests/writes.rs:4141`): `failed`, `library_changed: true`, `share_changed` and `share_files` naming the files upstream wrote before the row (artwork) or in its transaction (a reload's cover), which are still there |
@@ -1438,17 +1452,21 @@ copy of a real library as well as on the fixture bases:
    title from the file name when the file has no title tag, with no Undo in
    rb: an edit made in rekordbox to those fields is replaced. The dry run
    shows each change; the copy is the way back.
-5. **Always written.** A reload moves the row's update number even when
+5. **A second name for a key.** As rbxport's app, a reload makes a
+   `djmdKey` row for a key the library holds under another name (decision
+   9), which an add never leaves; rekordbox's key list then shows the key
+   twice. It is reported in `new_rows` and shown by the dry run.
+6. **Always written.** A reload moves the row's update number even when
    nothing changes, and an artwork set always makes a new folder; rekordbox
    takes the row as changed.
-6. **Images from outside.** The SDK's check and upstream's write both
+7. **Images from outside.** The SDK's check and upstream's write both
    decode the image with the `image` crate, within its default memory limit
    (an image that needs more is refused, `undecodable`); a panic in either
    is caught by the call's guard (`failed`, `internal`).
-7. **Letter case.** The guard's any-case match matters on a
+8. **Letter case.** The guard's any-case match matters on a
    case-insensitive file system; the on-demand macOS run (`releasing.md`)
    runs before the release, since the target guards change.
-8. **rekordbox is not run in this cycle either**: that it draws the artwork
+9. **rekordbox is not run in this cycle either**: that it draws the artwork
    and takes the reloaded rows rests on the writes being upstream's own and
    on the read-back. Packing an edited copy for the operator's check on the
    rekordbox machine is a follow-up.
@@ -1472,15 +1490,13 @@ may change any before its slice starts.
 | `--yes` on `rb library reload-tags` | Not needed | Upstream's app asks nothing before Reload Tag; the dry run shows each change |
 | `image` | Upstream's own line, under `rekordbox` | The tree gains no package |
 
-### Open decisions (cycle 2)
+### Decisions (cycle 2)
 
-| # | Question | Options | Recommendation |
-|---|---|---|---|
-| 5 | Take Reload Tag at all, given that it reads only the stored path | (a) Take it as planned: refused `file_unreachable` before anything is opened for writing wherever the stored path is not a file here, the message naming the path map's local path. (b) Leave it out of this cycle: artwork only (S10 and R6 dropped, `reload.sh` not built); taken up again if upstream's crate gains a call that reads the tags from a path the caller gives. | **(a)**: it is upstream's own call under the cycle-1 pattern; it works on the machine whose paths the library stores and on tracks added without a map, and elsewhere it refuses with nothing written. |
-| 6 | Orphan files after a failure (an artwork set's files, a reload's cover) | (a) Report them (`share_changed`, `share_files`) and leave them; the copy is to be discarded anyway (`library_changed: true`). (b) The SDK removes the folder it can show the call made (new since its listing, holding only upstream's file names), then reports. | **(a)**: removing files is a new kind of SDK write, with its own ways to go wrong; upstream leaves such files too, and nothing in the library points at them. |
-| 7 | Checks on the image beyond upstream's, which checks only the extension | (a) A regular file, at most 32 MiB, a signature matching the extension, and an image that decodes, as upstream checks an embedded cover. (b) The same without the decode: an image that does not decode is filed as given, without the small sizes, as upstream files it. (c) Upstream's rule and the regular-file check alone, which keeps the read from blocking. | **(a)**: the library never gets a picture rekordbox may not draw, and the read-back can expect the three files every rekordbox artwork folder holds. |
-| 8 | Delete Artwork in rb (`--set artwork=`) | (a) A clear like any field's empty value, with no `--yes`; the output says the files stay and names them. (b) The clear needs `--yes`, as upstream's app asks before it and rb has no Undo (decision 4's reason). (c) No clear in this cycle. | **(a)**: no file is lost and the old path is in the outcome, so a clear loses less than clearing a comment, which needs no `--yes`. |
-| 9 | Reload Tag and a tag key the library holds under another name | (a) As upstream: a new `djmdKey` row named as the tag spells it, reported in `new_rows`. (b) Refused first (`invalid_value`), nothing written, the message giving the library's name for the key. (c) As `add_track`: after upstream's call a second transaction points the track at the library's row and removes the one the reload made (`fix_row`'s reviewed statements). | **(b)**: no key row the add would not make, no new SQL and nothing written; (c) can follow if the refusals get in the way. |
+Decisions 5 to 9 were the operator's, recorded 2026-12-07 with the options
+they were chosen from in *Decisions recorded*: Reload Tag taken (5), orphan
+files reported and left (6), the full image check, knowingly stricter than
+rbxport (7), a plain clear (8), and the tag key as rbxport's app makes it
+(9).
 
 ### Slices (cycle 2)
 
@@ -1533,7 +1549,8 @@ Checks: fmt; clippy with and without `write`;
 Branch `feat/reload-tags`, after S9, whose artwork read-back a cover
 reuses. Agent: **`builder-deep`**: a new write surface that reads an audio
 file. Review: full. `reload_tags`, `ReloadOutcome`, the new reasons, the
-key rule (decision 9), `library/edit/reload.rs` (`[write]`), the probe,
+new `djmdKey` row checked as any new lookup row (decision 9),
+`library/edit/reload.rs` (`[write]`), the probe,
 the allowlist, the access tests; `library-edits.md` (*Reload Tag*),
 `json-shape.md`, `access.md`, README; the Makefile's test lines gain the
 new test files of S7 to S10.
@@ -1600,8 +1617,7 @@ end of cycle:  nits ──> SDK 0.12.0 (full gate, macOS run, tag) ──> rb-cl
 ```
 
 S7 and S8 can start together. R5 can start on S9's merge commit while S10
-is built. With decision 5 (b), S10 and R6 drop out and S11 builds
-`artwork.sh` alone.
+is built.
 
 ---
 
@@ -1880,7 +1896,7 @@ S3 and S4 are built.
 
 ## Decisions recorded
 
-### Operator (2026-12-07)
+### Operator, cycle 1 (2026-12-07)
 
 Each as the plan recommended.
 
@@ -1890,6 +1906,19 @@ Each as the plan recommended.
 | 2 | A typed BPM | **(a) Left out.** Upstream's app types a BPM through its grid editor (`grid::set_tempo`, `src-tauri/src/grid.rs:650`), with its own file journal and grid history: app code; the crate's field call refuses BPM (`write.rs:3926`). Not taken: (b) the BPM column alone through `set_bpm_metadata` (sketched under *A typed BPM*); (c) the crate's retime, `set_bpm`. |
 | 3 | How rb names a My Tag | **(b) By id, or by `<category>/<name>`**, resolved through the catalog before anything is written; a name that matches no tag, or two, is reported and that edit left out, exit 1; a name with a comma is given by its id. Not taken: (a) ids only; (c) names only. |
 | 4 | `--yes` on `rb library playlist remove` and `delete` | **Required**, as proposed: rb has no Undo, rekordbox and upstream's app ask before a track leaves a playlist, and a delete takes a folder's contents. Without it, exit 2 before anything is opened; `--dry-run` never needs it. As `rb library delete` (`edit-delete-tracks.md`, decision 4). |
+
+### Operator, cycle 2 (2026-12-07)
+
+5 to 8 as the plan recommended; 9 against the recommendation, to follow
+rbxport's app.
+
+| # | Question | Decision |
+|---|---|---|
+| 5 | Take Reload Tag at all, given that it reads only the stored path | **(a) Taken as planned**: refused `file_unreachable` before anything is opened for writing wherever the stored path is not a file here, the message naming the path map's local path. Not taken: (b) artwork only, Reload Tag left out of the cycle. |
+| 6 | Orphan files after a failure (an artwork set's files, a reload's cover) | **(a) Reported and left**: `share_changed` and `share_files` name them; the copy is to be discarded (`library_changed: true`). Not taken: (b) the SDK removes the folder it can show the call made. |
+| 7 | Checks on the image | **(a) The full check**: a regular file, at most 32 MiB, a signature matching the extension, and an image that decodes. **Knowingly stricter than rbxport, by the operator's choice**: the app's Add Artwork (`src-tauri/src/details.rs:542`) passes the chosen file straight to `set_artwork_with_undo`, which checks only the extension. Not taken: (b) without the decode; (c) upstream's rule and the regular-file check alone. |
+| 8 | Delete Artwork in rb (`--set artwork=`) | **(a) A plain clear**, no `--yes`; the output says the files stay and names them. Not taken: (b) `--yes` for a clear; (c) no clear in this cycle. |
+| 9 | Reload Tag and a tag key the library holds under another name | **(a) As rbxport's app**, changed from the planner's recommendation (b): the app's Reload Tag (`src-tauri/src/commands.rs:4362`) calls `reload_tags_with_undo` with no key check, so the key gets a new `djmdKey` row named as the tag spells it. The SDK does the same, reports the row in `new_rows`, and the read-back checks it; no refusal. Not taken: (b) refused first; (c) fixed after the call as `add_track` fixes it. |
 
 ## Chosen in this plan
 
@@ -1909,21 +1938,19 @@ may change any before its slice starts.
 
 Cycle 2's choices (artwork's and Reload Tag's homes, the clear, the old
 files, the two checks as reads) are in *Cycle 2*, *Chosen for cycle 2*; the
-image checks are decision 7.
+image checks are decision 7, the tag key decision 9.
 
 ## Open decisions
 
-Cycle 1: none, decisions 1 to 4 are taken (*Decisions recorded*). Cycle 2:
-decisions 5 to 9, in *Cycle 2*, *Open decisions (cycle 2)*.
+None: decisions 1 to 4 (cycle 1) and 5 to 9 (cycle 2) are taken
+(*Decisions recorded*).
 
 ## Follow-ups
 
 - Cycle 3 (cues), as planned above, with its own plan update before it
   starts.
 - After cycle 2: packing an artwork-edited or reloaded copy for the
-  operator's check on the rekordbox machine (*Risks (cycle 2)*, 8);
-  decision 9 (c), the key fixed after the reload as an add fixes it, should
-  (b)'s refusals get in the way.
+  operator's check on the rekordbox machine (*Risks (cycle 2)*, 9).
 - The *Further items*: My Tag catalog edits, playlist move, Sort Items,
   intelligent playlists, playlist artwork (cycle 2's share guard and image
   check apply to it as they are), the comment preference.
