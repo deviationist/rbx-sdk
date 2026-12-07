@@ -16,10 +16,10 @@
 
 use rbx_sdk::library::{
     AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck,
-    LibraryInfo, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure,
-    PairReport, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, RunningApp,
-    SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
-    UnmappedPrefix, WriteChecks,
+    LibraryInfo, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, MyTag,
+    MyTagCategory, MyTagRef, PairReport, PathReport, PathState, PlaylistKind, PlaylistNode,
+    PlaylistRef, RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath,
+    TrackSummary, UnmappedPrefix, WriteChecks,
 };
 use rbx_sdk::tags::AudioFormat;
 use rbx_sdk::{ErrorInfo, ErrorKind, LibraryError, LIBRARY_SCHEMA_VERSION};
@@ -141,7 +141,49 @@ fn details() -> TrackDetails {
             name: "Warm-up".into(),
             path: vec!["Sets".into(), "Warm-up".into()],
         }],
+        my_tags: vec![
+            my_tag_ref("71", "Peak", "Situation"),
+            my_tag_ref("67", "Warm-up", "Situation"),
+        ],
     }
+}
+
+fn my_tag_ref(id: &str, name: &str, category: &str) -> MyTagRef {
+    MyTagRef {
+        id: id.into(),
+        name: name.into(),
+        category: category.into(),
+    }
+}
+
+fn my_tag(id: &str, name: &str) -> MyTag {
+    MyTag {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+/// The My Tag catalog: a category whose two tags share a name (both kept,
+/// told apart by id), and an empty category.
+fn my_tag_catalog() -> Vec<MyTagCategory> {
+    vec![
+        MyTagCategory {
+            schema_version: V,
+            id: "1".into(),
+            name: "Situation".into(),
+            tags: vec![
+                my_tag("71", "Peak"),
+                my_tag("67", "Warm-up"),
+                my_tag("72", "Peak"),
+            ],
+        },
+        MyTagCategory {
+            schema_version: V,
+            id: "2".into(),
+            name: "Empty Category".into(),
+            tags: vec![],
+        },
+    ]
 }
 
 fn bare_details() -> TrackDetails {
@@ -172,6 +214,7 @@ fn bare_details() -> TrackDetails {
             active_loop: false,
         },
         playlists: vec![],
+        my_tags: vec![],
     }
 }
 
@@ -691,6 +734,13 @@ fn built() -> Value {
         colors
     );
     out.insert("colors".into(), value);
+    let catalog = my_tag_catalog();
+    let value = serde_json::to_value(&catalog).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Vec<MyTagCategory>>(value.clone()).unwrap(),
+        catalog
+    );
+    out.insert("my_tags".into(), value);
     let local = [
         (
             "local_found",
@@ -848,6 +898,7 @@ fn a_summary_without_mapped_has_the_0_2_0_keys_and_color_id() {
         "lyricist",
         "message",
         "mix_name",
+        "my_tags",
         "original_artist",
         "play_count",
         "playlists",
@@ -923,6 +974,48 @@ fn json_without_color_id_reads_as_0() {
     let read: TrackSummary = serde_json::from_value(value).unwrap();
     assert_eq!(read.color_id, 0);
     assert_eq!(read.color.as_deref(), Some("Pink"));
+}
+
+/// `my_tags` came after version 1 was set, as an additive field: track
+/// details written before it (no `my_tags` key) still read, with no My Tag,
+/// also inside the tagged outcome (a golden baseline).
+#[test]
+fn json_without_my_tags_reads_as_none() {
+    let mut value = serde_json::to_value(TrackOutcome::Found(details())).unwrap();
+    assert_eq!(value["my_tags"][1]["name"], "Warm-up");
+    value.as_object_mut().unwrap().remove("my_tags").unwrap();
+    let TrackOutcome::Found(read) = serde_json::from_value::<TrackOutcome>(value).unwrap() else {
+        panic!("a found outcome");
+    };
+    assert_eq!(
+        read,
+        TrackDetails {
+            my_tags: vec![],
+            ..details()
+        }
+    );
+}
+
+/// The catalog's and a track's My Tags: every field present, a category
+/// with no tag has an empty `tags`, a track with none an empty `my_tags`.
+#[test]
+fn my_tag_fields_are_always_present() {
+    let catalog = serde_json::to_value(my_tag_catalog()).unwrap();
+    assert_eq!(
+        catalog[1],
+        serde_json::json!({ "schema_version": V, "id": "2", "name": "Empty Category", "tags": [] })
+    );
+    assert_eq!(
+        catalog[0]["tags"][2],
+        serde_json::json!({ "id": "72", "name": "Peak" })
+    );
+    let details = serde_json::to_value(details()).unwrap();
+    assert_eq!(
+        details["my_tags"][0],
+        serde_json::json!({ "id": "71", "name": "Peak", "category": "Situation" })
+    );
+    let bare = serde_json::to_value(bare_details()).unwrap();
+    assert_eq!(bare["my_tags"], Value::Array(vec![]));
 }
 
 /// Every field of the path-check and lookup types is present in the JSON,

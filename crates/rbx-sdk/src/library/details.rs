@@ -1,10 +1,12 @@
 //! One track's details: upstream's `track_details` for the Info-panel
-//! fields, the index for the cues and the playlists the track is in.
+//! fields and the track's My Tag ids (named through the catalog,
+//! `my_tags.rs`), the index for the cues and the playlists the track is in.
 
 use std::collections::HashSet;
 
 use super::copy::LibraryCopy;
 use super::model::{CueSummary, PlaylistRef, TrackDetails};
+use super::my_tags;
 use super::open::guard;
 use super::tracks::some;
 use crate::error::LibraryError;
@@ -41,6 +43,10 @@ impl LibraryCopy {
         let Some(d) = found else {
             return Err(unknown());
         };
+        // A catalog that cannot be read names no tag, as upstream's details
+        // read gives no My Tag it cannot read (`my_tags_of`); `my_tags()`
+        // reports the error.
+        let my_tags = my_tags::refs(self.my_tag_catalog().unwrap_or_default(), &d.my_tags);
         guard("reading the track", || {
             let containing: HashSet<String> = self
                 .index
@@ -80,6 +86,7 @@ impl LibraryCopy {
                 date_created: some(&d.date_created),
                 cues: cue_summary(&self.index, row),
                 playlists,
+                my_tags,
             }
         })
     }

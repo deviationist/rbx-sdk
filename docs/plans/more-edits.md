@@ -471,16 +471,23 @@ impl LibraryCopy {
     /// their order. Upstream's `rbl_db::export_info::my_tags`.
     pub fn my_tags(&self) -> Result<Vec<MyTagCategory>, LibraryError>;
 }
-pub struct MyTagCategory { pub id: String, pub name: String, pub tags: Vec<MyTag> }
+pub struct MyTagCategory { pub schema_version: u32, pub id: String, pub name: String, pub tags: Vec<MyTag> }
 pub struct MyTag { pub id: String, pub name: String }
 
 // TrackDetails gains (additive):
 pub my_tags: Vec<MyTagRef>,     // the track's tags: { id, name, category }
 ```
 
-`TrackDetails.my_tags` comes from `rbl_index::Library::my_tag_keys`
-(`crates/rbl-index/src/lib.rs:720`) and the catalog. Two tags with one name
-stay two entries with their ids.
+`TrackDetails.my_tags` names, through the catalog, the tag ids of
+upstream's details read (`rbl_db::Library::track_details`, its `my_tags`,
+`crates/rbl-db/src/details.rs:323`, `:511`), which the SDK's details read
+already calls and upstream's app gives its Info tab: the ids as stored, the
+catalog's and the writer's. Upstream's index holds the same memberships as
+numbers, as rekordbox compares them (`rbl_index::Library::my_tag_keys`,
+`crates/rbl-index/src/lib.rs:720`); the tests compare the two. Two tags with
+one name stay two entries with their ids. `MyTagCategory` carries
+`schema_version` because rb prints it as a line of its own, as it prints a
+playlist node.
 
 **SDK write**:
 

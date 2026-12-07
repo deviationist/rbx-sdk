@@ -284,6 +284,18 @@
     "lyricist": "Lyricist",
     "message": "A message",
     "mix_name": "Extended",
+    "my_tags": [
+      {
+        "category": "Situation",
+        "id": "71",
+        "name": "Peak"
+      },
+      {
+        "category": "Situation",
+        "id": "67",
+        "name": "Warm-up"
+      }
+    ],
     "original_artist": "Original Artist",
     "play_count": 7,
     "playlists": [
@@ -413,6 +425,18 @@
     "mapped": true,
     "message": "A message",
     "mix_name": "Extended",
+    "my_tags": [
+      {
+        "category": "Situation",
+        "id": "71",
+        "name": "Peak"
+      },
+      {
+        "category": "Situation",
+        "id": "67",
+        "name": "Warm-up"
+      }
+    ],
     "original_artist": "Original Artist",
     "play_count": 7,
     "playlists": [
@@ -436,6 +460,33 @@
     "track_number": 3,
     "year": 1999
   },
+  "my_tags": [
+    {
+      "id": "1",
+      "name": "Situation",
+      "schema_version": 1,
+      "tags": [
+        {
+          "id": "71",
+          "name": "Peak"
+        },
+        {
+          "id": "67",
+          "name": "Warm-up"
+        },
+        {
+          "id": "72",
+          "name": "Peak"
+        }
+      ]
+    },
+    {
+      "id": "2",
+      "name": "Empty Category",
+      "schema_version": 1,
+      "tags": []
+    }
+  ],
   "node_folder": {
     "id": "900001",
     "kind": "folder",
@@ -849,6 +900,18 @@
     "lyricist": "Lyricist",
     "message": "A message",
     "mix_name": "Extended",
+    "my_tags": [
+      {
+        "category": "Situation",
+        "id": "71",
+        "name": "Peak"
+      },
+      {
+        "category": "Situation",
+        "id": "67",
+        "name": "Warm-up"
+      }
+    ],
     "original_artist": "Original Artist",
     "play_count": 7,
     "playlists": [
@@ -912,6 +975,7 @@
     "lyricist": null,
     "message": null,
     "mix_name": null,
+    "my_tags": [],
     "original_artist": null,
     "play_count": 0,
     "playlists": [],
@@ -967,6 +1031,7 @@
     "mapped": false,
     "message": null,
     "mix_name": null,
+    "my_tags": [],
     "original_artist": null,
     "play_count": 0,
     "playlists": [],
