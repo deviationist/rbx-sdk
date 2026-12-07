@@ -1,12 +1,15 @@
 //! `rbx-addtrack`: the dev tool the test-copy scripts (`scripts/testcopy/`)
 //! drive. It adds tracks to a working copy of a library with the SDK's
 //! `add_track`, edits and removes them with `edit_track` and `delete_tracks`
-//! (`edit.rs`), writes and reads the key in a test audio file's tag
+//! (`edit.rs`), changes a track's My Tags with `edit_my_tags` (`my_tags.rs`)
+//! and the playlist tree and a playlist's tracks with `edit_playlist`
+//! (`playlist.rs`), writes and reads the key in a test audio file's tag
 //! (`write_key`, `read_key`), reads tracks back, and checks and diffs
 //! library copies; it also makes the fixture libraries a fixture base starts
 //! from (`fixture.rs`). Never published; the plans are
-//! `docs/plans/add-track.md` and `docs/plans/edit-delete-tracks.md`, the
-//! procedure `docs/library-edits.md` (*Test copies*).
+//! `docs/plans/add-track.md`, `docs/plans/edit-delete-tracks.md` and
+//! `docs/plans/more-edits.md`, the procedure `docs/library-edits.md` (*Test
+//! copies*).
 //!
 //! Its own code reads no environment variable: every input is a flag. (Rust's
 //! standard library reads `TMPDIR`; upstream's installed-library detection
@@ -22,6 +25,8 @@ mod diff;
 mod edit;
 mod fixture;
 mod keys;
+mod my_tags;
+mod playlist;
 mod source;
 
 // The SDK's own SHA-256 (FIPS 180-4, checked against the standard's
@@ -31,7 +36,7 @@ mod source;
 #[path = "../../../crates/rbx-sdk/src/sha256.rs"]
 mod sha256;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -58,6 +63,17 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   edit         --db <file> --id <id> --set <field=value>... [--path-map <from=to;...>]
                [--passphrase-file <file>]
   delete       --db <file> [--path-map <from=to;...>] [--passphrase-file <file>] <id>...
+  my-tags      --db <file> --id <id> --op replace|add|remove [--path-map <from=to;...>]
+               [--passphrase-file <file>] <tag id>...
+  my-tags      --db <file> --list [--passphrase-file <file>]
+  playlist     --db <file> [--passphrase-file <file>] <op> ..., where <op> ... is one of
+                 list
+                 create  --name <name> [--parent <folder id>] [--folder] [--at <index from 0>]
+                 rename  --id <id> --name <name>
+                 delete  --id <id>
+                 add     --id <playlist id> [--allow-duplicates] <track id>...
+                 remove  --id <playlist id> <track id>...
+                 reorder --id <playlist id> <track id>...
   write-key    --work <working copy> --file <audio under its audio/> --key <key>
   read-key     --file <audio>
   fixture      --dir <empty folder> [--shape empty|default]
@@ -82,7 +98,26 @@ struct Args {
     settle_secs: Option<u64>,
     partial_suffixes: Option<String>,
     row_only: bool,
+    /// `--op` of `my-tags`.
+    op: Option<String>,
+    /// `--name`, `--parent` and `--at` of `playlist`.
+    name: Option<String>,
+    parent: Option<String>,
+    at: Option<usize>,
+    /// The flags without a value, but `--row-only`: `--list`, `--folder`,
+    /// `--allow-duplicates`.
+    switches: BTreeSet<String>,
     rest: Vec<String>,
+}
+
+/// The flags that take no value.
+const SWITCHES: [&str; 4] = ["--row-only", "--list", "--folder", "--allow-duplicates"];
+
+impl Args {
+    /// Whether a flag without a value was given.
+    fn on(&self, switch: &str) -> bool {
+        self.switches.contains(switch)
+    }
 }
 
 /// Which flags each command takes.
@@ -100,6 +135,24 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
         "diff" => &["--db", "--against", "--passphrase-file"],
         "edit" => &["--db", "--id", "--set", "--path-map", "--passphrase-file"],
         "delete" => &["--db", "--path-map", "--passphrase-file"],
+        "my-tags" => &[
+            "--db",
+            "--id",
+            "--op",
+            "--list",
+            "--path-map",
+            "--passphrase-file",
+        ],
+        "playlist" => &[
+            "--db",
+            "--id",
+            "--name",
+            "--parent",
+            "--folder",
+            "--at",
+            "--allow-duplicates",
+            "--passphrase-file",
+        ],
         "write-key" => &["--work", "--file", "--key"],
         "read-key" => &["--file"],
         "fixture" => &["--dir", "--shape"],
@@ -126,8 +179,12 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
         if !flags.contains(&arg.as_str()) {
             return Err(format!("{command} takes no flag `{arg}`"));
         }
-        if arg == "--row-only" {
-            args.row_only = true;
+        if SWITCHES.contains(&arg.as_str()) {
+            if arg == "--row-only" {
+                args.row_only = true;
+            } else {
+                args.switches.insert(arg.clone());
+            }
             continue;
         }
         let value = it
@@ -141,6 +198,16 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             "--work" => args.work = Some(PathBuf::from(value)),
             "--id" => args.id = Some(value),
             "--key" => args.key = Some(value),
+            "--op" => args.op = Some(value),
+            "--name" => args.name = Some(value),
+            "--parent" => args.parent = Some(value),
+            "--at" => {
+                args.at = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--at wants an index from 0, not `{value}`"))?,
+                );
+            }
             "--shape" => args.shape = Some(value),
             "--set" => args.edits.push(field_edit(&value)?),
             "--against" => args.against = Some(PathBuf::from(value)),
@@ -157,6 +224,12 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             _ => args.partial_suffixes = Some(value),
         }
     }
+    check(command, &args)?;
+    Ok(args)
+}
+
+/// What a command needs of its flags, once they are read.
+fn check(command: &str, args: &Args) -> Result<(), String> {
     match command {
         "fixture" => {
             if args.dir.is_none() {
@@ -188,12 +261,14 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
                 return Err("edit needs at least one --set <field=value>".into());
             }
         }
+        "my-tags" => my_tags::check(args)?,
+        "playlist" => playlist::check(args)?,
         _ => {}
     }
     if matches!(command, "fixture" | "write-key" | "read-key" | "edit") && !args.rest.is_empty() {
         return Err(format!("{command} takes no other argument"));
     }
-    Ok(args)
+    Ok(())
 }
 
 /// One `--set <field=value>`: a field by its `snake_case` name, and
@@ -395,6 +470,8 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
         "readback" => readback(args, &db),
         "edit" => edit::edit(args, &db),
         "delete" => edit::delete(args, &db),
+        "my-tags" => my_tags::run(args, &db),
+        "playlist" => playlist::run(args, &db),
         "write-key" => Ok(edit::tag_key_write(
             args.work.as_deref().unwrap_or(Path::new("")),
             args.file.as_deref().unwrap_or(Path::new("")),

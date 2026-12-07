@@ -3,8 +3,8 @@
 #   new-work.sh --base <name> [--label <label>]
 # Verifies the base, then makes <root>/work/<base>-<UTC stamp>[-<label>]/
 # with library/master.db (a copy of the base), library/share/PIONEER/USBANLZ,
-# audio/, returned/, reports/ and the marker .rbx-work (ready, no adds, edits
-# or deletes yet); from a fixture base (make-fixture-base.sh) also
+# audio/, returned/, reports/ and the marker .rbx-work (ready, no adds, edits,
+# deletes or playlist changes yet); from a fixture base (make-fixture-base.sh) also
 # fixture.passphrase, marked fixture=1. Prints only the working copy's path.
 # docs/library-edits.md, *Test copies*.
 set -euo pipefail
@@ -64,7 +64,7 @@ if [ "$fixture" = 1 ]; then
 fi
 sha=$(tc_sha "$WORK/library/master.db")
 tc_made "$WORK/.rbx-work"
-printf 'base=%s\nbase_sha256=%s\nfixture=%s\nstate=ready\nmaster_sha256=%s\nadds=0\nedits=0\ndeletes=0\n' \
+printf 'base=%s\nbase_sha256=%s\nfixture=%s\nstate=ready\nmaster_sha256=%s\nadds=0\nedits=0\ndeletes=0\nplaylists=0\n' \
   "$NAME" "$(tc_sha "$BASE/master.db")" "$fixture" "$sha" >"$WORK/.rbx-work"
 TC_DONE=1
 printf '%s\n' "$WORK"

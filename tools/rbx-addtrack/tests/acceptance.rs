@@ -24,10 +24,11 @@
 //! `compare-returned.sh` on it with no `--passphrase-file`.
 //!
 //! So does the end-to-end fixture flow on the populated base
-//! (`--shape default`): add (the analysed click tracks), edit, delete, each
-//! followed by the tool's `quick-check` and `readback`, then `readback` and
-//! `diff` against the base (docs/plans/edit-delete-tracks.md, *The
-//! end-to-end flow*).
+//! (`--shape default`): add (the analysed click tracks), edit (the fields,
+//! the analysis lock, My Tags), playlists, delete, each followed by the
+//! tool's `quick-check` and `readback`, then `readback` and `diff` against
+//! the base (docs/plans/edit-delete-tracks.md, *The end-to-end flow*;
+//! docs/plans/more-edits.md, *Test copies and the end-to-end flow*).
 //!
 //! Linux only. Needs `setpriv` with Landlock: without it the scripts exit 30
 //! and this test fails; it does not skip.
@@ -1162,12 +1163,15 @@ impl World {
 /// The flow the plan asks for, on the populated fixture base, all inside the
 /// sandbox: make-fixture-base `--shape default`, new-work, add.sh (the
 /// analysed click tracks, the key track, the row-only control), edit.sh (the
-/// edit set, the key tag, the in-use case), delete.sh (an added track and a
-/// base track in a playlist and a history session, then the same ids again,
-/// and the in-use case), with `quick-check` and `readback` after each; then
-/// `readback` and `diff` against the base; discard-work. Nothing outside the
-/// root is written, and no output names the live stand-in or the music
-/// folder.
+/// edit set, the key tag, the analysis lock, My Tags, the in-use case),
+/// playlist.sh (a folder, a playlist in it and one before it, two added
+/// tracks and a base track added, reordered, one removed, the playlist
+/// renamed, the refusals, the folder deleted, the in-use case), delete.sh
+/// (an added track and a base track in a playlist and a history session,
+/// then the same ids again, and the in-use case), with `quick-check` and
+/// `readback` after each; then `readback` and `diff` against the base;
+/// discard-work. Nothing outside the root is written, and no output names
+/// the live stand-in or the music folder.
 #[test]
 fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     let w = world();
@@ -1242,7 +1246,22 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
             "refusals",
             "unknown-id",
             "key-tag",
-            "key-tag-wav"
+            "key-tag-wav",
+            "lock",
+            "lock-again",
+            "unlock",
+            "lock-refusals",
+            "my-tags-add",
+            "my-tags-add-again",
+            "my-tags-replace",
+            "my-tags-add-both",
+            "my-tags-remove",
+            "my-tags-clear",
+            "my-tags-clear-again",
+            "my-tags-base",
+            "my-tags-unknown-track",
+            "my-tags-unknown-tag",
+            "my-tags-category"
         ]
     );
     let in_use = &edits["steps"][0]["outcomes"][0];
@@ -1266,13 +1285,121 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert_eq!(back[aiff]["details"]["key"], tag["write"]["key"]);
     assert_eq!(back[&base_ids[0]]["details"]["genre"], "rbx-edit Genre");
     assert_eq!(back[&base_ids[0]]["details"]["rating"], 4);
+    // The lock set and cleared again, Analysed's other bits kept; the added
+    // track's My Tags all taken off again, the base track holding both of
+    // the fixture's tags.
+    assert_eq!(back[wav]["details"]["analysis"]["locked"], false);
+    assert_eq!(back[wav]["row"]["analysed"], 105, "{:#}", back[wav]);
+    assert_eq!(back[wav]["details"]["my_tags"], serde_json::json!([]));
+    let mut tags: Vec<(&str, &str)> = back[&base_ids[0]]["details"]["my_tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["category"].as_str().unwrap(), t["name"].as_str().unwrap()))
+        .collect();
+    tags.sort_unstable();
+    assert_eq!(tags, [("Situation", "Peak"), ("Situation", "Warm-up")]);
     let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
     assert!(
         marker.contains("state=ready") && marker.contains("adds=8"),
         "{marker}"
     );
 
-    // 5. delete.sh: an added track with analysis files and a base track in a
+    // 5. playlist.sh: two added tracks and a base track (one edit.sh
+    // edited); then quick-check, the tree (the folder and both playlists
+    // gone again) and readback (every track stays).
+    let listed = [wav, aiff, base_ids[0].as_str()];
+    let mut args = vec!["--work", w_str, "--tool", TOOL];
+    args.extend(listed);
+    let out = w.script("playlist.sh", &args);
+    outputs.push(text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    let lists = json(&work.join("reports/playlist-report.json"));
+    assert_eq!(lists["ok"], true, "{lists:#}");
+    let steps: Vec<&str> = lists["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "in-use",
+            "create-folder",
+            "create-playlist",
+            "create-first",
+            "add",
+            "add-again",
+            "reorder",
+            "reorder-same",
+            "remove",
+            "remove-again",
+            "rename",
+            "rename-same",
+            "add-to-folder",
+            "create-under-playlist",
+            "unknown-track",
+            "unknown-playlist",
+            "padded-name",
+            "delete-folder",
+            "delete-again"
+        ]
+    );
+    let in_use = &lists["steps"][0]["outcome"];
+    assert_eq!(in_use["reason"], "not_at_rest", "{in_use:#}");
+    assert!(!work.join("library/master.db-journal").exists());
+    let folder_gone = &lists["steps"][17]["outcome"];
+    let nodes_gone: Vec<(&str, &str)> = folder_gone["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["kind"].as_str().unwrap(), n["name"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        nodes_gone,
+        [
+            ("folder", "rbx-playlist Folder"),
+            ("playlist", "rbx-playlist First"),
+            ("playlist", "rbx-playlist Renamed")
+        ],
+        "{folder_gone:#}"
+    );
+    assert_eq!(w.quick_check(db, pass), 48);
+    let tree = tool_json(
+        &w.sandboxed(
+            TOOL,
+            &[
+                "playlist",
+                "--db",
+                db,
+                "--passphrase-file",
+                pass,
+                "--json",
+                "list",
+            ],
+        ),
+        0,
+    );
+    let names: Vec<&str> = tree["playlists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with("rbx-playlist")),
+        "{names:?}"
+    );
+    let back = w.readback(db, pass, &listed, 0);
+    assert_eq!(back.len(), 3);
+    let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
+    assert!(
+        marker.contains("state=ready") && marker.contains("playlists=9"),
+        "{marker}"
+    );
+
+    // 6. delete.sh: an added track with analysis files and a base track in a
     // playlist and a history session (not one edit.sh edited); then
     // quick-check and readback.
     let gone_added = added
@@ -1327,7 +1454,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert!(dat.is_file(), "{}", dat.display());
     assert!(Path::new(removed["tracks"][0]["local_path"].as_str().unwrap()).is_file());
 
-    // 6. readback and diff against the base: the base's tracks and the added
+    // 7. readback and diff against the base: the base's tracks and the added
     // ones, less the two removed; every other table as the base had it, but
     // for the rows the steps may change.
     let mut live: Vec<&str> = base_ids.iter().map(String::as_str).collect();
@@ -1368,6 +1495,8 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
             "djmdGenre",
             "djmdKey",
             "djmdLabel",
+            "djmdPlaylist",
+            "djmdSongMyTag",
             "djmdSongPlaylist"
         ],
         "{diff:#}"
@@ -1417,6 +1546,57 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         .collect();
     key_rows.sort();
     assert_eq!(serde_json::json!(key_rows), accept["djmd_key_rows_made"]);
+    // The rows the steps made and took out again: playlist.sh's folder and
+    // two playlists with their entries, edit.sh's My Tag rows of the added
+    // track; the base track's two My Tags stay. No other row of these
+    // tables changed.
+    let rows_made = |table: &str| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = tables[table]["rows_added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let owner = ["ContentID", "Name"]
+                    .iter()
+                    .find_map(|c| r[*c].as_str())
+                    .unwrap();
+                (
+                    owner.to_string(),
+                    r["rb_local_deleted"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let pair = |owner: &str, deleted: &str| (owner.to_string(), deleted.to_string());
+    assert_eq!(
+        rows_made("djmdPlaylist"),
+        [
+            pair("rbx-playlist First", "1"),
+            pair("rbx-playlist Folder", "1"),
+            pair("rbx-playlist Renamed", "1")
+        ]
+    );
+    let mut tagged = vec![
+        pair(&base_ids[0], "0"),
+        pair(&base_ids[0], "0"),
+        pair(wav, "1"),
+        pair(wav, "1"),
+        pair(wav, "1"),
+    ];
+    tagged.sort();
+    assert_eq!(rows_made("djmdSongMyTag"), tagged);
+    let mut entered: Vec<(String, String)> = listed.iter().map(|id| pair(id, "1")).collect();
+    entered.sort();
+    assert_eq!(rows_made("djmdSongPlaylist"), entered);
+    for table in ["djmdPlaylist", "djmdSongMyTag"] {
+        assert_eq!(
+            tables[table]["rows_changed"],
+            serde_json::json!([]),
+            "{table}"
+        );
+    }
     // Only the entries of the one playlist the base track was in: its own,
     // tombstoned, and exactly the ones after it, each one number up.
     let entries = tables["djmdSongPlaylist"]["rows_changed"]
@@ -1461,8 +1641,9 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert_eq!(removed_at, 2, "the removed base track was second");
     assert_eq!(moved, after, "{entries:#?}");
     eprintln!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         fs::read_to_string(work.join("reports/edit-report.txt")).unwrap(),
+        fs::read_to_string(work.join("reports/playlist-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/delete-report.txt")).unwrap()
     );
 
@@ -1480,7 +1661,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         }
     }
 
-    // 7. discard-work; the base stays as made.
+    // 8. discard-work; the base stays as made.
     let out = w.script("discard-work.sh", &["--work", w_str]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(!work.exists());

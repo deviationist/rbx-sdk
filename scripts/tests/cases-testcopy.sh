@@ -88,12 +88,8 @@ if cmd == "keys":
     rows = [{"id": "1", "name": "Am", "tracks": 1}, {"id": "2", "name": "Cm", "tracks": 1}] if on("key_rows") else []
     print(json.dumps({"notation": "classic", "rows": rows, "keys": keys}))
     sys.exit(0)
-# edit and delete: with ctl/write_mode ignore_journal, a library in use is
-# not refused; refuse_and_change refuses and still changes master.db.
-# Otherwise a -journal beside the copy is refused (not_at_rest), and
-# anything else is answered without a write: edited unchanged, or every id
-# not found. With ctl/edit_answers, diff says identical and readback finds
-# every id, as edit.sh and delete.sh read them.
+# With ctl/edit_answers, diff says identical and readback finds every id,
+# as edit.sh, playlist.sh and delete.sh read them.
 if cmd == "diff" and on("edit_answers"):
     print(json.dumps({"identical": True, "tables": [], "analysis": [],
                       "tables_only_in_db": [], "tables_only_in_against": []}))
@@ -104,7 +100,22 @@ if cmd == "readback" and on("edit_answers"):
     print(json.dumps({"tracks": [{"id": i, "details": {"title": "stub"}, "row": {}} if not i.startswith("99999")
                                  else {"id": i, "error": "no such track"} for i in ids]}))
     sys.exit(0)
-if cmd in ("edit", "delete"):
+# The reads of my-tags and playlist: the catalog (empty, or with
+# ctl/my_tag_catalog one category of two tags) and an empty tree.
+if cmd == "my-tags" and "--list" in args:
+    tags = [{"id": "700002", "name": "Peak"}, {"id": "700003", "name": "Warm-up"}]
+    cats = [{"schema_version": 1, "id": "700001", "name": "Situation", "tags": tags}] if on("my_tag_catalog") else []
+    print(json.dumps({"categories": cats}))
+    sys.exit(0)
+if cmd == "playlist" and "list" in args:
+    print(json.dumps({"playlists": []}))
+    sys.exit(0)
+# edit, delete, my-tags and playlist: with ctl/write_mode ignore_journal, a
+# library in use is not refused; refuse_and_change refuses and still
+# changes master.db. Otherwise a -journal beside the copy is refused
+# (not_at_rest), and anything else is answered without a write: edited
+# unchanged, or every id not found.
+if cmd in ("edit", "delete", "my-tags", "playlist"):
     mode = open(os.path.join(ctl, "write_mode")).read().strip() if on("write_mode") else "honest"
     in_use = os.path.exists(db + "-journal") and mode != "ignore_journal"
     if os.path.exists(db + "-journal") and on("kill_in_use"):
@@ -115,6 +126,22 @@ if cmd in ("edit", "delete"):
         with open(db, "ab") as f:
             f.write(b"x")
     ids = [a for a in args[args.index("--") + 1:]] if "--" in args else []
+    refused = {"status": "refused", "reason": "not_at_rest", "message": "stub"}
+    if cmd == "my-tags":
+        asked = {"id": flag("--id"), "field": "my_tags", "op": flag("--op"), "tags": ids}
+        if in_use or mode == "refuse_and_change":
+            print(json.dumps({"outcome": dict(asked, **refused)}))
+            sys.exit(1)
+        print(json.dumps({"outcome": dict(asked, status="edited", changed=False, before=[], after=[], rows=0)}))
+        sys.exit(0)
+    if cmd == "playlist":
+        if in_use or mode == "refuse_and_change":
+            print(json.dumps({"outcome": dict(refused, op="stub")}))
+            sys.exit(1)
+        # Every change made with no row written, on one stub node.
+        node = {"id": "900001", "name": "stub", "kind": "folder", "path": ["stub"]}
+        print(json.dumps({"outcome": {"status": "edited", "op": "stub", "playlist": node, "changed": False, "rows": 0}}))
+        sys.exit(0)
     if cmd == "edit":
         sets = [args[i + 1] for i, a in enumerate(args) if a == "--set"]
         if in_use or mode == "refuse_and_change":
@@ -816,6 +843,7 @@ case_tc_new_work_counts_edits_and_deletes() {
   tc_work
   eq "$(marker edits)" 0 "no edits yet"
   eq "$(marker deletes)" 0 "no deletes yet"
+  eq "$(marker playlists)" 0 "no playlist changes yet"
 }
 
 case_tc_edit_runs_its_steps_with_snapshots_and_marks() {
@@ -835,11 +863,16 @@ case_tc_edit_runs_its_steps_with_snapshots_and_marks() {
   eq "$RC" 1 "the stub's answers are mismatches"
   has "$OUT" "in-use (1 of 1): ok" "the in-use case is refused and checked first"
   has "$OUT" "key-tag-wav" "every step runs"
+  has "$OUT" "lock-refusals" "the lock steps run"
+  has "$OUT" "my-tags-unknown-tag" "and, with no tag in the catalog, the My Tag refusal only"
+  hasnt "$OUT" "my-tags-add" "no My Tag edit without two tags"
+  has "$(cat "$TCR/stub-calls.log")" "^my-tags --db .* --list" "the catalog is read"
+  has "$(cat "$TCR/stub-calls.log")" "^edit .*--set analysis_lock=1 " "the lock is an edit"
   has "$OUT" "found mismatches" "the run fails at the end"
   eq "$(marker state)" ready "each step marks ready again"
   eq "$(marker master_sha256)" "$before" "the digest as it was"
   if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
-  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'edit-*' | wc -l)" 9 "one snapshot per step (no base track in a copy base)"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'edit-*' | wc -l)" 14 "one snapshot per step (no base track in a copy base)"
   eq "$(stat -c %a "$W/snapshots" "$W/snapshots/edit-00-in-use")" $'700\n700' "snapshot folders are 0700"
   eq "$(stat -c %a "$W/snapshots/edit-00-in-use/master.db")" 600 "and their files 0600"
   if cmp -s "$W/snapshots/edit-00-in-use/master.db" "$W/library/master.db"; then pass; else fail "the snapshot is the library"; fi
@@ -931,13 +964,115 @@ case_tc_delete_runs_its_steps_and_marks() {
   eq "$(marker state)" deleting "and leaves deleting"
 }
 
+case_tc_edit_my_tag_steps_call_my_tags() {
+  tc_world
+  tc_accepted
+  : >"$TC/ctl/my_tag_catalog"
+  tcrun edit.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "my-tags-category" "every step runs"
+  local calls
+  calls=$(grep '^my-tags ' "$TCR/stub-calls.log" | grep -v -- ' --list')
+  eq "$(wc -l <<<"$calls")" 10 "one my-tags call per My Tag step (no base track in a copy base)"
+  has "$calls" "^my-tags --db .* --id 101 --op add --path-map .* -- 700002\$" "the catalog's first tag added to the analysed WAV track"
+  has "$calls" "--op remove .* -- 700003\$" "the second removed"
+  has "$calls" "--op add .* -- 700002 700003\$" "both added"
+  has "$calls" "--op replace .* --json --\$" "a replace with no tag"
+  has "$calls" "--id 99999[0-9]* --op add" "an id no track has"
+  has "$calls" "--op replace .* -- 700001\$" "a category's id"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'edit-*' | wc -l)" 23 "one snapshot per step"
+  eq "$(marker state)" ready "each step marks ready again"
+}
+
+case_tc_playlist_runs_its_steps_and_marks() {
+  tc_world
+  tc_work
+  : >"$TC/ctl/edit_answers"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 2 "no ids is a usage error"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 2 "one id is a usage error"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 x-1
+  eq "$RC" 2 "an id that is not a number is a usage error"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10001
+  eq "$RC" 2 "an id given twice is a usage error"
+  eq "$(marker state)" ready "a usage error marks nothing"
+  local before calls
+  before=$(marker master_sha256)
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  # The stub makes nothing: every step after the in-use case is a mismatch,
+  # and the run goes on to the end.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "in-use: ok" "the in-use case is refused and checked first"
+  has "$OUT" "delete-again" "every step runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker master_sha256)" "$before" "the digest as it was"
+  eq "$(marker playlists)" 0 "no row written, none counted"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'playlist-*' | wc -l)" 19 "one snapshot per step"
+  eq "$(stat -c %a "$W/snapshots/playlist-00-in-use")" 700 "snapshot folders are 0700"
+  calls=$(grep '^playlist ' "$TCR/stub-calls.log" | grep -v ' list$')
+  has "$calls" "create --name rbx-playlist Folder --folder\$" "a folder at the top"
+  has "$calls" "create --name rbx-playlist First --parent 900001 --at 0\$" "a playlist at the first place of the folder the set made"
+  has "$calls" "add --id 900001 -- 10001 10002\$" "the tracks added to the playlist the set made"
+  has "$calls" "reorder --id 900001 -- 10002 10001\$" "and reordered"
+  has "$calls" "remove --id 900001 -- 10002\$" "the first removed"
+  has "$calls" "add --id 900001 -- 10001 999999999\$" "an add with an id no track has"
+  has "$calls" "delete --id 900001\$" "the folder deleted"
+  if [ -f "$W/reports/playlist-report.json" ] && [ -f "$W/reports/playlist-report.txt" ]; then pass; else fail "the report is written"; fi
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the playlist acceptance" "it says why"
+  # An id that is no track: the set is not made, no step runs.
+  tcrun new-work.sh --base b1 --label n
+  W=$(tail -n1 <<<"$OUT")
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 99999
+  eq "$RC" 1 "an id that is no track stops the run"; has "$OUT" "99999 is no track of this library" "it says why"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'playlist-*' | wc -l)" 0 "before any step"
+}
+
+case_tc_playlist_in_use_not_refused_or_a_refusal_that_writes() {
+  tc_world
+  tc_work
+  : >"$TC/ctl/edit_answers"
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" playlisting "the working copy stays marked playlisting"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  eq "$RC" 1 "a working copy marked playlisting is refused"; has "$OUT" "marked 'playlisting'" "it says why"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "and delete.sh refuses it too"; has "$OUT" "marked 'playlisting'" "named"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "wrote no row changed library/master.db" "it says why"
+  eq "$(marker state)" playlisting "and leaves playlisting"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  # A journal already beside the copy: refused before anything.
+  tcrun new-work.sh --base b1 --label j
+  W=$(tail -n1 <<<"$OUT")
+  : >"$W/library/master.db-journal"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  eq "$RC" 1 "a library already in use is refused"; has "$OUT" "the library is in use" "it says why"
+  eq "$(marker state)" ready "nothing was marked"
+}
+
 case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tc_world
   tc_work
   echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
   local mark
   # Each mark on its own refuses, before anything is packed.
-  for mark in edits=1 deletes=2 snapshots reports/edit-plan.json reports/delete-ids.txt; do
+  for mark in edits=1 deletes=2 playlists=3 snapshots reports/edit-plan.json reports/delete-ids.txt \
+    reports/playlist-ids.txt; do
     case $mark in
       *=*) tc_marker_set_here "${mark%%=*}" "${mark#*=}" ;;
       snapshots) mkdir "$W/snapshots" ;;
@@ -958,7 +1093,7 @@ case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tcrun pack.sh --work "$W"
   eq "$RC" 1 "a count that is not a number is refused"; has "$OUT" "edits=x, which is not a count" "named"
   # An older marker with no counts is 0: past the edit marks.
-  sed -i '/^edits=/d; /^deletes=/d' "$W/.rbx-work"
+  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d' "$W/.rbx-work"
   tcrun pack.sh --work "$W"
   hasnt "$OUT" "was edited" "a marker without counts is not refused as edited"
   hasnt "$OUT" "not a count" "nor as malformed"
@@ -985,6 +1120,13 @@ case_tc_edit_older_marker_without_counts() {
   tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
   hasnt "$OUT" "already ran" "nor a marker without a deletes= line"
   has "$OUT" "in_use: ok" "the delete runs"
+  tcrun new-work.sh --base b1 --label p
+  W=$(tail -n1 <<<"$OUT")
+  sed -i '/^playlists=/d' "$W/.rbx-work"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  hasnt "$OUT" "already ran" "nor a marker without a playlists= line"
+  has "$OUT" "in-use: ok" "the playlist set runs"
+  eq "$(marker state)" ready "and marks ready"
 }
 
 case_tc_edit_key_tag_file_must_be_under_audio() {
@@ -1124,6 +1266,240 @@ else:
 PY
 }
 
+# tc_checker_more <kind> <dir> [mutation]: as tc_checker_files, for the
+# steps the more-edits round adds: an analysis-lock edit written on no
+# change (kind lock) and a My Tag replace (my_tags), as edit.sh leaves
+# them; a playlist's track removed (playlist) and a folder deleted with a
+# folder and two playlists under it (playlist-delete), as playlist.sh
+# leaves them.
+tc_checker_more() {
+  python3 -I -B - "$@" <<'PY'
+import json, os, sys
+kind, d = sys.argv[1], sys.argv[2]
+mutation = sys.argv[3] if len(sys.argv) > 3 else ""
+os.makedirs(d, exist_ok=True)
+def w(name, value):
+    with open(os.path.join(d, name), "w") as f:
+        json.dump(value, f)
+def table(name, **parts):
+    t = {"name": name, "columns_added": [], "columns_removed": [], "rows_added": [], "rows_removed": [], "rows_changed": []}
+    t.update(parts)
+    return t
+def diff_of(*tables):
+    return {"identical": False, "tables_only_in_db": [], "tables_only_in_against": [], "analysis": [], "tables": list(tables)}
+moved = {"db": "2", "against": "1"}
+tomb = lambda: {"rb_local_deleted": {"db": "1", "against": "0"}, "rb_local_usn": moved, "updated_at": moved}
+counter = table("agentRegistry", rows_changed=[{"key": "localUpdateCount", "columns": {"int_1": moved, "updated_at": moved}}])
+share = {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"}
+after = dict(share)
+quick = {"ok": True, "quick_check": ["ok"]}
+if kind in ("lock", "my_tags"):
+    if kind == "lock":
+        step = {"index": 0, "name": "lock-again", "kind": "edit", "id": "10", "about": "the lock again",
+                "sets": [{"field": "analysis_lock", "value": "1", "expect": {"status": "edited", "changed": False}}],
+                "new_rows": {}, "identical": False}
+        o = {"status": "edited", "id": "10", "field": "analysis_lock", "value": "1", "column": "Analysed",
+             "changed": False, "before": 1, "after": 1, "stored_before": 233, "stored_after": 233, "local_path": "/x"}
+        printed = {"outcomes": [o]}
+        details = {"analysis": {"locked": True}}
+        columns = {"rb_local_usn": moved, "updated_at": moved}
+        diff = diff_of(counter, table("djmdContent", rows_changed=[{"key": "10", "row": {}, "columns": columns}]))
+        if mutation == "not-written":
+            diff = diff_of()
+            diff["identical"] = True
+        elif mutation == "other-bit":
+            o["stored_after"] = 232
+        elif mutation == "bit-clear":
+            o.update(stored_before=105, stored_after=105, before=0, after=0)
+        elif mutation == "readback":
+            details["analysis"]["locked"] = False
+        elif mutation == "analysed-column":
+            columns["Analysed"] = {"db": "105", "against": "233"}
+    else:
+        step = {"index": 0, "name": "my-tags-replace", "kind": "my_tags", "id": "10", "about": "a replace",
+                "op": "replace", "tags": ["T2"], "sets": [], "new_rows": {}, "identical": False,
+                "expect": {"status": "edited", "changed": True, "after": ["T2"]}}
+        o = {"status": "edited", "id": "10", "field": "my_tags", "op": "replace", "tags": ["T2"], "changed": True,
+             "before": [{"id": "T1", "name": "Peak", "category": "S"}],
+             "after": [{"id": "T2", "name": "Warm-up", "category": "S"}], "rows": 2}
+        printed = {"id": "10", "outcome": o}
+        details = {"my_tags": [{"id": "T2", "name": "Warm-up", "category": "S"}]}
+        made = {"ID": "s2", "MyTagID": "T2", "ContentID": "10", "TrackNo": "1", "rb_local_deleted": "0"}
+        gone = {"key": "s1", "row": {"ID": "s1", "MyTagID": "T1", "ContentID": "10", "rb_local_deleted": "1"},
+                "columns": tomb()}
+        rows = table("djmdSongMyTag", rows_added=[made], rows_changed=[gone])
+        diff = diff_of(counter, rows)
+        if mutation == "other-table":
+            diff["tables"].append(table("djmdContent", rows_changed=[{"key": "10", "row": {}, "columns": {"Commnt": moved}}]))
+        elif mutation == "catalog":
+            diff["tables"].append(table("djmdMyTag", rows_changed=[{"key": "T2", "row": {}, "columns": {"Name": moved}}]))
+        elif mutation == "other-track":
+            made["ContentID"] = "11"
+        elif mutation == "not-tombstoned":
+            del gone["columns"]["rb_local_deleted"]
+        elif mutation == "removed-row":
+            rows["rows_removed"] = [gone["row"]]
+        elif mutation == "wrong-tag":
+            made["MyTagID"] = "T3"
+        elif mutation == "rows":
+            o["rows"] = 3
+        elif mutation == "readback":
+            details["my_tags"] = [{"id": "T1"}]
+        elif mutation == "no-counter":
+            diff["tables"].remove(counter)
+    w("plan.json", {"steps": [step]})
+    w("edit-0.json", printed)
+    w("edit-0-quick.json", quick)
+    w("edit-0-readback.json", {"tracks": [{"id": "10", "details": details}]})
+    w("edit-0-diff.json", diff)
+    w("edit-0-share-before.json", share)
+    w("edit-0-share-after.json", after)
+    sys.exit(0)
+def node(i, parent, name, kind, path, tracks):
+    return {"schema_version": 1, "id": i, "parent_id": parent, "name": name, "kind": kind, "path": path,
+            "position": 1, "track_count": len(tracks), "track_ids": tracks}
+names = {"folder": "F", "playlist": "Set", "first": "First", "renamed": "Renamed"}
+back = [{"id": i, "details": {"title": i}} for i in ("10", "20", "30")]
+if kind == "playlist":
+    step = {"index": 0, "name": "remove", "kind": "remove", "about": "the first removed",
+            "expect": {"status": "edited", "changed": True, "after": ["20", "30"], "not_in_playlist": []}}
+    o = {"status": "edited", "op": "remove_tracks", "changed": True, "rows": 3, "not_in_playlist": [],
+         "playlist": {"id": "P", "name": "Set", "kind": "playlist", "path": ["F", "Set"]},
+         "before": ["10", "20", "30"], "after": ["20", "30"]}
+    before = [node("F", None, "F", "folder", ["F"], ["10", "20", "30"]),
+              node("P", "F", "Set", "playlist", ["F", "Set"], ["10", "20", "30"])]
+    later = [node("F", None, "F", "folder", ["F"], ["20", "30"]),
+             node("P", "F", "Set", "playlist", ["F", "Set"], ["20", "30"])]
+    renumber = lambda db, against: {"TrackNo": {"db": db, "against": against}, "rb_local_usn": moved, "updated_at": moved}
+    e1 = {"key": "e1", "columns": tomb(), "row": {"PlaylistID": "P", "ContentID": "10", "TrackNo": "1"}}
+    e2 = {"key": "e2", "columns": renumber("1", "2"), "row": {"PlaylistID": "P", "ContentID": "20", "TrackNo": "1"}}
+    e3 = {"key": "e3", "columns": renumber("2", "3"), "row": {"PlaylistID": "P", "ContentID": "30", "TrackNo": "2"}}
+    entries = table("djmdSongPlaylist", rows_changed=[e1, e2, e3])
+    diff = diff_of(counter, entries)
+    if mutation == "other-table":
+        diff["tables"].append(table("djmdContent", rows_changed=[{"key": "10", "row": {}, "columns": {"Title": moved}}]))
+    elif mutation == "other-playlist":
+        entries["rows_changed"].append({"key": "e9", "columns": renumber("1", "2"),
+                                        "row": {"PlaylistID": "Q", "ContentID": "40", "TrackNo": "1"}})
+    elif mutation == "misnumbered":
+        e3["row"]["TrackNo"] = "3"
+    elif mutation == "node-changed":
+        diff["tables"].append(table("djmdPlaylist", rows_changed=[{"key": "P", "row": {}, "columns": {"Name": moved}}]))
+    elif mutation == "rows":
+        o["rows"] = 4
+    elif mutation == "tree":
+        later[1]["track_ids"] = ["30", "20"]
+    elif mutation == "removed-row":
+        entries["rows_removed"] = [e1["row"]]
+    elif mutation == "track-gone":
+        back[1] = {"id": "20", "error": "no such track"}
+    elif mutation == "share":
+        after["PIONEER/USBANLZ/a/ANLZ0000.DAT"] = "12"
+else:
+    # A folder F holding a playlist P1 and a folder G that holds P2; O beside F.
+    step = {"index": 0, "name": "delete-folder", "kind": "delete", "about": "the folder deleted",
+            "expect": {"status": "edited", "changed": True}}
+    removed = [{"id": "F", "name": "F", "kind": "folder", "path": ["F"], "track_count": 0},
+               {"id": "P1", "name": "P1", "kind": "playlist", "path": ["F", "P1"], "track_count": 1},
+               {"id": "G", "name": "G", "kind": "folder", "path": ["F", "G"], "track_count": 0},
+               {"id": "P2", "name": "P2", "kind": "playlist", "path": ["F", "G", "P2"], "track_count": 1}]
+    o = {"status": "edited", "op": "delete", "changed": True, "rows": 6, "removed": removed,
+         "playlist": {"id": "F", "name": "F", "kind": "folder", "path": ["F"]}}
+    other = node("O", None, "O", "playlist", ["O"], ["10"])
+    before = [node("F", None, "F", "folder", ["F"], ["10", "20"]), node("P1", "F", "P1", "playlist", ["F", "P1"], ["10"]),
+              node("G", "F", "G", "folder", ["F", "G"], ["20"]), node("P2", "G", "P2", "playlist", ["F", "G", "P2"], ["20"]),
+              other]
+    later = [other]
+    nodes = table("djmdPlaylist", rows_changed=[{"key": n, "row": {"ID": n}, "columns": tomb()} for n in ("F", "P1", "G", "P2")])
+    e1 = {"key": "e1", "columns": tomb(), "row": {"PlaylistID": "P1", "ContentID": "10", "TrackNo": "1"}}
+    e2 = {"key": "e2", "columns": tomb(), "row": {"PlaylistID": "P2", "ContentID": "20", "TrackNo": "1"}}
+    entries = table("djmdSongPlaylist", rows_changed=[e1, e2])
+    diff = diff_of(counter, nodes, entries)
+    if mutation == "entry-left":
+        entries["rows_changed"].remove(e2)
+    elif mutation == "node-left":
+        removed.pop()
+        nodes["rows_changed"].pop()
+    elif mutation == "other-entry":
+        entries["rows_changed"].append({"key": "e9", "columns": tomb(),
+                                        "row": {"PlaylistID": "O", "ContentID": "10", "TrackNo": "1"}})
+    elif mutation == "count":
+        removed[1]["track_count"] = 2
+    elif mutation == "tree":
+        later.append(before[3])
+w("plan.json", {"ids": ["10", "20", "30"], "unknown_track": "999", "unknown_node": "998", "names": names, "steps": [step]})
+w("playlist-0.json", {"op": o["op"], "outcome": o})
+w("playlist-0-quick.json", quick)
+w("playlist-0-diff.json", diff)
+w("playlist-0-tree-before.json", {"playlists": before})
+w("playlist-0-tree-after.json", {"playlists": later})
+w("playlist-0-readback.json", {"tracks": back})
+w("playlist-0-share-before.json", share)
+w("playlist-0-share-after.json", after)
+PY
+}
+
+tc_check_run() { # <check-edit | check-playlist> <dir>
+  if [ "$1" = check-edit ]; then
+    python3 -I -B "$TCS/lib/tc.py" check-edit "$2/plan.json" 0 "$2" "$2/r.jsonl"
+  else
+    python3 -I -B "$TCS/lib/tc.py" check-playlist "$2/plan.json" 0 "$2"
+  fi
+}
+
+# tc_check_mutations <kind> <check> <mutation>:<what it must say>...: the
+# step as made passes the check; each mutation fails it with that message.
+tc_check_mutations() {
+  local kind=$1 check=$2 d="$T/chk/$1" m why out rc case
+  shift 2
+  tc_checker_more "$kind" "$d/ok"
+  out=$(tc_check_run "$check" "$d/ok" 2>&1); rc=$?
+  eq "$rc" 0 "$check passes the $kind step as made ($out)"
+  for case in "$@"; do
+    m=${case%%:*} why=${case#*:}
+    tc_checker_more "$kind" "$d/$m" "$m"
+    out=$(tc_check_run "$check" "$d/$m" 2>&1); rc=$?
+    eq "$rc" 1 "$check catches $kind $m ($out)"
+    has "$out" "$why" "and says why ($kind $m)"
+  done
+}
+
+case_tc_check_edit_catches_what_a_lock_or_my_tag_edit_may_not_change() {
+  tc_check_mutations lock check-edit \
+    "not-written:rb_local_usn did not move" "other-bit:a bit other than the lock moved" \
+    "bit-clear:does not have the lock bit set" "readback:read back analysis_lock=0, the edit says 1" \
+    "analysed-column:Analysed changed, but the edits leave it as it was"
+  tc_check_mutations my_tags check-edit \
+    "other-table:djmdContent changed: a My Tag edit may not change it" \
+    "catalog:djmdMyTag changed: a My Tag edit may not change it" \
+    "other-track:a new row that is not a live tag of track 10" \
+    "not-tombstoned:not a tag of track 10 taken off" \
+    "removed-row:rows removed (a tag taken off is tombstoned)" \
+    "wrong-tag:rows made for \['T3'\], the tags put on are \['T2'\]" \
+    "rows:rows 3, expected 1 made + 1 taken out" \
+    "readback:read back my_tags \['T1'\], the edit says \['T2'\]" \
+    "no-counter:the update counter did not move"
+}
+
+case_tc_check_playlist_catches_what_a_playlist_change_may_not_change() {
+  tc_check_mutations playlist check-playlist \
+    "other-table:djmdContent changed: a playlist change may not change it" \
+    "other-playlist:an entry of playlist Q changed" \
+    "misnumbered:track 30 is numbered 3, its place is 2" \
+    "node-changed:djmdPlaylist changed: a member edit changes no node" \
+    "rows:rows 4, the diff shows 3 entries written" \
+    "tree:the tree reads the playlist's tracks as" \
+    "removed-row:djmdSongPlaylist: rows removed" \
+    "track-gone:track 20 no longer reads back as a track" \
+    "share:the share folder changed"
+  tc_check_mutations playlist-delete check-playlist \
+    "entry-left:1 entries changed, expected the 2 of the removed playlists tombstoned" \
+    "node-left:the node and the nodes under it were \['F', 'G', 'P1', 'P2'\]" \
+    "other-entry:3 entries changed, expected the 2 of the removed playlists tombstoned" \
+    "count:the removed nodes count 3 entries, they held 2" \
+    "tree:the tree after holds \['P2'\] of the removed nodes"
+}
+
 case_tc_check_edit_catches_what_an_edit_may_not_change() {
   local d="$T/chk" m out rc
   tc_checker_files edit "$d/ok"
@@ -1180,5 +1556,10 @@ case_tc_in_use_file_removed_when_the_run_is_stopped() {
   tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
   eq "$RC" 143 "delete.sh stopped by a signal during its in-use case"
   if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "delete.sh removes the in-use file on the way out"; fi
+  tcrun new-work.sh --base b1 --label q
+  W=$(tail -n1 <<<"$OUT")
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  eq "$RC" 143 "playlist.sh stopped by a signal during its in-use case"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "playlist.sh removes the in-use file on the way out"; fi
   rm "$TC/ctl/kill_in_use"
 }
