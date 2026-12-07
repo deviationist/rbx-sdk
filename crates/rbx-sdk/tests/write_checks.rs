@@ -1,5 +1,5 @@
-//! The write checks on fixture copies, for each of `add_track`, `edit_track`
-//! and `delete_tracks`: the database's own sidecar files (tier 1), a program
+//! The write checks on fixture copies, for each of `add_track`, `edit_track`,
+//! `delete_tracks` and `edit_playlist`: the database's own sidecar files (tier 1), a program
 //! running (tier 2, the process check stood in for), the override and what
 //! it never lifts, a real connection holding the copy open, and the
 //! read-back with the override. The held connection is tried in this
@@ -32,12 +32,14 @@ use edit_common::{
     add_track, click_wav, delete_granted, delete_tracks, edit_granted, edit_track, library,
     row_only, set, Lib,
 };
+use edit_common::{create, edit_playlist, playlist_granted, rename};
 use rbx_sdk::testing::{with_apps_running, LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::{
     write_checks, AccessMode, AddOutcome, AddTrackOptions, DeleteOutcome, DeleteTracksOptions,
     EditField, EditOutcome, EditTrackOptions, ErrorInfo, Holder, LibraryError, RunningApp,
     WriteChecks,
 };
+use rbx_sdk::{EditPlaylistOptions, NewPlaylistKind, PlaylistOutcome};
 
 /// The track the edits change.
 const TRACK: &str = "10001";
@@ -47,9 +49,10 @@ enum Write {
     Add,
     Edit,
     Delete,
+    Playlist,
 }
 
-const WRITES: [Write; 3] = [Write::Add, Write::Edit, Write::Delete];
+const WRITES: [Write; 4] = [Write::Add, Write::Edit, Write::Delete, Write::Playlist];
 
 /// What one call gave, alike for the three.
 #[derive(Debug)]
@@ -252,6 +255,40 @@ impl Write {
                     },
                 }
             }
+            Write::Playlist => {
+                // A new playlist at the top each time, `w<n>`, first.
+                let name = format!("w{n}");
+                let options = EditPlaylistOptions {
+                    access,
+                    override_write_checks: override_checks,
+                    ..playlist_granted()
+                };
+                let change = create(&name, None, NewPlaylistKind::Playlist, Some(0));
+                let outcome = if nothing_running {
+                    edit_playlist(master, &change, &options)
+                } else {
+                    rbx_sdk::edit_playlist(master, &change, &options)
+                };
+                match outcome {
+                    PlaylistOutcome::Edited(e) => {
+                        assert_eq!(e.playlist.name, name);
+                        let copy = t.lib.copy();
+                        assert!(copy
+                            .playlists(false)
+                            .iter()
+                            .any(|p| p.id == e.playlist.id && p.name == name));
+                        Got::Written(e.overridden_checks)
+                    }
+                    PlaylistOutcome::Refused(r) => Got::Refused {
+                        reason: r.reason.to_string(),
+                        message: r.message,
+                    },
+                    PlaylistOutcome::Failed(f) => Got::Failed {
+                        error: f.error,
+                        changed: f.library_changed,
+                    },
+                }
+            }
         }
     }
 }
@@ -419,8 +456,9 @@ fn a_program_running_refuses_and_the_override_writes() {
 /// sidecar files beside the copy and a program running, read-only mode,
 /// `target_unsafe` (a symlink, two hard links), the add's `share_missing`,
 /// `not_absolute`, `unsupported_format` and `already_in_library`, the
-/// edit's `not_found` and `invalid_value`, and a delete with no ids refuse
-/// (or fail) exactly as without it, with nothing written.
+/// edit's `not_found` and `invalid_value`, the playlist edit's `not_found`
+/// and `wrong_kind`, and a delete with no ids refuse (or fail) exactly as
+/// without it, with nothing written.
 #[test]
 fn the_override_lifts_nothing_else() {
     let running = [RunningApp::Rbxport];
@@ -513,6 +551,33 @@ fn the_override_lifts_nothing_else() {
     }
     assert_eq!(t.master(), before, "nothing written");
 
+    // The playlist edit's own refusals.
+    let options = EditPlaylistOptions {
+        override_write_checks: true,
+        ..playlist_granted()
+    };
+    for (change, want) in [
+        (
+            create("x", Some("424242"), NewPlaylistKind::Playlist, None),
+            "not_found",
+        ),
+        (rename("x-1", "x"), "not_found"),
+        (
+            create("x", Some("900002"), NewPlaylistKind::Folder, Some(0)),
+            "wrong_kind",
+        ),
+    ] {
+        match with_apps_running(&running, || {
+            rbx_sdk::edit_playlist(&t.lib.master, &change, &options)
+        }) {
+            PlaylistOutcome::Refused(r) => {
+                assert_eq!(r.reason.to_string(), want, "{}", r.message);
+            }
+            other => panic!("expected refused {want}, got {other:#?}"),
+        }
+    }
+    assert_eq!(t.master(), before, "nothing written");
+
     // A delete with no ids.
     let options = DeleteTracksOptions {
         override_write_checks: true,
@@ -583,6 +648,15 @@ fn a_held_connection_refuses_and_the_override_writes_beside_it() {
                 text(
                     &held,
                     "SELECT CAST(rb_local_deleted AS TEXT) FROM djmdContent WHERE ID = '10001'"
+                )
+                .as_deref(),
+                Some("1")
+            ),
+            Write::Playlist => assert_eq!(
+                text(
+                    &held,
+                    "SELECT CAST(count(*) AS TEXT) FROM djmdPlaylist \
+                     WHERE Name = 'w2' AND rb_local_deleted = 0"
                 )
                 .as_deref(),
                 Some("1")

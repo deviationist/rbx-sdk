@@ -184,6 +184,8 @@ outcome (`before` and `after` as `1` or `0`, `stored_before` and
 stays 1. `changed` keeps its meaning for every earlier field (upstream
 wrote the row, with a different value); for `analysis_lock`, whose row
 upstream writes either way, it says bit 7 changed.
+The edit surface then gained the playlist outcome (`edit_playlist`,
+*Playlist outcome*): new types, so additive, and the edit version stays 1.
 
 ## Tags
 
@@ -496,8 +498,9 @@ Every field is always present.
 
 ## Edits
 
-Feature `rekordbox` for the types; `add_track`, `edit_track` and
-`delete_tracks` themselves need `write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
+Feature `rekordbox` for the types; `add_track`, `edit_track`,
+`delete_tracks` and `edit_playlist` themselves need `write`.
+`schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
 `library-edits.md`.
 
 ### Add outcome
@@ -654,6 +657,52 @@ Each track:
                "artwork_path": null,
                "playlists": [{ "id": "55", "name": "Warm-up", "path": ["Sets", "Warm-up"] }] }],
   "not_found": [], "rows": 2, "overridden_checks": null }
+```
+
+### Playlist outcome
+
+One per `edit_playlist` call; `status` is `edited`, `refused` or `failed`,
+and `op` is the change: `create`, `rename` or `delete` (the set may grow:
+the Rust enum is `#[non_exhaustive]`).
+
+| `status` | Fields |
+|---|---|
+| `edited` | below |
+| `refused` | `schema_version`, `op`, `id` (a rename's or a delete's node, as given) or `parent` (a create's, as given; absent for the top of the tree), `reason`, `message` |
+| `failed` | `schema_version`, `op`, `id` (a rename's or a delete's node, as given; for a create, the node it made when the copy holds one), `parent` (a create's, as given; absent for the top), `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy; a create at an index may have left its node, last). Any `failed` stops a run of edits on the copy |
+
+`reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`,
+`app_running`, `not_found`, `wrong_kind`, `invalid_value`. The set may grow
+(the Rust enum is `#[non_exhaustive]`).
+
+`edited`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `op` | string | `create`, `rename` or `delete` |
+| `playlist` | object | `{ id, name, kind, path }`, as the library reads give it (`kind` `folder`, `playlist` or `smart`; `path` the names from the top, this one last): the node made, the node renamed (its new name), the node deleted (as it was) |
+| `changed` | bool | the tree changed: always for a create and a delete; for a rename, whether the name differs. Upstream writes a rename's row either way, so its `rb_local_usn` moves also when this is `false` (`library-edits.md`, *Playlists*) |
+| `rows` | integer | the rows written: a create's node, and with an index each of its parent's other children; a rename's node; a delete's nodes and their track entries |
+| `index` | integer, absent | a create: where the node is among its parent's children, from 0 |
+| `before`, `after` | string, absent | a rename: the name before and after |
+| `removed` | array, absent | a delete: `{ id, name, kind, path, track_count }` for the node and every node under it, in the order of the tree, the node first. `track_count` is the track entries it held, each taken out with it (a track in it twice counts twice; a folder and an intelligent playlist hold none). The tracks stay in the collection |
+| `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders, holders_error }` (*Write checks*), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
+
+```json
+{ "status": "edited", "schema_version": 1, "op": "create",
+  "playlist": { "id": "88", "name": "Warm-up", "kind": "playlist", "path": ["Sets", "Warm-up"] },
+  "changed": true, "rows": 3, "index": 1, "overridden_checks": null }
+{ "status": "edited", "schema_version": 1, "op": "delete",
+  "playlist": { "id": "12", "name": "Sets", "kind": "folder", "path": ["Sets"] },
+  "changed": true, "rows": 5,
+  "removed": [{ "id": "12", "name": "Sets", "kind": "folder", "path": ["Sets"], "track_count": 0 },
+              { "id": "55", "name": "Warm-up", "kind": "playlist", "path": ["Sets", "Warm-up"], "track_count": 2 },
+              { "id": "57", "name": "Fast", "kind": "smart", "path": ["Sets", "Fast"], "track_count": 0 }],
+  "overridden_checks": null }
+{ "status": "failed", "schema_version": 1, "op": "create", "id": "88", "parent": "12",
+  "error": { "kind": "internal", "message": "creating the playlist: upstream refused: cyclic or excessively deep playlist tree; the copy holds the new node `88`, last under `12`, not at index 0: upstream made it, then failed to move it there (the create is partial)" },
+  "library_changed": true }
 ```
 
 ### The stored path

@@ -1,5 +1,5 @@
-//! Shape lock for the edit surface (the add, edit and delete outcomes, the
-//! read-back): a hand-built value of each type serialises to exactly the
+//! Shape lock for the edit surface (the add, edit, delete and playlist
+//! outcomes, the read-back): a hand-built value of each type serialises to exactly the
 //! fixture and round-trips. Any change here is a
 //! deliberate fixture edit in the same PR (`docs/json-shape.md`, versioning
 //! rule). Needs the feature `rekordbox` (the types exist without `write`).
@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use rbx_sdk::library::PlaylistKind;
 use rbx_sdk::library::{Holder, PlaylistRef};
 use rbx_sdk::{
     AddFailure, AddOutcome, AddRefusal, AddRefusalReason, Added, AnalysedKey, AnalysisFileSummary,
@@ -16,6 +17,10 @@ use rbx_sdk::{
     Edited, ErrorInfo, ErrorKind, FieldValue, FolderSpelling, KeyNote, KeyNoteReason,
     LibraryPathFor, PairUsed, RowSnapshot, RunningApp, SpellingNote, WriteChecks, WrittenFile,
     EDIT_SCHEMA_VERSION,
+};
+use rbx_sdk::{
+    DeletedPlaylist, EditedPlaylist, PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome,
+    PlaylistRefusal, PlaylistRefusalReason, PlaylistValue,
 };
 use serde_json::Value;
 
@@ -262,6 +267,100 @@ fn deleted_unmapped() -> Deleted {
     }
 }
 
+fn warm_up() -> EditedPlaylist {
+    EditedPlaylist {
+        id: "55".into(),
+        name: "Warm-up".into(),
+        kind: PlaylistKind::Playlist,
+        path: vec!["Sets".into(), "Warm-up".into()],
+    }
+}
+
+/// A playlist made in a folder at an index: its two siblings numbered
+/// again, so three rows.
+fn playlist_created() -> PlaylistEdited {
+    PlaylistEdited {
+        schema_version: EDIT_SCHEMA_VERSION,
+        op: PlaylistOp::Create,
+        playlist: EditedPlaylist {
+            id: "88".into(),
+            ..warm_up()
+        },
+        changed: true,
+        rows: 3,
+        index: Some(1),
+        before: None,
+        after: None,
+        removed: None,
+        overridden_checks: None,
+    }
+}
+
+/// A rename to the name the playlist had, with the write checks
+/// overridden: not changed, the row written.
+fn playlist_renamed_unchanged() -> PlaylistEdited {
+    PlaylistEdited {
+        schema_version: EDIT_SCHEMA_VERSION,
+        op: PlaylistOp::Rename,
+        playlist: warm_up(),
+        changed: false,
+        rows: 1,
+        index: None,
+        before: Some(PlaylistValue::Name("Warm-up".into())),
+        after: Some(PlaylistValue::Name("Warm-up".into())),
+        removed: None,
+        overridden_checks: Some(WriteChecks {
+            sidecars: vec!["master.db-shm".into(), "master.db-wal".into()],
+            apps_running: vec![RunningApp::RekordboxAgent],
+            holders: Some(vec![Holder {
+                pid: 4121,
+                name: "sqlitebrowser".into(),
+            }]),
+            holders_error: None,
+        }),
+    }
+}
+
+/// A folder deleted with a playlist (two entries) and an intelligent
+/// playlist under it: three nodes and two entries.
+fn playlist_deleted() -> PlaylistEdited {
+    let sets = EditedPlaylist {
+        id: "12".into(),
+        name: "Sets".into(),
+        kind: PlaylistKind::Folder,
+        path: vec!["Sets".into()],
+    };
+    let removed = |n: &EditedPlaylist, track_count| DeletedPlaylist {
+        id: n.id.clone(),
+        name: n.name.clone(),
+        kind: n.kind,
+        path: n.path.clone(),
+        track_count,
+    };
+    let fast = EditedPlaylist {
+        id: "57".into(),
+        name: "Fast".into(),
+        kind: PlaylistKind::Smart,
+        path: vec!["Sets".into(), "Fast".into()],
+    };
+    PlaylistEdited {
+        schema_version: EDIT_SCHEMA_VERSION,
+        op: PlaylistOp::Delete,
+        playlist: sets.clone(),
+        changed: true,
+        rows: 5,
+        index: None,
+        before: None,
+        after: None,
+        removed: Some(vec![
+            removed(&sets, 0),
+            removed(&warm_up(), 2),
+            removed(&fast, 0),
+        ]),
+        overridden_checks: None,
+    }
+}
+
 fn built() -> Value {
     let reasons: Vec<Value> = [
         AddRefusalReason::ReadOnlyMode,
@@ -419,6 +518,100 @@ fn built() -> Value {
         assert_eq!(back, outcome, "{name} round-trips");
         out.insert(name.into(), value);
     }
+    let playlists: Vec<(&str, PlaylistOutcome)> = vec![
+        (
+            "playlist_created",
+            PlaylistOutcome::Edited(playlist_created()),
+        ),
+        (
+            "playlist_renamed_unchanged",
+            PlaylistOutcome::Edited(playlist_renamed_unchanged()),
+        ),
+        (
+            "playlist_deleted",
+            PlaylistOutcome::Edited(playlist_deleted()),
+        ),
+        (
+            "playlist_refused_wrong_kind",
+            PlaylistOutcome::Refused(PlaylistRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                op: PlaylistOp::Create,
+                id: None,
+                parent: Some("55".into()),
+                reason: PlaylistRefusalReason::WrongKind,
+                message: "the parent `55` (`Warm-up`) is a playlist, not a folder: only a folder \
+                          holds playlists and folders, and upstream's app never puts a node in \
+                          anything else, though its crate would"
+                    .into(),
+            }),
+        ),
+        (
+            "playlist_refused_not_found",
+            PlaylistOutcome::Refused(PlaylistRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                op: PlaylistOp::Delete,
+                id: Some("424242".into()),
+                parent: None,
+                reason: PlaylistRefusalReason::NotFound,
+                message: "the playlist or folder `424242` is not a live playlist or folder: no \
+                          live node has that id"
+                    .into(),
+            }),
+        ),
+        (
+            "playlist_failed_partial_create",
+            PlaylistOutcome::Failed(PlaylistFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                op: PlaylistOp::Create,
+                id: Some("88".into()),
+                parent: Some("12".into()),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "creating the playlist: upstream refused: cyclic or excessively \
+                              deep playlist tree; the copy holds the new node `88`, last under \
+                              `12`, not at index 0: upstream made it, then failed to move it \
+                              there (the create is partial)"
+                        .into(),
+                },
+                library_changed: true,
+            }),
+        ),
+    ];
+    for (name, outcome) in playlists {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: PlaylistOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let playlist_reasons: Vec<Value> = [
+        PlaylistRefusalReason::ReadOnlyMode,
+        PlaylistRefusalReason::TargetUnsafe,
+        PlaylistRefusalReason::NotAtRest,
+        PlaylistRefusalReason::AppRunning,
+        PlaylistRefusalReason::NotFound,
+        PlaylistRefusalReason::WrongKind,
+        PlaylistRefusalReason::InvalidValue,
+    ]
+    .iter()
+    .map(|r| {
+        assert_eq!(serde_json::to_value(r).unwrap(), Value::from(r.as_str()));
+        assert_eq!(r.to_string(), r.as_str());
+        serde_json::to_value(r).unwrap()
+    })
+    .collect();
+    out.insert(
+        "playlist_refusal_reasons".into(),
+        Value::Array(playlist_reasons),
+    );
+    let playlist_ops: Vec<Value> = [PlaylistOp::Create, PlaylistOp::Rename, PlaylistOp::Delete]
+        .iter()
+        .map(|op| {
+            assert_eq!(serde_json::to_value(op).unwrap(), Value::from(op.as_str()));
+            assert_eq!(op.to_string(), op.as_str());
+            serde_json::to_value(op).unwrap()
+        })
+        .collect();
+    out.insert("playlist_ops".into(), Value::Array(playlist_ops));
     let delete_reasons: Vec<Value> = [
         DeleteRefusalReason::ReadOnlyMode,
         DeleteRefusalReason::TargetUnsafe,
@@ -635,9 +828,64 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 5 add outcomes, the row snapshot, the summary, 8 edit outcomes and 4
-    // delete outcomes.
-    assert_eq!(found, 19);
+    // 5 add outcomes, the row snapshot, the summary, 8 edit outcomes, 4
+    // delete outcomes and 6 playlist outcomes.
+    assert_eq!(found, 25);
+}
+
+/// A playlist outcome gives each operation's own fields only: `index` for
+/// a create, `before` and `after` for a rename, `removed` for a delete; an
+/// outcome without them reads with `None`. A refusal names the node or the
+/// parent as given, and neither for a create at the top.
+#[test]
+fn a_playlist_outcome_has_its_operations_fields_only() {
+    let keys = |outcome: PlaylistOutcome| -> Vec<String> {
+        let value = serde_json::to_value(outcome).unwrap();
+        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+    let common = [
+        "changed",
+        "op",
+        "overridden_checks",
+        "playlist",
+        "rows",
+        "schema_version",
+        "status",
+    ];
+    let with = |more: &[&str]| -> Vec<String> {
+        let mut all: Vec<String> = common.iter().chain(more).map(ToString::to_string).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(
+        keys(PlaylistOutcome::Edited(playlist_created())),
+        with(&["index"])
+    );
+    assert_eq!(
+        keys(PlaylistOutcome::Edited(playlist_renamed_unchanged())),
+        with(&["after", "before"])
+    );
+    assert_eq!(
+        keys(PlaylistOutcome::Edited(playlist_deleted())),
+        with(&["removed"])
+    );
+    let at_top = PlaylistOutcome::Refused(PlaylistRefusal {
+        schema_version: EDIT_SCHEMA_VERSION,
+        op: PlaylistOp::Create,
+        id: None,
+        parent: None,
+        reason: PlaylistRefusalReason::ReadOnlyMode,
+        message: "read-only".into(),
+    });
+    assert_eq!(
+        keys(at_top.clone()),
+        ["message", "op", "reason", "schema_version", "status"]
+    );
+    let back: PlaylistOutcome =
+        serde_json::from_value(serde_json::to_value(&at_top).unwrap()).unwrap();
+    assert_eq!(back, at_top);
 }
 
 /// A field name that is not an edit field parses to nothing; `mapped`

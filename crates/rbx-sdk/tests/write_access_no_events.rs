@@ -5,7 +5,12 @@
 //!
 //! Linux only (inotify), feature `write`.
 #![cfg(all(feature = "write", target_os = "linux"))]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines
+)]
 
 use std::fs;
 use std::mem::MaybeUninit;
@@ -16,6 +21,7 @@ use rbx_sdk::{
     add_track, delete_tracks, edit_track, swap_key, write_key, AddTrackOptions,
     DeleteTracksOptions, EditField, EditTrackOptions, FieldEdit, KeyWriteOptions,
 };
+use rbx_sdk::{edit_playlist, EditPlaylistOptions, NewPlaylistKind, PlaylistChange};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 fn drain(fd: &rustix::fd::OwnedFd) -> Vec<(ReadFlags, String)> {
@@ -122,6 +128,37 @@ fn write_calls_raise_no_event() {
             let _ = delete_tracks(&dir.path().join("master.db"), &ids, &options);
             for file in &files {
                 let _ = delete_tracks(file, &ids, &options);
+            }
+        }
+    }
+    // A read-only playlist edit, each change, pointed at the folder as a
+    // library and at each file.
+    for options in [
+        EditPlaylistOptions::default(),
+        EditPlaylistOptions {
+            passphrase: Some("wrong".into()),
+            override_write_checks: true,
+            ..EditPlaylistOptions::default()
+        },
+    ] {
+        for change in [
+            PlaylistChange::Create {
+                name: "New".into(),
+                parent: Some("900001".into()),
+                kind: NewPlaylistKind::Folder,
+                index: Some(0),
+            },
+            PlaylistChange::Rename {
+                id: "900002".into(),
+                name: "New".into(),
+            },
+            PlaylistChange::Delete {
+                id: "900001".into(),
+            },
+        ] {
+            let _ = edit_playlist(&dir.path().join("master.db"), &change, &options);
+            for file in &files {
+                let _ = edit_playlist(file, &change, &options);
             }
         }
     }

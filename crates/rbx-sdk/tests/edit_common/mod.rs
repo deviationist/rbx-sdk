@@ -24,6 +24,10 @@ use rbx_sdk::{
     EditOutcome, EditRefusal, EditTrackOptions, Edited, FieldEdit, LibraryCopy, LibraryOptions,
     PathMap,
 };
+use rbx_sdk::{
+    EditPlaylistOptions, NewPlaylistKind, PlaylistChange, PlaylistEdited, PlaylistFailure,
+    PlaylistOutcome, PlaylistRefusal,
+};
 
 /// A fixture library as an add takes it: `<root>/library/master.db` with
 /// `<root>/library/share/PIONEER/USBANLZ`, and an audio folder beside it.
@@ -301,6 +305,72 @@ pub fn delete_refused(outcome: DeleteOutcome) -> DeleteRefusal {
 pub fn delete_failed(outcome: DeleteOutcome) -> DeleteFailure {
     match outcome {
         DeleteOutcome::Failed(f) => f,
+        other => panic!("expected failed, got {other:#?}"),
+    }
+}
+
+/// `rbx_sdk::edit_playlist`, nothing running (as [`add_track`]).
+pub fn edit_playlist(
+    master: &Path,
+    change: &PlaylistChange,
+    options: &EditPlaylistOptions,
+) -> PlaylistOutcome {
+    with_apps_running(&[], || rbx_sdk::edit_playlist(master, change, options))
+}
+
+/// Granted playlist-edit options with the fixture passphrase.
+pub fn playlist_granted() -> EditPlaylistOptions {
+    EditPlaylistOptions {
+        access: AccessMode::ReadWrite,
+        passphrase: Some(FIXTURE_PASSPHRASE.into()),
+        ..EditPlaylistOptions::default()
+    }
+}
+
+/// A create of `kind` named `name` under `parent` (`None`: the top), at
+/// `index`.
+pub fn create(
+    name: &str,
+    parent: Option<&str>,
+    kind: NewPlaylistKind,
+    index: Option<usize>,
+) -> PlaylistChange {
+    PlaylistChange::Create {
+        name: name.into(),
+        parent: parent.map(Into::into),
+        kind,
+        index,
+    }
+}
+
+pub fn rename(id: &str, name: &str) -> PlaylistChange {
+    PlaylistChange::Rename {
+        id: id.into(),
+        name: name.into(),
+    }
+}
+
+pub fn delete(id: &str) -> PlaylistChange {
+    PlaylistChange::Delete { id: id.into() }
+}
+
+pub fn playlist_edited(outcome: PlaylistOutcome) -> PlaylistEdited {
+    match outcome {
+        PlaylistOutcome::Edited(e) => e,
+        other => panic!("expected edited, got {other:#?}"),
+    }
+}
+
+pub fn playlist_refused(outcome: PlaylistOutcome) -> PlaylistRefusal {
+    match outcome {
+        PlaylistOutcome::Refused(r) => r,
+        other => panic!("expected refused, got {other:#?}"),
+    }
+}
+
+pub fn playlist_failed(outcome: PlaylistOutcome) -> PlaylistFailure {
+    match outcome {
+        PlaylistOutcome::Failed(f) => f,
         other => panic!("expected failed, got {other:#?}"),
     }
 }

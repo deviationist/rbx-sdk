@@ -1,14 +1,16 @@
 //! Library edits: adding a track to a library copy, editing one field of a
-//! track and removing tracks from the collection, and the read-back that
-//! checks them. The contract is `docs/library-edits.md`; the JSON shape is
-//! `docs/json-shape.md` (*Edits*).
+//! track, removing tracks from the collection and editing the playlist
+//! tree, and the read-back that checks them. The contract is
+//! `docs/library-edits.md`; the JSON shape is `docs/json-shape.md`
+//! (*Edits*).
 //!
 //! The module tree: `model` (the types), `names` (key notation, spelling,
 //! duplicates), `read` and `summary` (read-only) are built with the feature
 //! `rekordbox`; `target` (the target guard the edits share, which writes
 //! nothing), `add` (`add_track`), `anlz_write` (the analysis files),
 //! `track_edit` (`edit_track`) and `delete` (`delete_tracks`) only with
-//! `write`, and the last four hold every write site of the edit surface.
+//! `write`, and the last four hold every write site of the edit surface,
+//! with `playlist` (`edit_playlist`, also `write`).
 
 #[cfg(feature = "write")]
 mod add;
@@ -18,6 +20,8 @@ mod anlz_write;
 mod delete;
 mod model;
 mod names;
+#[cfg(feature = "write")]
+mod playlist;
 pub(crate) mod read;
 mod summary;
 #[cfg(feature = "write")]
@@ -37,6 +41,13 @@ pub use model::{
     FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, TableDump,
     WrittenFile,
 };
+pub use model::{
+    DeletedPlaylist, EditPlaylistOptions, EditedPlaylist, NewPlaylistKind, PlaylistChange,
+    PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
+    PlaylistRefusalReason, PlaylistValue,
+};
+#[cfg(feature = "write")]
+pub use playlist::edit_playlist;
 pub use summary::summarize_analysis;
 #[cfg(feature = "write")]
 pub use track_edit::edit_track;

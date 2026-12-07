@@ -35,8 +35,9 @@ and their agreement with the edits in `tests/edit_track.rs` and
 `tests/library_my_tags.rs` and `src/library/my_tags.rs`.
 
 The library edits, adding a track to a library copy (`add_track`),
-editing one field of a track (`edit_track`) and removing tracks from the
-collection (`delete_tracks`), each feature `write`, and their read-back
+editing one field of a track (`edit_track`), removing tracks from the
+collection (`delete_tracks`) and editing the playlist tree
+(`edit_playlist`), each feature `write`, and their read-back
 (`LibraryCopy::row_snapshot`, `summarize_analysis`) are in
 `library-edits.md`.
 
@@ -697,10 +698,10 @@ pid; at rest they are not looked for, even with the file held open.
 
 ## Write checks
 
-What `add_track`, `edit_track` and `delete_tracks` look at before they
-write (`library-edits.md`, *The target and the write checks*), as reads a
-caller can make first, to show its user what was found before it asks
-whether to write anyway. Feature `rekordbox`; read only.
+What `add_track`, `edit_track`, `delete_tracks` and `edit_playlist` look
+at before they write (`library-edits.md`, *The target and the write
+checks*), as reads a caller can make first, to show its user what was found
+before it asks whether to write anyway. Feature `rekordbox`; read only.
 
 `write_checks(master_db)` gives `WriteChecks { sidecars, apps_running,
 holders, holders_error }`: one listing of the folder and the process check,
