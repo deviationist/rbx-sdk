@@ -93,12 +93,16 @@ track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
    removal (`delete_tracks`, feature `write`): out of every playlist, the
    files left where they are, no Undo. The fourth replaces, adds to or
    takes from a track's My Tags, by tag id, through upstream's own call
-   (`edit_my_tags`, feature `write`). The fifth edits the playlist tree,
-   one change per call through upstream's own calls (`edit_playlist`,
-   feature `write`): a playlist or folder made (in a folder, at an index or
-   last), one renamed, one deleted with everything under it, the tracks
-   left in the collection; a child under a playlist, which upstream's crate
-   would write and its app never sends, is refused. All of them run the
+   (`edit_my_tags`, feature `write`). The fifth edits the playlist tree
+   and a playlist's tracks, one change per call through upstream's own
+   calls (`edit_playlist`, feature `write`): a playlist or folder made (in
+   a folder, at an index or last), one renamed, one deleted with everything
+   under it, the tracks left in the collection; tracks added to a playlist,
+   removed from it, or put in a new order; what upstream's crate would
+   write and its app never sends (a child under a playlist, tracks under a
+   folder), and what the crate writes wrongly (a track named twice, a
+   reorder of a playlist holding a track twice), is refused. All of them
+   run the
    write checks first: they refuse while the database's own SQLite sidecar files are
    beside the copy (`not_at_rest`) or rekordbox, its agent or rbxport runs
    on the machine (`app_running`), naming the programs that have the file
@@ -256,13 +260,13 @@ read a dependency's `.cargo/config.toml`.
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`),
   editing one field of a track (`edit_track`), a track's My Tags
   (`edit_my_tags`), removing tracks from the collection (`delete_tracks`)
-  and editing the playlist tree (`edit_playlist`): the target and the write checks (the
+  and editing the playlist tree and a playlist's tracks (`edit_playlist`): the target and the write checks (the
   override, its risks, what the checks cannot see), the stored path, the
   steps,
   keys, duplicates and spelling, the field edits, the removal and what it
   leaves, the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
-  `scripts/testcopy/` and their sandbox, the fixture bases, the edit and
-  delete acceptance, the end-to-end fixture flow) and the
+  `scripts/testcopy/` and their sandbox, the fixture bases, the edit,
+  playlist and delete acceptance, the end-to-end fixture flow) and the
   operator's check on the rekordbox machine
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows

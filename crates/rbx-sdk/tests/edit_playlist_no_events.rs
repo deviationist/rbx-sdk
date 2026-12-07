@@ -5,8 +5,10 @@
 //! folder that is watched (its private temp copies are elsewhere), and the
 //! share folder (with its artwork and analysis files) and the audio files
 //! not even opened. A change refused after the writer opened the copy
-//! (`wrong_kind`, `not_found`), and a rename to the name the node has, do
-//! not modify `master.db`. Own binary on
+//! (`wrong_kind`, `not_found`, `invalid_value`), a rename to the name the
+//! node has, an add with nothing new and a remove with nothing found do
+//! not modify `master.db`; a reorder does, also of the order it has. Own
+//! binary on
 //! purpose (see `library_paths_no_open.rs`): the claim is about everything
 //! the process does while the watch is on. Keep it the only test here.
 //!
@@ -26,8 +28,8 @@ use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 
 use edit_common::{
-    create, delete, edit_playlist, library, playlist_edited, playlist_granted, playlist_refused,
-    rename,
+    add_tracks, create, delete, edit_playlist, library, playlist_edited, playlist_granted,
+    playlist_refused, remove_tracks, rename, reorder,
 };
 use rbx_sdk::testing::{ids as playlist, with_apps_running, LibrarySpec};
 use rbx_sdk::{NewPlaylistKind, PlaylistRefusalReason, RunningApp};
@@ -137,6 +139,9 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
         create("New", None, NewPlaylistKind::Playlist, Some(0)),
         rename(playlist::LOOSE, "Renamed"),
         delete(playlist::SETS),
+        add_tracks(playlist::PEAK, &["10006"], false),
+        remove_tracks(playlist::PEAK, &["10002"]),
+        reorder(playlist::PEAK, &["10002"]),
     ];
     let quiet = |what: &str, events: &[(ReadFlags, PathBuf, String)], lib_master: &Path| {
         let wrote: Vec<_> = events
@@ -223,6 +228,19 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
         (changes[1].clone(), true, true),
         // The name it has now: edited, nothing written.
         (changes[1].clone(), true, false),
+        // The members: a folder, a track held twice, a track not live,
+        // refused after the writer opened the copy.
+        (add_tracks(playlist::SETS, &["10006"], false), false, false),
+        (reorder(playlist::WARM_UP, &["10001"]), false, false),
+        (add_tracks(playlist::PEAK, &["424242"], false), false, false),
+        (changes[3].clone(), true, true),
+        // Nothing new, nothing found: edited, nothing written.
+        (changes[3].clone(), true, false),
+        (remove_tracks(playlist::PEAK, &["10011"]), true, false),
+        (changes[4].clone(), true, true),
+        // A reorder writes every entry, also of the order it has.
+        (changes[5].clone(), true, true),
+        (reorder(playlist::PEAK, &["10007"]), true, true),
         (changes[2].clone(), true, true),
         // Gone now: found nowhere, nothing written.
         (delete(playlist::SETS), false, false),

@@ -27,10 +27,11 @@ Commands:
   returned-report <diff> <report> <out>  what rekordbox kept and changed; prints the summary
   audio-sums <audio> <out>               the SHA-256 of every file under audio/
   audio-facts <file> <out>               a file's SHA-256 and its audio data's (an AIFF's chunks but ID3)
-  edit-plan <accept-report> <keys> <base.json or -> <audio> <out>
+  edit-plan <accept-report> <keys> <my-tags> <base.json or -> <audio> <out>
                                          the edit acceptance set (edit.sh) and its expectations
   edit-steps <plan>                      <index> TAB <name> TAB <kind> TAB <id> per step
-  edit-args <plan> <index>               the step's --set values, one per line
+  edit-args <plan> <index>               the step's --set values, one per line; for a My Tag step
+                                         its operation, then its tag ids
   key-tag <plan> <index> <outcome>       <local path> TAB <key> for the step's key tag write
   check-edit <plan> <index> <reports> <results>
                                          one step against its expectations; exit 1 on a mismatch
@@ -41,6 +42,15 @@ Commands:
                                          one delete step against its expectations; exit 1 on a mismatch
   delete-report <ids> <results> <sums-before> <sums-after> <report> <summary> <work> <commit>
                                          the delete report; exit 1 on any mismatch
+  playlist-plan <ids> <tree> <readback> <out>
+                                         the playlist acceptance set (playlist.sh) and its expectations
+  playlist-steps <plan>                  <index> TAB <name> TAB <kind> per step
+  playlist-args <plan> <index> <reports> the step's `playlist` arguments, one per line
+  playlist-status <outcome>              <status> TAB <rows written> of a playlist change
+  check-playlist <plan> <index> <reports>
+                                         one step against its expectations; exit 1 on a mismatch
+  playlist-report <plan> <results> <sums-before> <sums-after> <report> <summary> <work> <commit>
+                                         the playlist report; exit 1 on any mismatch
 """
 import hashlib
 import json
@@ -726,6 +736,50 @@ LOOKUP_TABLES = sorted(set(REFERENCE_TABLES.values()))
 # What an edit may change): the row's update number and time, the counter.
 ROW_BOOKKEEPING = ("rb_local_usn", "updated_at")
 COUNTER = ("agentRegistry", "localUpdateCount", ("int_1", "updated_at"))
+# The analysis lock: bit 7 of Analysed. Its row is written also when the
+# lock stays as it was (docs/library-edits.md, Editing a field).
+LOCK_FIELD = "analysis_lock"
+LOCK_BIT = 0x80
+# A row taken out: it stays, flagged.
+TOMBSTONE = {"rb_local_deleted", "rb_local_usn", "updated_at"}
+
+
+def counter_problems(tables):
+    """The update counter moved, and only it, in its table."""
+    counter = tables.get(COUNTER[0])
+    if counter is None:
+        return ["the update counter did not move"]
+    changed = counter.get("rows_changed", [])
+    if counter.get("rows_added") or counter.get("rows_removed") or [c["key"] for c in changed] != [COUNTER[1]]:
+        return [f"agentRegistry: more than its {COUNTER[1]} row changed"]
+    if set(changed[0]["columns"]) - set(COUNTER[2]):
+        return [f"agentRegistry: {sorted(changed[0]['columns'])} changed"]
+    return []
+
+
+def shape_problems(diff, allowed, what):
+    """What every write's diff must hold: the same tables with the same
+    columns, the analysis files as they were, and no table but `allowed`."""
+    problems = []
+    for side in ("tables_only_in_db", "tables_only_in_against"):
+        if diff.get(side):
+            problems.append(f"{side}: {diff[side]}")
+    for a in diff.get("analysis", []):
+        if a["path"]["db"] != a["path"]["against"] or not all(f["same"] for f in a["files"]):
+            problems.append(f"the analysis files of track {a['id']} changed")
+    for t in diff["tables"]:
+        if t["columns_added"] or t["columns_removed"]:
+            problems.append(f"{t['name']}: columns added {t['columns_added']}, removed {t['columns_removed']}")
+        if t["name"] not in allowed:
+            problems.append(f"{t['name']} changed: {what} may not change it")
+    return problems
+
+
+def tombstoned(c):
+    """Whether a changed row is one taken out: only the flag, 0 to 1, and
+    the bookkeeping moved."""
+    flag = c["columns"].get("rb_local_deleted") or {}
+    return set(c["columns"]) == TOMBSTONE and flag.get("db") == "1" and flag.get("against") == "0"
 
 
 def sha_file(path):
@@ -776,12 +830,13 @@ def one_line(value):
     return value
 
 
-def cmd_edit_plan(report_path, keys_path, base_json_path, audio, out):
+def cmd_edit_plan(report_path, keys_path, my_tags_path, base_json_path, audio, out):
     """The edit acceptance set (docs/library-edits.md, edit.sh), from add.sh's
-    report, the library's keys now, and a fixture base's record (its first
-    track; `-` for a copy base, whose tracks are not listed anywhere). Every
-    value is chosen so its outcome is known in advance."""
+    report, the library's keys and My Tag catalog now, and a fixture base's
+    record (its first track; `-` for a copy base, whose tracks are not listed
+    anywhere). Every value is chosen so its outcome is known in advance."""
     report, keys = load(report_path), load(keys_path)
+    categories = load_opt(my_tags_path).get("categories") or []
     if not report.get("ok"):
         die("the add acceptance did not pass (reports/accept-report.json): run edit.sh after a passing add.sh")
     tracks = report.get("tracks", [])
@@ -882,7 +937,57 @@ def cmd_edit_plan(report_path, keys_path, base_json_path, audio, out):
         {"name": "key-tag-wav", "kind": "key_tag", "id": wav["id"],
          "about": "a key edit on a WAV track: its file is passed over (unsupported), unchanged",
          "sets": [edit("key", rows[0], changed=True)], "tag": {"status": "unsupported", "file": wav["local_path"]}},
+        # The analysis lock: one bit of Analysed, and the row written also
+        # when the lock stays (upstream writes it either way).
+        {"name": "lock", "kind": "edit", "id": wav["id"],
+         "about": "the analysis lock set: bit 7 of Analysed, its other bits kept",
+         "sets": [edit("analysis_lock", "1", changed=True)]},
+        {"name": "lock-again", "kind": "edit", "id": wav["id"],
+         "about": "the lock set again: unchanged, and the row written all the same",
+         "sets": [edit("analysis_lock", "1", changed=False)]},
+        {"name": "unlock", "kind": "edit", "id": wav["id"],
+         "about": "the lock cleared with the empty value",
+         "sets": [edit("analysis_lock", "", changed=True)]},
+        {"name": "lock-refusals", "kind": "edit", "id": wav["id"],
+         "about": "values that name no lock state: nothing written",
+         "sets": [refused("analysis_lock", "2"), refused("analysis_lock", "yes")], "identical": True},
     ]
+    # My Tags, by the ids the catalog gives. The set needs two tags; a
+    # library with fewer gets the refusal of an unknown tag only.
+    tag_ids = [t["id"] for c in categories for t in c.get("tags", [])]
+    taken = set(tag_ids) | {c["id"] for c in categories}
+    unknown_tag = next(str(n) for n in range(999_999_999, 0, -1) if str(n) not in taken)
+
+    def tags(name, op, ids, about, track=None, after=None, changed=None, reason=None):
+        expect = {"status": "refused", "reason": reason} if reason else \
+            {"status": "edited", "changed": changed, "after": after}
+        return {"name": name, "kind": "my_tags", "id": track or wav["id"], "about": about, "op": op,
+                "tags": [one_line(t) for t in ids], "sets": [], "expect": expect,
+                "identical": bool(reason) or not changed}
+
+    if len(tag_ids) >= 2:
+        one, two = tag_ids[:2]
+        steps += [
+            tags("my-tags-add", "add", [one], "a tag put on a track that has none", after=[one], changed=True),
+            tags("my-tags-add-again", "add", [one], "the same tag again: nothing written", after=[one], changed=False),
+            tags("my-tags-replace", "replace", [two], "the track's tags replaced: the first off, the second on",
+                 after=[two], changed=True),
+            tags("my-tags-add-both", "add", [one, two], "both added: the first on again, the second passed over",
+                 after=[one, two], changed=True),
+            tags("my-tags-remove", "remove", [two], "one tag taken off", after=[one], changed=True),
+            tags("my-tags-clear", "replace", [], "a replace with no tags: the track has none", after=[], changed=True),
+            tags("my-tags-clear-again", "replace", [], "the same again: nothing written", after=[], changed=False),
+        ]
+        if base_ids:
+            steps.append(tags("my-tags-base", "replace", [one, two], "both tags put on a base track",
+                              track=base_ids[0], after=[one, two], changed=True))
+        steps.append(tags("my-tags-unknown-track", "add", [one], "an id no live track has: nothing written",
+                          track=unknown, reason="not_found"))
+    steps.append(tags("my-tags-unknown-tag", "add", [unknown_tag], "a tag the catalog lacks: nothing written",
+                      reason="invalid_value"))
+    if categories:
+        steps.append(tags("my-tags-category", "replace", [categories[0]["id"]],
+                          "a category's id is no tag: nothing written", reason="invalid_value"))
     for i, step in enumerate(steps):
         step["index"] = i
         step.setdefault("new_rows", {})
@@ -894,6 +999,7 @@ def cmd_edit_plan(report_path, keys_path, base_json_path, audio, out):
         "unknown_id": unknown,
         "tracks": {"wav": wav, "aiff": aiff, "row_only": row_only, "base": base_ids[:1]},
         "key_rows": rows,
+        "my_tags": tag_ids,
         "steps": steps,
     })
 
@@ -904,12 +1010,20 @@ def cmd_edit_steps(plan_path):
 
 
 def cmd_edit_args(plan_path, index):
-    for e in load(plan_path)["steps"][int(index)]["sets"]:
+    step = load(plan_path)["steps"][int(index)]
+    if step["kind"] == "my_tags":
+        print("\n".join([step["op"], *step["tags"]]))
+        return
+    for e in step["sets"]:
         print(f"{e['field']}={e['value']}")
 
 
 def outcomes_of(path):
+    """The outcomes a step's call printed: `edit` prints a list, `my-tags`
+    one."""
     printed = load(path) if os.path.exists(path) and os.path.getsize(path) else {}
+    if isinstance(printed.get("outcome"), dict):
+        return [printed["outcome"]], printed
     return printed.get("outcomes") or [], printed
 
 
@@ -950,6 +1064,25 @@ def check_outcomes(step, outcomes, printed):
         if o.get("status") == "edited" and not o.get("changed"):
             if o.get("stored_before") != o.get("stored_after"):
                 problems.append(f"{label}: unchanged, but stored {o.get('stored_before')!r} -> {o.get('stored_after')!r}")
+        if o.get("status") == "edited" and e["field"] == LOCK_FIELD:
+            problems += [f"{label}: {p}" for p in lock_problems(e["value"], o)]
+    return problems
+
+
+def lock_problems(value, o):
+    """An analysis-lock edit: bit 7 of Analysed as asked, every other bit as
+    it was, and before and after as the lock reads (1 or 0)."""
+    want = 1 if value.strip() == "1" else 0
+    before, after = o.get("stored_before"), o.get("stored_after")
+    if not isinstance(before, int) or not isinstance(after, int):
+        return [f"Analysed is stored as {before!r} -> {after!r}, not as numbers"]
+    problems = []
+    if (after & LOCK_BIT != 0) != bool(want):
+        problems.append(f"Analysed {after} does not have the lock bit {'set' if want else 'clear'}")
+    if after & ~LOCK_BIT != before & ~LOCK_BIT:
+        problems.append(f"Analysed {before} -> {after}: a bit other than the lock moved")
+    if o.get("after") != want or o.get("before") != (1 if before & LOCK_BIT else 0):
+        problems.append(f"before {o.get('before')!r} and after {o.get('after')!r} do not read as the lock")
     return problems
 
 
@@ -959,7 +1092,7 @@ def check_diff(step, edited, diff):
     problems = []
     if "tables" not in diff:
         return [f"no diff ({diff.get('error', 'the tool printed no tables')})"]
-    if step["identical"] or not any(o.get("changed") for o in edited):
+    if step["identical"] or not any(o.get("changed") or o.get("field") == LOCK_FIELD for o in edited):
         if not diff.get("identical"):
             names = [t["name"] for t in diff["tables"]] or ["the analysis files"]
             problems.append(f"the library changed, but nothing was to be written: {', '.join(names)}")
@@ -1040,8 +1173,82 @@ def check_readback(step, edited, readback):
     last = {}
     for o in edited:
         last[o["field"]] = o
-    return [f"read back {f}={details.get(f)!r}, the edit says {o.get('after')!r}"
-            for f, o in last.items() if details.get(f) != o.get("after")]
+    def read(field):
+        if field == LOCK_FIELD:  # the reads give the lock as a flag
+            return int(bool((details.get("analysis") or {}).get("locked")))
+        return details.get(field)
+
+    return [f"read back {f}={read(f)!r}, the edit says {o.get('after')!r}"
+            for f, o in last.items() if read(f) != o.get("after")]
+
+
+# ---- My Tags (edit.sh's My Tag steps) ---------------------------------------------
+
+def tag_ids(refs):
+    return [r.get("id") for r in refs or []]
+
+
+def check_my_tags(step, outcomes, printed, diff, readback):
+    """One `my-tags` call: its outcome, the diff against the step's snapshot
+    (only what a My Tag edit may change: the track's djmdSongMyTag rows, new
+    or taken out, and the counter) and the read-back of the track's tags."""
+    want, label = step["expect"], f"my_tags {step['op']} {step['tags']}"
+    if len(outcomes) != 1:
+        return [f"{label}: no outcome ({printed.get('error', 'the tool printed none')})"]
+    o = outcomes[0]
+    problems = []
+    if o.get("status") != want["status"]:
+        detail = o.get("reason") or (o.get("error") or {}).get("message", "")
+        return [f"{label}: expected {want['status']}, got {o.get('status')} {detail}".rstrip()]
+    if (o.get("id"), o.get("field"), o.get("op"), o.get("tags")) != (step["id"], "my_tags", step["op"], step["tags"]):
+        problems.append(f"{label}: the outcome names {o.get('id')} {o.get('field')} {o.get('op')} {o.get('tags')}")
+    if "tables" not in diff:
+        return problems + [f"no diff ({diff.get('error', 'the tool printed no tables')})"]
+    if want["status"] == "refused":
+        if o.get("reason") != want["reason"]:
+            problems.append(f"{label}: expected reason {want['reason']}, got {o.get('reason')}")
+        if not diff.get("identical"):
+            problems.append("the library changed, but the edit was refused")
+        return problems
+    before, after = tag_ids(o.get("before")), tag_ids(o.get("after"))
+    if o.get("changed") != want["changed"]:
+        problems.append(f"{label}: changed is {o.get('changed')}, expected {want['changed']}")
+    if sorted(after) != sorted(want["after"]):
+        problems.append(f"{label}: the track's tags are {after}, expected {want['after']}")
+    if o.get("changed") != (sorted(before) != sorted(after)):
+        problems.append(f"{label}: changed is {o.get('changed')}, but the tags went {before} -> {after}")
+    on, off = set(after) - set(before), set(before) - set(after)
+    if not o.get("changed"):
+        if o.get("rows") != 0 or not diff.get("identical"):
+            names = [t["name"] for t in diff["tables"]] or ["the analysis files"]
+            problems.append(f"unchanged, but rows is {o.get('rows')} and the library changed: {', '.join(names)}")
+    else:
+        problems += shape_problems(diff, ("djmdSongMyTag", COUNTER[0]), "a My Tag edit")
+        tables = {t["name"]: t for t in diff["tables"]}
+        problems += counter_problems(tables)
+        rows = tables.get("djmdSongMyTag", {})
+        if rows.get("rows_removed"):
+            problems.append("djmdSongMyTag: rows removed (a tag taken off is tombstoned)")
+        made, gone = rows.get("rows_added", []), rows.get("rows_changed", [])
+        for r in made:
+            if r.get("ContentID") != step["id"] or r.get("rb_local_deleted") != "0":
+                problems.append(f"djmdSongMyTag {r.get('ID')}: a new row that is not a live tag of track {step['id']}")
+        for c in gone:
+            if (c.get("row") or {}).get("ContentID") != step["id"] or not tombstoned(c):
+                problems.append(f"djmdSongMyTag {c['key']}: {sorted(c['columns'])} changed, not a tag of track {step['id']} taken off")
+        if sorted(r.get("MyTagID") for r in made) != sorted(on):
+            problems.append(f"djmdSongMyTag: rows made for {sorted(r.get('MyTagID') for r in made)}, the tags put on are {sorted(on)}")
+        if sorted((c.get("row") or {}).get("MyTagID") for c in gone) != sorted(off):
+            problems.append(f"djmdSongMyTag: rows taken out for {sorted((c.get('row') or {}).get('MyTagID') for c in gone)}, the tags taken off are {sorted(off)}")
+        if o.get("rows") != len(made) + len(gone):
+            problems.append(f"rows {o.get('rows')}, expected {len(made)} made + {len(gone)} taken out")
+    tracks = readback.get("tracks") or []
+    details = (tracks[0] if tracks else {}).get("details")
+    if details is None:
+        problems.append("read-back failed: no track")
+    elif tag_ids(details.get("my_tags")) != after:
+        problems.append(f"read back my_tags {tag_ids(details.get('my_tags'))}, the edit says {after}")
+    return problems
 
 
 def check_key_tag(step, reports, i, edited):
@@ -1089,21 +1296,27 @@ def cmd_check_edit(plan_path, index, reports, results_path):
     i = int(index)
     step = plan["steps"][i]
     outcomes, printed = outcomes_of(os.path.join(reports, f"edit-{i}.json"))
-    problems = check_outcomes(step, outcomes, printed)
     edited = [o for o in outcomes if o.get("status") == "edited"]
     quick = load_opt(os.path.join(reports, f"edit-{i}-quick.json"))
+    diff = load_opt(os.path.join(reports, f"edit-{i}-diff.json"))
+    readback = load_opt(os.path.join(reports, f"edit-{i}-readback.json"))
+    if step["kind"] == "my_tags":
+        problems = check_my_tags(step, outcomes, printed, diff, readback)
+    else:
+        problems = check_outcomes(step, outcomes, printed)
     if not quick.get("ok"):
         problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
     problems += check_share(reports, f"edit-{i}")
-    problems += check_diff(step, edited, load_opt(os.path.join(reports, f"edit-{i}-diff.json")))
-    problems += check_readback(step, edited, load_opt(os.path.join(reports, f"edit-{i}-readback.json")))
+    if step["kind"] != "my_tags":
+        problems += check_diff(step, edited, diff)
+        problems += check_readback(step, edited, readback)
     tag = None
     if step["kind"] == "key_tag":
         more, tag = check_key_tag(step, reports, i, edited)
         problems += more
     entry = {
         "step": i, "name": step["name"], "about": step["about"], "id": step["id"],
-        "outcomes": [{k: o.get(k) for k in ("status", "field", "value", "changed", "before", "after",
+        "outcomes": [{k: o.get(k) for k in ("status", "field", "value", "op", "tags", "changed", "before", "after",
                                             "stored_before", "stored_after", "reason", "message")}
                      for o in outcomes],
         "key_tag": tag,
@@ -1113,7 +1326,7 @@ def cmd_check_edit(plan_path, index, reports, results_path):
     with open(results_path, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     verdict = "ok" if not problems else "MISMATCH: " + "; ".join(problems)
-    print(f"{step['name']} ({len(outcomes)} of {len(step['sets'])}): {verdict}")
+    print(f"{step['name']} ({len(outcomes)} of {len(step['sets']) or 1}): {verdict}")
     sys.exit(0 if not problems else 1)
 
 
@@ -1139,11 +1352,14 @@ def cmd_edit_report(plan_path, results_path, sums_before, sums_after, out, summa
     for r in results:
         lines.append(f"  {r['name']} (track {r['id']}): {r['about']}")
         for o in r["outcomes"]:
+            mine = o.get("op") is not None  # a My Tag edit: its tags by id
+            before, after = (tag_ids(o.get(k)) if mine else o.get(k) for k in ("before", "after"))
             if o["status"] == "edited":
-                what = (f"{o['before']!r} -> {o['after']!r}" if o["changed"] else f"unchanged ({o['after']!r})")
+                what = (f"{before!r} -> {after!r}" if o["changed"] else f"unchanged ({after!r})")
             else:
                 what = f"{o['status']} {o.get('reason') or ''}".rstrip()
-            lines.append(f"    {o['field']}={o['value']!r}: {what}")
+            asked = f"{o['field']} {o['op']} {o.get('tags')}" if mine else f"{o['field']}={o['value']!r}"
+            lines.append(f"    {asked}: {what}")
         if r["key_tag"]:
             w = r["key_tag"]["write"]
             lines.append(f"    key tag: {w.get('status')} {w.get('key') or ''}".rstrip()
@@ -1160,7 +1376,6 @@ def cmd_edit_report(plan_path, results_path, sums_before, sums_after, out, summa
 # What a delete may change (docs/library-edits.md, What a delete may change):
 # the removed tracks' rows and their playlist entries (tombstoned), the other
 # entries of their playlists whose number moves, the counter.
-TOMBSTONE = {"rb_local_deleted", "rb_local_usn", "updated_at"}
 RENUMBER = {"TrackNo", "rb_local_usn", "updated_at"}
 
 
@@ -1337,6 +1552,377 @@ def cmd_delete_report(ids_path, results_path, sums_before, sums_after, out, summ
     sys.exit(0 if not problems else 1)
 
 
+# ---- playlists (playlist.sh) -----------------------------------------------------
+
+# What a playlist change may change (docs/library-edits.md, What each call
+# may change): rows of the tree and of a playlist's entries, and the counter.
+PLAYLIST_TABLES = ("djmdPlaylist", "djmdSongPlaylist", COUNTER[0])
+RESEQUENCE = {"Seq", "rb_local_usn", "updated_at"}
+RENAME = {"Name", "rb_local_usn", "updated_at"}
+PLAYLIST_NAMES = {"folder": "rbx-playlist Folder", "playlist": "rbx-playlist Set",
+                  "first": "rbx-playlist First", "renamed": "rbx-playlist Renamed"}
+
+
+def read_ids(path):
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
+
+
+def cmd_playlist_plan(ids_path, tree_path, readback_path, out):
+    """The playlist acceptance set (docs/library-edits.md, playlist.sh), from
+    the track ids given, the tree now and the read-back of those ids and of
+    the id the set takes as unknown. Each step is one `playlist` call whose
+    outcome is known in advance; the ids of the nodes the set makes come
+    from its own earlier outcomes (`playlist-args`)."""
+    ids = read_ids(ids_path)
+    nodes = load(tree_path).get("playlists")
+    if nodes is None:
+        die("the tool printed no playlist tree")
+    back = readback_by_id(load(readback_path))
+    for i in ids:
+        if (back.get(i) or {}).get("details") is None:
+            die(f"{i} is no track of this library: the playlist set adds live tracks")
+    unknown_track = next((i for i in back if i not in ids), None)
+    if unknown_track is None:
+        die("the read-back lacks the id the playlist set takes as unknown")
+    if back[unknown_track].get("details") is not None:
+        die(f"the id the playlist set takes as unknown ({unknown_track}) is a track in this library")
+    taken = {n["id"] for n in nodes}
+    unknown_node = next(str(n) for n in range(999_999_999, 0, -1) if str(n) not in taken)
+    back_order = list(reversed(ids))
+    left = back_order[1:]
+
+    def step(name, kind, about, **expect):
+        return {"name": name, "kind": kind, "about": about, "expect": expect}
+
+    def refused(name, kind, reason, about):
+        return step(name, kind, about, status="refused", reason=reason)
+
+    steps = [
+        refused("in-use", "in_use", "not_at_rest",
+                "an empty master.db-journal beside the copy: the library is in use"),
+        step("create-folder", "create_folder", "a folder at the top of the tree, last",
+             status="edited", changed=True),
+        step("create-playlist", "create_playlist", "a playlist in the folder",
+             status="edited", changed=True, index=0),
+        step("create-first", "create_first", "a second playlist in the folder, at the first place: the other moves down",
+             status="edited", changed=True, index=0),
+        step("add", "add", "the tracks added to the playlist, in the order given",
+             status="edited", changed=True, after=ids, already_in_playlist=[]),
+        step("add-again", "add", "the same tracks again: each passed over, nothing written",
+             status="edited", changed=False, after=ids, already_in_playlist=ids),
+        step("reorder", "reorder", "the tracks in the opposite order: every entry written",
+             status="edited", changed=True, after=back_order, not_in_playlist=[]),
+        step("reorder-same", "reorder", "the order it has: unchanged, and every entry written all the same",
+             status="edited", changed=False, after=back_order, not_in_playlist=[]),
+        step("remove", "remove", "the first track taken out: the rest numbered again",
+             status="edited", changed=True, after=left, not_in_playlist=[]),
+        step("remove-again", "remove", "the same track again: not in the playlist, nothing written",
+             status="edited", changed=False, after=left, not_in_playlist=[back_order[0]]),
+        step("rename", "rename", "the playlist renamed", status="edited", changed=True,
+             before=PLAYLIST_NAMES["playlist"], after=PLAYLIST_NAMES["renamed"]),
+        step("rename-same", "rename", "the name it has: nothing written", status="edited", changed=False,
+             before=PLAYLIST_NAMES["renamed"], after=PLAYLIST_NAMES["renamed"]),
+        refused("add-to-folder", "add_to_folder", "wrong_kind", "tracks added to a folder: nothing written"),
+        refused("create-under-playlist", "create_under_playlist", "wrong_kind",
+                "a playlist made under a playlist: nothing written"),
+        refused("unknown-track", "add_unknown", "not_found", "an id no live track has: the whole add refused"),
+        refused("unknown-playlist", "rename_unknown", "not_found", "an id no node has: nothing written"),
+        refused("padded-name", "create_padded", "invalid_value", "a name with white space at its ends: nothing written"),
+        step("delete-folder", "delete", "the folder deleted with both playlists and their entries; the tracks stay",
+             status="edited", changed=True),
+        refused("delete-again", "delete", "not_found", "the folder again: no such node, nothing written"),
+    ]
+    for i, s in enumerate(steps):
+        s["index"] = i
+    dump(out, {"ids": ids, "unknown_track": unknown_track, "unknown_node": unknown_node,
+               "names": PLAYLIST_NAMES, "steps": steps})
+
+
+def cmd_playlist_steps(plan_path):
+    for s in load(plan_path)["steps"]:
+        print(f"{s['index']}\t{s['name']}\t{s['kind']}")
+
+
+def playlist_outcome(reports, i):
+    return load_opt(os.path.join(reports, f"playlist-{i}.json")).get("outcome") or {}
+
+
+def made_node(plan, reports, name):
+    """The id of a node an earlier step of the set made."""
+    i = next(s["index"] for s in plan["steps"] if s["name"] == name)
+    node = (playlist_outcome(reports, i).get("playlist") or {}).get("id")
+    if not node:
+        die(f"the step {name} made no node: the steps after it cannot run")
+    return node
+
+
+def cmd_playlist_args(plan_path, index, reports):
+    plan = load(plan_path)
+    step = plan["steps"][int(index)]
+    kind, names, ids = step["kind"], plan["names"], plan["ids"]
+    folder = lambda: made_node(plan, reports, "create-folder")
+    playlist = lambda: made_node(plan, reports, "create-playlist")
+    back_order = list(reversed(ids))
+    if kind in ("in_use", "create_folder"):
+        args = ["create", "--name", names["folder"], "--folder"]
+    elif kind == "create_playlist":
+        args = ["create", "--name", names["playlist"], "--parent", folder()]
+    elif kind == "create_first":
+        args = ["create", "--name", names["first"], "--parent", folder(), "--at", "0"]
+    elif kind == "add":
+        args = ["add", "--id", playlist(), "--", *ids]
+    elif kind == "reorder":
+        args = ["reorder", "--id", playlist(), "--", *back_order]
+    elif kind == "remove":
+        args = ["remove", "--id", playlist(), "--", back_order[0]]
+    elif kind == "rename":
+        args = ["rename", "--id", playlist(), "--name", names["renamed"]]
+    elif kind == "add_to_folder":
+        args = ["add", "--id", folder(), "--", ids[0]]
+    elif kind == "create_under_playlist":
+        args = ["create", "--name", names["first"], "--parent", playlist()]
+    elif kind == "add_unknown":
+        args = ["add", "--id", playlist(), "--", ids[0], plan["unknown_track"]]
+    elif kind == "rename_unknown":
+        args = ["rename", "--id", plan["unknown_node"], "--name", names["renamed"]]
+    elif kind == "create_padded":
+        args = ["create", "--name", f" {names['first']} "]
+    elif kind == "delete":
+        args = ["delete", "--id", folder()]
+    else:
+        die(f"no playlist step of kind {kind}")
+    print("\n".join(args))
+
+
+def cmd_playlist_status(path):
+    outcome = load_opt(path).get("outcome") or {}
+    print(f"{outcome.get('status', 'none')}\t{outcome.get('rows') or 0}")
+
+
+def tree_by_id(tree):
+    return {n["id"]: n for n in tree.get("playlists") or []}
+
+
+def number_of(row):
+    try:
+        return int(row.get("TrackNo"))
+    except (TypeError, ValueError):
+        return None
+
+
+def check_members(o, kind, playlist, before_tree, entries):
+    """A member edit's rows in djmdSongPlaylist: only this playlist's, and the
+    ones the operation may write."""
+    problems = []
+    before, after = o.get("before") or [], o.get("after") or []
+    made, changed = entries.get("rows_added", []), entries.get("rows_changed", [])
+    for r in made:
+        if r.get("PlaylistID") != playlist:
+            problems.append(f"djmdSongPlaylist {r.get('ID')}: a new entry of playlist {r.get('PlaylistID')}")
+    for c in changed:
+        if (c.get("row") or {}).get("PlaylistID") != playlist:
+            problems.append(f"djmdSongPlaylist {c['key']}: an entry of playlist {(c.get('row') or {}).get('PlaylistID')} changed")
+    gone = [c for c in changed if "rb_local_deleted" in c["columns"]]
+    moved = [c for c in changed if c not in gone]
+    for c in moved:
+        if not set(c["columns"]) <= RENUMBER:
+            problems.append(f"djmdSongPlaylist {c['key']}: {sorted(c['columns'])} changed, not a renumbering")
+    # Every live entry the diff shows carries the number of its place.
+    place = {t: n for n, t in enumerate(after, 1)}
+    for row in made + [c["row"] for c in moved]:
+        if number_of(row) != place.get(row.get("ContentID")):
+            problems.append(f"djmdSongPlaylist {row.get('ID')}: track {row.get('ContentID')} is numbered "
+                            f"{row.get('TrackNo')}, its place is {place.get(row.get('ContentID'))}")
+    if kind == "add":
+        if changed:
+            problems.append("djmdSongPlaylist: an add changed entries that were there")
+        if [r.get("ContentID") for r in sorted(made, key=lambda r: number_of(r) or 0)] != after[len(before):]:
+            problems.append(f"djmdSongPlaylist: entries made for {[r.get('ContentID') for r in made]}, "
+                            f"the tracks added are {after[len(before):]}")
+        written = len(made)
+    elif kind == "remove":
+        out = [t for t in before if t not in after]
+        if made or sorted(c["row"].get("ContentID") for c in gone) != sorted(out) or not all(tombstoned(c) for c in gone):
+            problems.append(f"djmdSongPlaylist: the entries taken out are {[c['row'].get('ContentID') for c in gone]}, "
+                            f"the tracks removed are {out}")
+        written = len(changed)
+    else:
+        if made or gone:
+            problems.append("djmdSongPlaylist: a reorder made or took out entries")
+        if len(moved) != len(after):
+            problems.append(f"djmdSongPlaylist: {len(moved)} entries written, the playlist holds {len(after)}")
+        written = len(moved)
+    if o.get("rows") != written:
+        problems.append(f"rows {o.get('rows')}, the diff shows {written} entries written")
+    held = (before_tree.get(playlist) or {}).get("track_ids")
+    if held != before:
+        problems.append(f"the outcome's before is {before}, the tree read before the step gives {held}")
+    return problems
+
+
+def check_playlist_diff(plan, step, reports, o, diff, before_tree, after_tree):
+    """The diff against the step's snapshot shows only what the change may
+    change, and the tree read after it shows the change."""
+    kind, want = step["kind"], step["expect"]
+    if "tables" not in diff:
+        return [f"no diff ({diff.get('error', 'the tool printed no tables')})"]
+    if o.get("status") != "edited" or not o.get("rows"):
+        problems = []
+        if not diff.get("identical"):
+            names = [t["name"] for t in diff["tables"]] or ["the analysis files"]
+            problems.append(f"the library changed, but nothing was to be written: {', '.join(names)}")
+        if before_tree != after_tree:
+            problems.append("the playlist tree reads differently, but nothing was to be written")
+        return problems
+    problems = shape_problems(diff, PLAYLIST_TABLES, "a playlist change")
+    tables = {t["name"]: t for t in diff["tables"]}
+    problems += counter_problems(tables)
+    for name in PLAYLIST_TABLES[:2]:
+        if tables.get(name, {}).get("rows_removed"):
+            problems.append(f"{name}: rows removed (a change tombstones)")
+    nodes, entries = tables.get("djmdPlaylist", {}), tables.get("djmdSongPlaylist", {})
+    node = o.get("playlist") or {}
+    read = after_tree.get(node.get("id"))
+    if kind.startswith("create"):
+        made = nodes.get("rows_added", [])
+        folder = kind == "create_folder"
+        parent = "root" if folder else made_node(plan, reports, "create-folder")
+        name = plan["names"]["folder" if folder else "first" if kind == "create_first" else "playlist"]
+        row = made[0] if len(made) == 1 else {}
+        if (row.get("ID"), row.get("Name"), row.get("ParentID"), row.get("Attribute"), row.get("rb_local_deleted")) \
+                != (node.get("id"), name, parent, "1" if folder else "0", "0"):
+            problems.append(f"djmdPlaylist: the rows made are {made}, expected one {name!r} under {parent}")
+        if (node.get("name"), node.get("kind")) != (name, "folder" if folder else "playlist"):
+            problems.append(f"the outcome names {node}")
+        siblings = nodes.get("rows_changed", [])
+        for c in siblings:
+            if (c.get("row") or {}).get("ParentID") != parent or not set(c["columns"]) <= RESEQUENCE:
+                problems.append(f"djmdPlaylist {c['key']}: {sorted(c['columns'])} changed, not a sibling moved")
+        if siblings and "index" not in want:
+            problems.append("djmdPlaylist: a create with no index moved its siblings")
+        if "index" in want and o.get("index") != want["index"]:
+            problems.append(f"index {o.get('index')}, expected {want['index']}")
+        if o.get("rows") != 1 + len(siblings):
+            problems.append(f"rows {o.get('rows')}, expected the node and {len(siblings)} siblings")
+        if entries:
+            problems.append("djmdSongPlaylist changed: a create changes no entry")
+        if not read or (read["name"], read["kind"], read["path"]) != (node.get("name"), node.get("kind"), node.get("path")):
+            problems.append(f"the tree reads the new node as {read}, the outcome says {node}")
+        if len(after_tree) != len(before_tree) + 1:
+            problems.append(f"the tree holds {len(after_tree)} nodes, {len(before_tree)} before")
+    elif kind == "rename":
+        changed = nodes.get("rows_changed", [])
+        if nodes.get("rows_added") or [c["key"] for c in changed] != [node.get("id")] or set(changed[0]["columns"]) != RENAME:
+            problems.append(f"djmdPlaylist: {[(c['key'], sorted(c['columns'])) for c in changed]} changed, expected the node's name")
+        elif (changed[0]["columns"]["Name"]["against"], changed[0]["columns"]["Name"]["db"]) != (o.get("before"), o.get("after")):
+            problems.append(f"djmdPlaylist: Name {changed[0]['columns']['Name']}, the outcome says {o.get('before')!r} -> {o.get('after')!r}")
+        if entries:
+            problems.append("djmdSongPlaylist changed: a rename changes no entry")
+        if o.get("rows") != 1:
+            problems.append(f"rows {o.get('rows')}, expected 1")
+        if not read or read["name"] != o.get("after") or node.get("name") != o.get("after"):
+            problems.append(f"the tree reads the node as {read}, the outcome says {o.get('after')!r}")
+    elif kind == "delete":
+        removed = o.get("removed") or []
+        gone = {r["id"] for r in removed}
+        # The node and every node under it, at any depth.
+        under, more = set(), {node.get("id")}
+        while more:
+            under |= more
+            more = {i for i, n in before_tree.items() if n.get("parent_id") in more} - under
+        if gone != under or not removed or removed[0]["id"] != node.get("id"):
+            problems.append(f"removed {sorted(gone)}, the node and the nodes under it were {sorted(under)}")
+        changed = nodes.get("rows_changed", [])
+        if nodes.get("rows_added") or {c["key"] for c in changed} != gone or not all(tombstoned(c) for c in changed):
+            problems.append(f"djmdPlaylist: {[(c['key'], sorted(c['columns'])) for c in changed]} changed, expected {sorted(gone)} tombstoned")
+        out = entries.get("rows_changed", [])
+        # Only a playlist holds entries: a folder's tracks are its
+        # playlists' (an intelligent playlist holds none).
+        held = sum(len(before_tree[i].get("track_ids") or []) for i in under
+                   if (before_tree.get(i) or {}).get("kind") == "playlist")
+        if entries.get("rows_added") or len(out) != held or not all(
+                tombstoned(c) and c["row"].get("PlaylistID") in gone for c in out):
+            problems.append(f"djmdSongPlaylist: {len(out)} entries changed, expected the {held} of the removed playlists tombstoned")
+        if sum(r.get("track_count") or 0 for r in removed) != held:
+            problems.append(f"the removed nodes count {sum(r.get('track_count') or 0 for r in removed)} entries, they held {held}")
+        if o.get("rows") != len(gone) + held:
+            problems.append(f"rows {o.get('rows')}, expected {len(gone)} nodes + {held} entries")
+        if set(after_tree) != set(before_tree) - gone:
+            problems.append(f"the tree after holds {sorted(set(after_tree) & gone)} of the removed nodes")
+    else:
+        if nodes:
+            problems.append("djmdPlaylist changed: a member edit changes no node")
+        problems += check_members(o, kind, node.get("id"), before_tree, entries)
+        if not read or read.get("track_ids") != o.get("after"):
+            problems.append(f"the tree reads the playlist's tracks as {(read or {}).get('track_ids')}, the outcome says {o.get('after')}")
+    return problems
+
+
+def cmd_check_playlist(plan_path, index, reports):
+    plan = load(plan_path)
+    i = int(index)
+    step = plan["steps"][i]
+    want = step["expect"]
+    printed = load_opt(os.path.join(reports, f"playlist-{i}.json"))
+    o = printed.get("outcome") or {}
+    quick = load_opt(os.path.join(reports, f"playlist-{i}-quick.json"))
+    diff = load_opt(os.path.join(reports, f"playlist-{i}-diff.json"))
+    before_tree, after_tree = (tree_by_id(load_opt(os.path.join(reports, f"playlist-{i}-tree-{n}.json")))
+                               for n in ("before", "after"))
+    problems = []
+    if o.get("status") != want["status"]:
+        detail = o.get("reason") or (o.get("error") or {}).get("message") or printed.get("error") or ""
+        problems.append(f"expected {want['status']}, got {o.get('status')} {detail}".rstrip())
+    for key in ("reason", "changed", "before", "after", "already_in_playlist", "not_in_playlist"):
+        if key in want and o.get(key) != want[key]:
+            problems.append(f"{key} is {o.get(key)!r}, expected {want[key]!r}")
+    if not quick.get("ok"):
+        problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
+    problems += check_share(reports, f"playlist-{i}")
+    problems += check_playlist_diff(plan, step, reports, o, diff, before_tree, after_tree)
+    # The tracks stay in the collection, whatever the change.
+    back = readback_by_id(load_opt(os.path.join(reports, f"playlist-{i}-readback.json")))
+    for t in plan["ids"]:
+        if (back.get(t) or {}).get("details") is None:
+            problems.append(f"track {t} no longer reads back as a track")
+    entry = {"step": i, "name": step["name"], "about": step["about"], "outcome": o, "problems": problems}
+    with open(os.path.join(reports, "playlist-results.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(f"{step['name']}: {'ok' if not problems else 'MISMATCH: ' + '; '.join(problems)}")
+    sys.exit(0 if not problems else 1)
+
+
+def cmd_playlist_report(plan_path, results_path, sums_before, sums_after, out, summary, work, commit):
+    plan, results = load(plan_path), load_lines(results_path)
+    problems = [f"{r['name']}: {p}" for r in results for p in r["problems"]]
+    if [r["name"] for r in results] != [s["name"] for s in plan["steps"]]:
+        problems.append(f"the steps that ran: {[r['name'] for r in results]}")
+    if load(sums_before) != load(sums_after):
+        problems.append("a file under audio/ changed")
+    report = {"work": work, "commit": commit, "ids": plan["ids"], "steps": results, "problems": problems,
+              "ok": not problems}
+    dump(out, report)
+    lines = [f"playlist acceptance of {work} at {commit}: {'OK' if not problems else 'MISMATCH'}"]
+    for r in results:
+        o = r["outcome"]
+        if o.get("status") == "edited":
+            node = o.get("playlist") or {}
+            what = f"{o.get('op')} {node.get('kind')} {node.get('id')} {'/'.join(node.get('path') or [])!r}"
+            if "after" in o:
+                what += f": {o.get('before')!r} -> {o.get('after')!r}"
+            what += f" ({'changed' if o.get('changed') else 'unchanged'}, rows {o.get('rows')})"
+        else:
+            what = f"{o.get('status')} {o.get('reason') or ''}".rstrip()
+        lines.append(f"  {r['name']}: {r['about']}")
+        lines.append(f"    {what}")
+    lines += [f"  PROBLEM: {p}" for p in problems]
+    text = "\n".join(lines) + "\n"
+    write_text(summary, text)
+    sys.stdout.write(text)
+    sys.exit(0 if not problems else 1)
+
+
 COMMANDS = {
     "field": (cmd_field, 2),
     "same-source": (cmd_same_source, 2),
@@ -1352,7 +1938,7 @@ COMMANDS = {
     "returned-report": (cmd_returned_report, 3),
     "audio-sums": (cmd_audio_sums, 2),
     "audio-facts": (cmd_audio_facts, 2),
-    "edit-plan": (cmd_edit_plan, 5),
+    "edit-plan": (cmd_edit_plan, 6),
     "edit-steps": (cmd_edit_steps, 1),
     "edit-args": (cmd_edit_args, 2),
     "key-tag": (cmd_key_tag, 3),
@@ -1361,6 +1947,12 @@ COMMANDS = {
     "delete-status": (cmd_delete_status, 1),
     "check-delete": (cmd_check_delete, 4),
     "delete-report": (cmd_delete_report, 8),
+    "playlist-plan": (cmd_playlist_plan, 4),
+    "playlist-steps": (cmd_playlist_steps, 1),
+    "playlist-args": (cmd_playlist_args, 3),
+    "playlist-status": (cmd_playlist_status, 1),
+    "check-playlist": (cmd_check_playlist, 3),
+    "playlist-report": (cmd_playlist_report, 8),
 }
 
 

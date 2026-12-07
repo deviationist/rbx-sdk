@@ -3,8 +3,9 @@
 The SDK's library edits, each on a library copy: **adding a track**
 (`add_track`), with its analysis, **editing one field of a track**
 (`edit_track`), **a track's My Tags** (`edit_my_tags`), **removing tracks
-from the collection** (`delete_tracks`) and **editing the playlist tree**
-(`edit_playlist`), with the read-only read-back that checks them. The plans
+from the collection** (`delete_tracks`) and **editing the playlist tree and
+a playlist's tracks** (`edit_playlist`), with the read-only read-back that
+checks them. The plans
 are `docs/plans/add-track.md`, `docs/plans/edit-delete-tracks.md` and
 `docs/plans/more-edits.md`; the JSON shape is `json-shape.md` (*Edits*).
 
@@ -904,16 +905,20 @@ edits on one copy*: a `failed` outcome stops the run.
 ## Playlists
 
 `edit_playlist(master_db, change, options)`: one change to the playlist
-tree of a library copy, through the call upstream's app makes for it
-(`crates/rbl-db/src/write.rs`), read back. The change
-(`PlaylistChange`, `#[non_exhaustive]`) names nodes by the ids the library
-reads give (`LibraryCopy::playlists`):
+tree of a library copy, or to a playlist's tracks, through the call
+upstream's app makes for it (`crates/rbl-db/src/write.rs`), read back. The
+change (`PlaylistChange`, `#[non_exhaustive]`) names nodes and tracks by the
+ids the library reads give (`LibraryCopy::playlists`,
+`LibraryCopy::tracks`):
 
 | Change | Upstream call | What upstream writes |
 |---|---|---|
 | `Create { name, parent, kind, index }` | `Writer::create_with_undo(name, parent, attribute, index)`, as upstream's app's Create Playlist and Create Folder | a new `djmdPlaylist` row: a new decimal id, a new `UUID`, `Seq` one past the parent's highest (0 under a parent with none), `Attribute` 0 (`kind` `Playlist`) or 1 (`Folder`), no artwork, no rule. **With an index, a second transaction**, upstream's move (`move_to`): every live child of the parent numbered 0 to n in the new order, each row written, also one whose `Seq` stays, each with a USN of its own |
 | `Rename { id, name }` | `rename_with_undo(id, name)`, as the app's Rename | the node's `Name`, `rb_local_usn`, `updated_at`. Upstream's crate writes the row also when the name stays (pinned); its app does not call it then, and **neither does the SDK**: a rename to the name the node has writes nothing (`changed: false`, `rows: 0`) |
 | `Delete { id }` | `delete_playlist_with_undo(id)`, as the app's Delete | the node, every live node under it and every live track entry (`djmdSongPlaylist`) of each tombstoned (`rb_local_deleted = 1`, `rb_local_usn`, `updated_at`): per node, its entries share one USN, then the node the next. The siblings keep their `Seq`; the tracks stay in the collection |
+| `AddTracks { id, tracks, allow_duplicates }` | `add_tracks_with_undo(id, tracks, allow_duplicates)`, as the app's drop on a playlist and Add To Playlist | a new `djmdSongPlaylist` row per track, in the order given, at the end: `TrackNo` on from the playlist's highest (a gap kept), a new `ID` and `UUID`, one USN each, counted up. A track the playlist holds is passed over unless `allow_duplicates`, which adds it again; with nothing new nothing is written |
+| `RemoveTracks { id, tracks }` | `remove_tracks_with_undo(id, tracks)`, as the app's Remove from Playlist | every live entry of each track tombstoned (both of a track held twice; `rb_local_deleted`, `rb_local_usn`, `updated_at`, its `TrackNo` kept), a USN per track; then, when it took any out, the rest numbered 1 to n in their order, **only an entry whose number moves written** (`TrackNo`, `rb_local_usn`, `updated_at`), each its own USN. A track the playlist does not hold is passed over; with nothing found nothing is written, a playlist not numbered 1 to n included |
+| `Reorder { id, order }` | `reorder_with_undo(id, order)`, as the app's drag in a playlist and Renumber Track Order | the tracks of `order` the playlist holds first, in that order, then the rest in their order, numbered 1 to n: **every live entry written** (`TrackNo`, `rb_local_usn`, `updated_at`), also one whose number stays and when the order stays (pinned), each its own USN. A track the playlist does not hold is passed over. The order it has, on a playlist not numbered 1 to n (a gap, a tie, from 0), numbers it 1 to n: `changed: false`, the entries' `TrackNo` rewritten (`rows` shows the writes) |
 
 `parent: None` is the top of the tree (upstream's `root`). `index` counts
 from 0 among the parent's live children in upstream's order (by `Seq`, then
@@ -928,7 +933,17 @@ white space and line terminators). A sibling's name and a long name are
 taken, as the app takes them. What each returns for Undo is dropped:
 **there is no Undo**, the way back is the copy the caller keeps. Upstream's
 app deletes without asking, since it has Undo; asking first is left to the
-consumer (rb's `--yes`).
+consumer (rb's `--yes`). Upstream's app asks before a track leaves a
+playlist, as rekordbox does; that too is the consumer's.
+
+A member edit's playlist is a playlist (not a folder, not an intelligent
+playlist); its tracks are given by track id, at least one, each once. An
+add takes live tracks only, all or none, as upstream refuses the whole add
+for one. A track the playlist holds is one of its live entries' tracks
+(`ContentID`, compared as text, as upstream compares it); its order is its
+entries' `TrackNo` order (then `ID`). Entries that shared a number before a
+remove or a reorder come out in the order upstream's `ORDER BY TrackNo`
+gives them, which the read-back takes either way.
 
 Every change upstream's crate would write and its app never sends is
 refused first, and pinned by a test that shows the crate would write it
@@ -936,13 +951,25 @@ refused first, and pinned by a test that shows the crate would write it
 shows up: **a child under a playlist or an intelligent playlist**
 (`create_with_undo` checks only that the parent is a live node; the app's
 tree puts a new node inside a folder or beside a playlist, never in one),
-and **a name the app never sends** (the crate stores any text). And a
+**a name the app never sends** (the crate stores any text), and **tracks
+added to a folder** (`add_tracks_with_undo` checks only that the target is
+a live node and not an intelligent playlist; the remove and the reorder
+check no kind; the app's tree takes dropped tracks only on a playlist).
+So is what the crate writes wrongly, whoever sends it (pinned the same
+way): **a track named twice** in one member edit (an add with duplicates
+allowed writes it twice, a reorder numbers it twice and leaves a gap, a
+remove looks for the second in vain), and **a reorder of a playlist that
+holds a track twice** (upstream's reorder numbers a track's entries by the
+track, so both get one number). Upstream's app does send both: its drag in
+a playlist and its Renumber Track Order send every track in view, so a
+track held twice goes twice. And a
 change upstream's call does not survive in a damaged tree, which rekordbox
 does not make: a delete whose walk of the nodes under it would never end
 (read from upstream's `tombstone_subtree`, which keeps no list of the nodes
 it has seen; a test cannot run a walk that does not end), a create at an
-index whose parents upstream's move cannot walk to the top, and a rename of
-a node whose name is not stored as text (both pinned).
+index whose parents upstream's move cannot walk to the top, a rename of a
+node whose name is not stored as text, and a member edit of a playlist
+whose `Attribute` or entries upstream cannot read (all pinned).
 
 Refused before anything is written:
 
@@ -950,9 +977,13 @@ Refused before anything is written:
 |---|---|
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
 | `not_at_rest`, `target_unsafe`, `app_running` | *The target and the write checks*; the first and the last not with the override |
-| `not_found` | the id (a rename's or a delete's node, a create's parent) is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy); or no live node has it; or the library reads do not show it as one node of the tree (its parents loop away from the top), so the change could not be read back (both read in the writer's session, before any write). Upstream's own refusal of a node that is not live (`no playlist or folder <id>`, pinned against its source), made inside its transaction before it writes, is this refusal too, with upstream's message, should a race let it through: for a create, only when no new node is found under the parent |
-| `wrong_kind` | a create's parent is a playlist or an intelligent playlist, as the library reads show its kind |
-| `invalid_value` | a create's or a rename's name the app never sends (above; checked with the id, before upstream's writer opens the copy); or the tree is damaged where upstream's call would not survive it: a delete of a node whose walk of the nodes under it comes back to one (a folder that is its own parent: upstream's walk would never end); a create at an index under a parent whose parents, walked as upstream's move walks them (through every row, deleted ones too), loop, reach a row whose `ParentID` is not text (NULL or a blob, which it reads as text), or number 256 rows or more with the parent (it walks at most 255; the bound pinned): the move would fail after the node is made; a rename of a node whose name is not stored as text (NULL, or a blob: upstream reads the name it replaces as text first and fails) |
+| `not_found` | the id (a rename's or a delete's node, a create's parent, a member edit's playlist) is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy); or no live node has it; or the library reads do not show it as one node of the tree (its parents loop away from the top), so the change could not be read back (both read in the writer's session, before any write). A member edit's track id not in its own decimal spelling (with the target, naming each), and an add's track that is not live (in the writer's session, `Writer::has_track`, naming each: nothing is added). Upstream's own refusal of a node that is not live (`no playlist or folder <id>`, an add's `no playlist <id>`) and of an add's track no longer live (`track <id> is no longer in the collection`), each pinned against its source and made inside its transaction before it writes, is this refusal too, with upstream's message, should a race let it through: only when the same session reads that nothing was written (for a create, no new node under the parent) |
+| `wrong_kind` | a create's parent is a playlist or an intelligent playlist, or a member edit's playlist is a folder or an intelligent playlist, as the library reads show its kind. Upstream's own refusal of an intelligent playlist (pinned) is this refusal too, on the same terms as `not_found`'s |
+| `invalid_value` | a create's or a rename's name the app never sends (above; checked with the id, before upstream's writer opens the copy); or the tree is damaged where upstream's call would not survive it: a delete of a node whose walk of the nodes under it comes back to one (a folder that is its own parent: upstream's walk would never end); a create at an index under a parent whose parents, walked as upstream's move walks them (through every row, deleted ones too), loop, reach a row whose `ParentID` is not text (NULL or a blob, which it reads as text), or number 256 rows or more with the parent (it walks at most 255; the bound pinned): the move would fail after the node is made; a rename of a node whose name is not stored as text (NULL, or a blob: upstream reads the name it replaces as text first and fails). For a member edit: a track named twice (with the target); a reorder of a playlist that holds a track twice; a playlist whose `Attribute` is not stored as an integer, or that holds an entry whose `ID` is not text, or a live one whose `ContentID` is not text or whose `TrackNo` is not an integer (upstream reads them so and fails, before it writes; each named) |
+
+A member edit with no track is `failed`, `invalid_options`,
+`library_changed: false`, checked right after the access, as a delete with
+no ids.
 
 The steps, in order. The library does not change before step 7; every
 refusal comes before it. From step 7 on, a failure is `failed` with
@@ -963,7 +994,9 @@ refusal comes before it. From step 7 on, a failure is `failed` with
 3. The id (or the parent): one that is not a number in its own decimal
    spelling (`900001`, not `0900001`, ` 900001` or `root`) is `refused`,
    `not_found`. Then a create's or a rename's name the app never sends:
-   `refused`, `invalid_value`. Both before anything is opened for writing.
+   `refused`, `invalid_value`; a member edit's track ids not in their own
+   decimal spelling, `not_found`, and a track named twice,
+   `invalid_value`. All before anything is opened for writing.
 4. Upstream's `Writer` on the copy, automatic backups off.
 5. In the writer's own session: every `djmdPlaylist` row as stored, the
    tree as the library reads would show it (upstream's index reads the
@@ -972,15 +1005,22 @@ refusal comes before it. From step 7 on, a failure is `failed` with
    Then the change's own checks (the refusals above): the node live and
    shown once; a create's parent a folder, and for an index its parents
    walkable to the top; a rename's name stored as text; a delete's nodes
-   under it, each once.
+   under it, each once; a member edit's playlist a playlist with its
+   `Attribute` an integer, and its entries readable by upstream; an add's
+   tracks live; a reorder's playlist holding no track twice.
 6. Before, in the same session: a create's parent's live children in
    upstream's order; a rename's name (the name the node has already: no
-   call, nothing written); a delete's live track entry rows of each node.
+   call, nothing written); a delete's live track entry rows of each node;
+   a member edit's playlist's every entry row (live or not), the update
+   counter and `djmdContent`'s counts and highest `rb_local_usn`.
 7. The upstream call (the table above). Upstream's refusal of the node
    (pinned) is `refused`, `not_found` (for a create, only when the table
-   holds no new row); any other refusal is `failed`, `internal`, with
-   upstream's message, and any other error is `failed`; both with
-   `library_changed: true`.
+   holds no new row); for a member edit, its refusals of the playlist, of
+   an intelligent playlist and of an add's track (pinned) are `refused`
+   only when the same session reads the playlist's entry rows, every
+   entry's counts and highest USN and the update counter as before. Any
+   other refusal is `failed`, `internal`, with upstream's message, and any
+   other error is `failed`; both with `library_changed: true`.
 8. The writer is dropped. No sidecar file of the database may remain; with
    the override, those left are recorded in `overridden_checks` instead
    (*Read-back*).
@@ -1008,7 +1048,34 @@ refusal comes before it. From step 7 on, a failure is `failed` with
      track entries written are exactly those, and the live entries fewer by
      as many; upstream's own account (`PlaylistDeletion`, `rows`) names the
      same nodes and entries; the reads show the tree before less the node
-     and what was under it.
+     and what was under it;
+   - **every member edit**: every `djmdPlaylist` row and the tree the reads
+     show as they were; `djmdContent`'s counts and highest USN as they
+     were; the playlist's every entry row read again, none of them one
+     upstream cannot read, as the change leaves it (below); the entries
+     written (their `rb_local_usn` above step 5's highest) exactly the
+     ones it writes, each at most the USN upstream gave the counter, no
+     other entry anywhere; `djmdSongPlaylist`'s row and live counts moved
+     by what was added and taken out; the update counter at upstream's USN
+     when it wrote, as it was when not;
+   - **add**: every entry row before as it was; as many new rows as the
+     add asked (each track given, less those the playlist held unless
+     duplicates are allowed), exactly those upstream's Undo record names,
+     live, in the playlist, after the entries before, numbered on from the
+     highest before, in the order given;
+   - **remove**: every live entry of the tracks given tombstoned, nothing
+     else on it changed (its `TrackNo` included), as many as upstream
+     counts; when it took something out, the rest numbered 1 to n in
+     their order (entries that shared a number in either order), an entry
+     written only when its number moved, and then only its number and
+     bookkeeping; when it took nothing out, every entry row as it was and
+     none written, however the playlist was numbered (upstream numbers
+     again only after taking something out); every row not live before as
+     it was;
+   - **reorder**: every live entry written, nothing changed but its number
+     and bookkeeping, as many as upstream counts; numbered 1 to n, the
+     tracks named first in the order given, then the rest in their order;
+     every row not live before as it was.
 
    A mismatch is `failed`, `internal`, `library_changed: true`.
 10. `edited`.
@@ -1037,12 +1104,21 @@ lets the next be tried.
 
 The outcome (`json-shape.md`, *Playlist outcome*) gives the node as the
 library reads give it (`{ id, name, kind, path }`: the node made, the node
-renamed, the node deleted as it was), `changed` (always for a create and a
-delete; for a rename, whether the name differs) and `rows` (0 for a rename
-to the name the node has); a create's
-`index`; a rename's names `before` and `after`; a delete's `removed`, the
-node and every node under it in the order of the tree, each with the track
-entries it held (`track_count`).
+renamed, the node deleted as it was, a member edit's playlist), `changed`
+(always for a create and a delete; for a rename, whether the name differs;
+for a member edit, whether the playlist's tracks in their order differ:
+a reorder to the order a playlist not numbered 1 to n has numbers it again
+with `changed` false) and `rows` (0 for a rename to the name the node has,
+an add with nothing new and a remove with nothing found; a remove's
+entries taken out and those numbered again; a reorder's every entry, also
+when nothing moved); a create's `index`; a rename's names `before` and
+`after`; a delete's `removed`, the node and every node under it in the
+order of the tree, each with the track entries it held (`track_count`); a
+member edit's `before` and `after`, the playlist's tracks in its order (a
+track held twice twice); an add's `already_in_playlist`, the tracks given
+it passed over because the playlist held them (none with duplicates
+allowed), and a remove's and a reorder's `not_in_playlist`, the tracks
+given it did not hold, each in the order given.
 
 ### What a playlist edit may change
 
@@ -1051,6 +1127,9 @@ entries it held (`track_count`).
 | create | one new `djmdPlaylist` row; with an index, `Seq`, `rb_local_usn` and `updated_at` of the parent's other children; `agentRegistry.localUpdateCount` | every other row and table; the share folder; every audio file |
 | rename | the node's `Name`, `rb_local_usn`, `updated_at`; the counter (nothing for the name the node has) | every other row and table; the share folder; every audio file |
 | delete | `rb_local_deleted`, `rb_local_usn`, `updated_at` of the node, the nodes under it and their live `djmdSongPlaylist` rows; the counter | `djmdContent`; every other node and its entries; every other table; the share folder; every audio file |
+| add tracks | new `djmdSongPlaylist` rows of the playlist; the counter (nothing with nothing new) | the playlist's other entries; `djmdPlaylist`; `djmdContent`; every other playlist's entries; every other table; the share folder; every audio file |
+| remove tracks | `rb_local_deleted`, `rb_local_usn`, `updated_at` of the tracks' live entries in the playlist; `TrackNo`, `rb_local_usn`, `updated_at` of its other entries whose number moves; the counter (nothing with nothing found) | as above |
+| reorder | `TrackNo`, `rb_local_usn`, `updated_at` of every live entry of the playlist; the counter | as above |
 
 Besides the target, a playlist edit writes only the library reads' private
 temporary copy (the read-back's), under the system's temp directory, and
@@ -1134,12 +1213,13 @@ the guard sees each write.
 ## Test copies
 
 Whether rekordbox accepts a track added this way is proved on test copies
-only, and the edits and deletes are proved on them too. **Nothing here reads
-or writes the live library or its share folder.** The only library read is
-the golden tests' frozen copy (the file `RBX_GOLDEN_MASTER_DB` names), and
-only to take a base; every add, edit and delete writes a working copy. The
-fixture bases (below) read no library at all. The plans are
-`plans/add-track.md` and `plans/edit-delete-tracks.md`.
+only, and the edits, My Tag and playlist changes and deletes are proved on
+them too. **Nothing here reads or writes the live library or its share
+folder.** The only library read is the golden tests' frozen copy (the file
+`RBX_GOLDEN_MASTER_DB` names), and only to take a base; every add, edit,
+playlist change and delete writes a working copy. The fixture bases (below)
+read no library at all. The plans are `plans/add-track.md`,
+`plans/edit-delete-tracks.md` and `plans/more-edits.md`.
 
 ### The dev tool: `tools/rbx-addtrack`
 
@@ -1157,7 +1237,11 @@ yes, 1 no (a refusal, a check that failed), 2 an error, 30 usage.
 | `source-check --db <file> --settle-secs N --partial-suffixes <a:b or none>` | whether a file may be a base's source: the folder listed before any stat; a `-journal` or a non-empty `-wal` refused, an empty `-wal` and a `-shm` reported; rekordbox's other library files, a `share` folder, another database's companions and partial files (by suffix) refused; the file's and the folder's ctime older than the settle time; the installed library refused; a stat snapshot (size, mtime, ctime, inode, device, links) of the file, the folder and the companions; the SHA-256 | nothing |
 | `quick-check --db <file>` | `LibraryCopy::quick_check` and the track count | its private temp copy |
 | `add --db <file> [--path-map <pairs>] [--row-only] [--preset ...] <local path>...` | `add_track` per path, with `AccessMode::ReadWrite`; stops at a failure that changed the library | the target |
-| `edit --db <file> --id <id> --set <field=value>... [--path-map <pairs>]` | `edit_track` per `--set`, in order, on the track `--id`, with `AccessMode::ReadWrite`. A `--set` names a field by its `snake_case` name (any other name is a usage error) and its value is everything after the first `=`, which may be empty. As *Several edits on one copy* says: a refusal about the track or the value (`not_found`, `invalid_value`) lets the next be tried; a refusal about the copy and any failure stop it. Exit 0 every edit done (changed or not), 1 one refused, 2 one failed | the target |
+| `edit --db <file> --id <id> --set <field=value>... [--path-map <pairs>]` | `edit_track` per `--set`, in order, on the track `--id`, with `AccessMode::ReadWrite`. A `--set` names a field by its `snake_case` name (any other name is a usage error; `analysis_lock` is one) and its value is everything after the first `=`, which may be empty. As *Several edits on one copy* says: a refusal about the track or the value (`not_found`, `invalid_value`) lets the next be tried; a refusal about the copy and any failure stop it. Exit 0 every edit done (changed or not), 1 one refused, 2 one failed | the target |
+| `my-tags --db <file> --id <id> --op replace\|add\|remove [--path-map <pairs>] <tag id>...` | one `edit_my_tags` call on the track `--id`, with `AccessMode::ReadWrite`: the operation and the tag ids as given (none is a call too: a replace with none clears the track's tags, an add or a remove with none writes nothing). Exit 0 edited (changed or not), 1 refused, 2 failed | the target |
+| `my-tags --db <file> --list` | the My Tag catalog (`LibraryCopy::my_tags`): each category with its tags, in their order | its private temp copy |
+| `playlist --db <file> create --name <name> [--parent <id>] [--folder] [--at <index>]`, `rename --id <id> --name <name>`, `delete --id <id>`, `add --id <id> [--allow-duplicates] <track id>...`, `remove --id <id> <track id>...`, `reorder --id <id> <track id>...` | one `edit_playlist` call, with `AccessMode::ReadWrite`: the `PlaylistChange` the operation names (`--at` counts from 0 among the parent's children, as the SDK counts it; no `--parent` is the top of the tree). A flag another operation takes is a usage error. Exit 0 edited (changed or not), 1 refused, 2 failed | the target |
+| `playlist --db <file> list` | the playlist tree (`LibraryCopy::playlists`), each playlist with its tracks in order | its private temp copy |
 | `delete --db <file> [--path-map <pairs>] <id>...` | one `delete_tracks` call with every id, with `AccessMode::ReadWrite`. Exit 0 every id removed, 1 an id not found or a refusal, 2 a failure | the target |
 | `write-key --work <dir> --file <audio> --key <key>`, `read-key --file <audio>` | the SDK's `write_key` (with `AccessMode::ReadWrite`; `--key` may be empty) and `read_key`, so `edit.sh` writes the key tag as rb does. `write-key` writes only a file under a working copy's `audio/`: unless `<dir>` holds a `.rbx-work` file and the file's canonical path (every symlink resolved) is under `<dir>/audio/` (a plain folder), it refuses (exit 1) before the SDK is called. Then exit 0 written or passed over (`unsupported`, `read_only`), 1 refused, 2 failed. `read-key` reads any file | the audio file given (`write-key` only; upstream's new file renamed over it) |
 | `keys --db <file>` | the `djmdKey` rows, the live tracks on each, the library's notation, and for each of the 24 keys the name it gets in this library and the row that holds it | its private temp copy |
@@ -1234,12 +1318,13 @@ and every path is a flag.
     SHA256SUMS
     fixture.json, fixture.passphrase, share/PIONEER/USBANLZ/   a fixture base only
   work/<base>-<UTC stamp>[-<label>]/
-    .rbx-work                    the marker: base, base digest, fixture (0 | 1), state (ready | adding | editing | deleting),
-                                 master.db SHA-256, adds, edits, deletes
+    .rbx-work                    the marker: base, base digest, fixture (0 | 1), state (ready | adding | editing |
+                                 playlisting | deleting), master.db SHA-256, adds, edits, deletes, playlists
     fixture.passphrase           a fixture base's working copy only
     library/master.db            a copy of the base
     library/share/               new analysis and artwork files only
-    snapshots/edit-<step>/, snapshots/delete-<step>/   library/ (master.db and share/) before each edit.sh or delete.sh step
+    snapshots/edit-<step>/, snapshots/playlist-<step>/, snapshots/delete-<step>/
+                                 library/ (master.db and share/) before each edit.sh, playlist.sh or delete.sh step
     audio/  outbox/  returned/  reports/
   tmp/<run>/                     each run's private TMPDIR and empty config folder
 ```
@@ -1253,20 +1338,23 @@ done.
 |---|---|
 | `take-base.sh --db <copy> --name <name> --tool <path> [--settle-secs N]` | From the frozen copy only, on purpose. The source must not be inside a protected folder; `source-check` before, `cp --reflink=auto` of `master.db` alone (plain `cp` where GNU cp lacks it; an empty `-wal` and a `-shm` beside the source are reported and never copied), `source-check` after: the stat snapshots and SHA-256 equal, and the copy's SHA-256 the source's. `quick-check` of the copy alone. One hard link per file (before the `chmod`), then `base.json`, `SHA256SUMS`, `chmod -R a-w`. Prints the base's path. Needs `RBX_TESTCOPY_PARTIAL_SUFFIXES`. |
 | `make-fixture-base.sh --name <name> --tool <path> [--shape empty\|default]` | A fixture base (below), of the shape given (`empty` by default): the tool's `fixture` in a staging folder in the run's temp folder; the folder must hold exactly the tool's files, and its record the shape asked for; they are copied into the new base, `quick-check` of the copy (the track count the record gives; none for `empty`), then frozen as `take-base.sh` freezes. Refuses a name that exists. Prints the base's path. |
-| `new-work.sh --base <name> [--label <label>]` | Verifies the base (`sha256sum -c`, read-only, one link per file), makes the working copy, copies `master.db`, makes `library/share/PIONEER/USBANLZ`, writes `.rbx-work` (`ready`, no adds, edits or deletes). From a fixture base (its `base.json` says so, and its `SHA256SUMS` must cover `fixture.passphrase`) it also copies `fixture.passphrase` and marks `fixture=1`. Prints only the working copy's path. |
+| `new-work.sh --base <name> [--label <label>]` | Verifies the base (`sha256sum -c`, read-only, one link per file), makes the working copy, copies `master.db`, makes `library/share/PIONEER/USBANLZ`, writes `.rbx-work` (`ready`, no adds, edits, deletes or playlist changes). From a fixture base (its `base.json` says so, and its `SHA256SUMS` must cover `fixture.passphrase`) it also copies `fixture.passphrase` and marks `fixture=1`. Prints only the working copy's path. |
 | `add.sh --work <dir> --tool <path> --library-prefix <prefix> [--audio <file>]...` | Once per working copy, which must be `ready` with its recorded SHA-256. Generates the audio into `audio/` (below); maps `<prefix>=<work>/audio`, so each stored path is under a test folder on the rekordbox machine, never the music folders; marks `adding` before each add and `ready` after it (a refusal must leave the SHA-256 unchanged; anything else leaves `adding`, and the next run refuses: discard and start again); checks every outcome; reads every added track back; writes `reports/accept-report.json` and `reports/accept-summary.txt`. Exit 1 on any mismatch. |
-| `edit.sh --work <dir> --tool <path>` | Once per working copy, after a passing `add.sh`; it must be `ready` with its recorded SHA-256. The edit set (below), one step at a time: before each, `library/` is copied to `snapshots/edit-<step>/`; the step's `edit` runs with the copy marked `editing`, then `ready` with the new SHA-256 (a refusal must leave the SHA-256 unchanged; anything else leaves `editing`, and the next run of any script refuses); then the tool's `quick-check` (the copy reopened and decrypted), its `diff` against the snapshot, which must show only what *What an edit may change* allows and every change the outcomes report, the SHA-256 of every file under `library/share/` before and after (unchanged), and the `readback` of the track, which must show each edited field as the outcome's `after`. The id it takes as unknown is read back first and must be no track. The in-use case's `master.db-journal` is removed however the run ends. Writes `reports/edit-report.json` and `reports/edit-report.txt`. Exit 1 on any mismatch. |
+| `edit.sh --work <dir> --tool <path>` | Once per working copy, after a passing `add.sh`; it must be `ready` with its recorded SHA-256. The edit set (below), one step at a time: before each, `library/` is copied to `snapshots/edit-<step>/`; the step's `edit` (or, for a My Tag step, `my-tags`) runs with the copy marked `editing`, then `ready` with the new SHA-256 (a refusal must leave the SHA-256 unchanged; anything else leaves `editing`, and the next run of any script refuses); then the tool's `quick-check` (the copy reopened and decrypted), its `diff` against the snapshot, which must show only what *What an edit may change* (or *What a My Tag edit may change*) allows and every change the outcomes report, the SHA-256 of every file under `library/share/` before and after (unchanged), and the `readback` of the track, which must show each edited field (the lock as `analysis.locked`, the My Tags as `my_tags`) as the outcome's `after`. The id it takes as unknown is read back first and must be no track; the My Tag steps take their tag ids from `my-tags --list`. The in-use case's `master.db-journal` is removed however the run ends. Writes `reports/edit-report.json` and `reports/edit-report.txt`. Exit 1 on any mismatch. |
+| `playlist.sh --work <dir> --tool <path> <track id> <track id>...` | Once per working copy; it must be `ready` with its recorded SHA-256. The track ids (two or more, each a live track, read back first; the id it takes as unknown must be no track) are the tracks the set adds. The playlist set (below), one step at a time: before each, `library/` is copied to `snapshots/playlist-<step>/` and the tree is read (`playlist list`); the step's `playlist` call runs with the copy marked `playlisting`, then `ready` (with the new SHA-256 when the outcome's `rows` is above 0; a refusal or a change that writes no row must leave the SHA-256 unchanged; anything else leaves `playlisting`, and the next run of any script refuses); then `quick-check`, the `diff` against the snapshot, which must show only what *What a playlist edit may change* allows and exactly the rows the outcome reports (`rows`; each new or renumbered entry at its place; a delete's nodes and entries tombstoned), the tree read again, which must show the change, the share folder by SHA-256 (unchanged), and the `readback` of the tracks given, which stay in the collection. The steps after the creates name the nodes those made, from their outcomes. The in-use case's `master.db-journal` is removed however the run ends. The audio under `audio/` must not change. Writes `reports/playlist-report.json` and `reports/playlist-report.txt`. Exit 1 on any mismatch. |
 | `delete.sh --work <dir> --tool <path> <id>...` | Once per working copy; it must be `ready` with its recorded SHA-256. Three steps, each with `library/` copied to `snapshots/delete-<step>/` first and the copy marked `deleting` during the call: the in-use case (below); the delete of the ids given, which must remove each, tombstone every playlist entry of it and renumber only the other entries of its playlists, each one number up for every removed entry before it (the diff against the snapshot shows only what *What a delete may change* allows; `rows` is the tracks plus their entries; no id reads back; the share folder is unchanged byte for byte); then the same ids again, every one `not_found` with the SHA-256 unchanged. After each, `quick-check`, the diff and the read-back. The audio under `audio/` must not change. Writes `reports/delete-report.json` and `reports/delete-report.txt`. Exit 1 on any mismatch. |
-| `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base, and never from a fixture base's working copy: `fixture=1` in `.rbx-work`, a base whose `base.json` says `fixture`, or a `fixture.passphrase` in the working copy is refused, exit 1): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only") and `SHA256SUMS`. Nothing renames over a `master.db`. An edited or deleted working copy is refused too (exit 1): `edits` or `deletes` in `.rbx-work` above 0 (a marker without them counts 0), or `snapshots/`, `reports/edit-plan.json` or `reports/delete-ids.txt` in it. |
+| `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base, and never from a fixture base's working copy: `fixture=1` in `.rbx-work`, a base whose `base.json` says `fixture`, or a `fixture.passphrase` in the working copy is refused, exit 1): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only") and `SHA256SUMS`. Nothing renames over a `master.db`. An edited or deleted working copy, or one whose playlists were changed, is refused too (exit 1): `edits`, `deletes` or `playlists` in `.rbx-work` above 0 (a marker without them counts 0), or `snapshots/`, `reports/edit-plan.json`, `reports/delete-ids.txt` or `reports/playlist-ids.txt` in it. |
 | `compare-returned.sh --work <dir> --tool <path>` | Diffs `returned/` (the library folder copied back) against the working copy: what rekordbox kept (the grid `PQTZ`, `BPM`, `KeyID`, `Analysed`), what it changed or added (expected: `.EXT` rewritten, `.2EX`, `.3EX`, `AnalysisUpdated`, `TrackInfoUpdated`; to learn: the control track), the `djmdKey` diff (the add's key row kept, none added by rekordbox), and everything else, table by table. "Kept" is said only of what was compared: a track the returned library lacks is "missing from the returned library", a column only one side has "not compared (columns differ)". Writes `reports/returned-<UTC stamp>.json` and `.txt`. |
 | `discard-work.sh --work <dir>` or `--older-than <days>` | Removes working copies: only folders directly under `<root>/work/` that hold `.rbx-work` and have no mount point under them. Only folders are made writable first, never files. |
 
 The scripts that open a library take `--passphrase-file` too, passed to the
-tool. In a working copy of a fixture base, `add.sh`, `edit.sh`, `delete.sh`
-and `compare-returned.sh` use its `fixture.passphrase` when none is given.
-`pack.sh` and `compare-returned.sh` are for adds: `pack.sh` refuses an
-edited or deleted working copy (exit 1), as edits and deletes are not
-packed for the rekordbox machine in this round.
+tool. In a working copy of a fixture base, `add.sh`, `edit.sh`,
+`playlist.sh`, `delete.sh` and `compare-returned.sh` use its
+`fixture.passphrase` when none is given. `pack.sh` and
+`compare-returned.sh` are for adds: `pack.sh` refuses an edited or deleted
+working copy, or one whose playlists were changed (exit 1), as edits,
+playlist changes and deletes are not packed for the rekordbox machine in
+this round.
 
 **The acceptance set** (`add.sh`): click tracks of 90 s at 44.1 kHz (120
 and 128.5 BPM among them); a folder whose name has an accent, in NFC and
@@ -1311,8 +1399,52 @@ ids). Each value is chosen so its outcome is known in advance:
    tool's `write-key --work` checks the same again.
 9. **A WAV's key tag**: a key edit on the analysed WAV track; `write-key`
    passes the file over (`unsupported`), and it is unchanged.
+10. **The analysis lock** on the analysed WAV track: `analysis_lock=1`
+    (bit 7 of `Analysed` set, every other bit kept); the same again
+    (`changed: false`, and the row written all the same: its
+    `rb_local_usn` and `updated_at` and the counter move, nothing else);
+    `analysis_lock=` (cleared); then `2` and `yes`, refused
+    `invalid_value` with nothing written.
+11. **My Tags**, by the ids the catalog gives (`my-tags --list`), on the
+    same track: one tag added; the same again (`changed: false`, nothing
+    written); a replace with the second tag; both added (only the first is
+    new); the second removed; a replace with none; the same again; in a
+    working copy of a fixture base, both on the base's first track. Each
+    tag put on is one new `djmdSongMyTag` row of the track, each taken off
+    its row tombstoned, and nothing else changes but the counter. Then the
+    refusals, nothing written: an id no live track has (`not_found`), a tag
+    the catalog lacks and a category's id (`invalid_value`). A library
+    with fewer than two tags gets only the refusals of an unknown tag and
+    a category's id.
 
 No file under `audio/` but the key track's AIFF may change.
+
+**The playlist set** (`playlist.sh`), on the track ids given; the names
+start with `rbx-playlist`:
+
+1. **In use**, as for the edit set: a create must be refused `not_at_rest`
+   with the SHA-256 unchanged; the script removes the file however the run
+   ends.
+2. **A folder** at the top of the tree, last: one new `djmdPlaylist` row.
+3. **A playlist in it**, then **a second one at the first place** (`--at
+   0`): the first moves down, its `Seq` the only other column written.
+4. **The tracks added** to the first playlist, in the order given, each
+   one new entry numbered at its place; **the same again**: each passed
+   over (`already_in_playlist`), nothing written.
+5. **Reordered**, the opposite way: every entry renumbered; **the same
+   order again**: `changed: false`, and every entry written all the same.
+6. **The first track removed**: its entry tombstoned, the rest numbered
+   again; **the same again**: `not_in_playlist`, nothing written.
+7. **Renamed**; **the name it has**: `changed: false`, nothing written.
+8. **Refusals** that change nothing: tracks added to the folder and a
+   playlist made under a playlist (`wrong_kind`), an add naming a track id
+   no live track has and a rename of a node id the tree lacks
+   (`not_found`), a name with white space at its ends (`invalid_value`).
+9. **The folder deleted**: it, both playlists and their entries
+   tombstoned, the tracks still in the collection; **the same again**:
+   `not_found`.
+
+No file under `audio/` may change.
 
 **The end-to-end test**, `tools/rbx-addtrack/tests/acceptance.rs`, runs
 every script on fixture libraries: a live stand-in (with rekordbox's other
@@ -1354,7 +1486,7 @@ and, once compared, `scripts/testcopy/discard-work.sh --work "$work"`.
 
 `make-fixture-base.sh` makes a base with no personal data: the fixed
 reference point for local end-to-end and integration tests, and for the
-edit and delete rounds. Two shapes (`--shape`):
+edit, playlist and delete rounds. Two shapes (`--shape`):
 
 - **`empty`** (the default): no tracks, playlists or history sessions.
 - **`default`** (the populated base): upstream's fixture builder's own
@@ -1365,6 +1497,7 @@ edit and delete rounds. Two shapes (`--shape`):
   that do not exist, have no key, artist or genre, and no cues (the
   default shape makes none). It gives an edit tracks it did not add, and a
   delete what an empty base cannot: a track in a playlist, with plays.
+  Folders are made by the playlist set.
 
 The tool's `fixture` command builds it with upstream's fixture builder
 (`rbl_db::fixture::build`) in a staging folder in the run's temp folder;
@@ -1386,10 +1519,10 @@ histories, the rows of every table) and the track ids, in order.
 
 It is encrypted with that fixture passphrase, upstream's fixed one, which is
 not a secret. The base keeps it in `fixture.passphrase`; `new-work.sh` copies
-it into the working copy, where `add.sh`, `edit.sh`, `delete.sh` and
-`compare-returned.sh` find it.
+it into the working copy, where `add.sh`, `edit.sh`, `playlist.sh`,
+`delete.sh` and `compare-returned.sh` find it.
 The tool reads only what it is given: pass `--passphrase-file` for
-`readback`, `diff`, `keys` or `add` run by hand.
+`readback`, `diff`, `keys`, `my-tags`, `playlist` or `add` run by hand.
 
 **Its limit**: rekordbox cannot open it, because its passphrase is not
 rekordbox's. It proves the edit and the tooling locally; the operator's
@@ -1416,14 +1549,15 @@ scripts/testcopy/discard-work.sh --work "$work"
 The ids are in `reports/accept-report.json`. Instead of `add.sh`, the tool's
 `add` takes any file (`--path-map`, `--row-only`, `--passphrase-file`); the
 working copy's recorded SHA-256 then no longer matches, so `add.sh`,
-`edit.sh`, `delete.sh` and `pack.sh` refuse it afterwards. Run by hand, the
-tool is outside the sandbox: `readback` and `diff` only read (through
-private copies), `add`, `edit` and `delete` write only the `--db` they are
+`edit.sh`, `playlist.sh`, `delete.sh` and `pack.sh` refuse it afterwards.
+Run by hand, the tool is outside the sandbox: `readback`, `diff`, `my-tags
+--list` and `playlist list` only read (through private copies), `add`,
+`edit`, `my-tags`, `playlist` and `delete` write only the `--db` they are
 given (and, for `add`, its share folder) and their private copies, and
 `write-key` only a file under the `audio/` of the working copy `--work`
 names.
 
-### The end-to-end fixture flow: add, analyse, edit, delete
+### The end-to-end fixture flow: add, analyse, edit, playlists, delete
 
 On the populated base, all inside the sandbox, no real library anywhere:
 
@@ -1435,6 +1569,8 @@ work=$(scripts/testcopy/new-work.sh --base populated --label flow)
 scripts/testcopy/add.sh --work "$work" --tool target/release/rbx-addtrack \
   --library-prefix /Volumes/Test
 scripts/testcopy/edit.sh --work "$work" --tool target/release/rbx-addtrack
+scripts/testcopy/playlist.sh --work "$work" --tool target/release/rbx-addtrack \
+  <two added tracks' ids> 10000
 scripts/testcopy/delete.sh --work "$work" --tool target/release/rbx-addtrack \
   <an added track's id> 10001
 scripts/testcopy/discard-work.sh --work "$work"
@@ -1442,18 +1578,23 @@ scripts/testcopy/discard-work.sh --work "$work"
 
 `add.sh` adds and analyses the click tracks (their analysis files and the
 key rows the analysis makes), the AIFF whose `TKEY` names a key the base
-lacks, and the row-only control; `edit.sh` runs the edit set, the key tag
-and its in-use case; `delete.sh` removes an added track (with analysis
-files) and a base track (`10001`, in a playlist and a history session, which
-`edit.sh` does not touch), then the same ids again, with its in-use case.
-After each of the three, the tool's `quick-check` and `readback` of the
-tracks the step touched; at the end `readback` of every live track and
-`diff` against the base: the base's tracks and the added ones, less the two
-removed, and every other row as the base had it but for the rows the steps
-may change (the added tracks and their key rows, the edited base track, the
-new artist, album, genre and label rows, the removed base track, its
-playlist's entries, the update counter). The end-to-end test runs this flow
-under its watch.
+lacks, and the row-only control; `edit.sh` runs the edit set (the
+fields, the key tag, the analysis lock, My Tags) and its in-use case;
+`playlist.sh` runs the playlist set on two added tracks (the analysed WAV
+and the key track, both edited) and the base's first track (`10000`), with
+its in-use case, and leaves no `rbx-playlist` node in the tree; `delete.sh`
+removes an added track (with analysis files) and a base track (`10001`, in
+a playlist and a history session, which `edit.sh` and `playlist.sh` do not
+touch), then the same ids again, with its in-use case. After each of the
+four, the tool's `quick-check` and `readback` of the tracks the step
+touched; at the end `readback` of every live track and `diff` against the
+base: the base's tracks and the added ones, less the two removed, and every
+other row as the base had it but for the rows the steps may change (the
+added tracks and their key rows, the edited base track, the new artist,
+album, genre and label rows, the added track's My Tag rows (tombstoned) and
+the base track's two, the folder and the two playlists with their entries
+(tombstoned), the removed base track, its playlist's entries, the update
+counter). The end-to-end test runs this flow under its watch.
 
 ## The operator's check on the rekordbox machine
 
