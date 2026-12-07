@@ -387,11 +387,20 @@ fn may_predate_my_tags(base: &LibraryBaseline) -> bool {
     base.tracks.values().all(|d| d.my_tags.is_empty())
 }
 
+/// Whether the baseline may have been written before the SDK gave a
+/// track's `artwork_path`: no track of it has one. A file without the key
+/// reads every track's as `None`, and nothing tells it from a baseline of a
+/// library with no artwork.
+fn may_predate_artwork_path(base: &LibraryBaseline) -> bool {
+    base.tracks.values().all(|d| d.artwork_path.is_none())
+}
+
 /// Everything that differs between the baseline and a fresh read. `info.source`
 /// and `info.provenance` are what produced the read, not what it says, so they
 /// are not compared. Nor is a track's `mapped`, nor its `color_id` against a
 /// baseline written before it, nor its `my_tags` against a baseline with no
-/// My Tag (see `tracks` below).
+/// My Tag, nor its `artwork_path` against a baseline with no artwork (see
+/// `tracks` below).
 pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     let mut out = Vec::new();
     // Everything in `info` but what produced the read (`source`, `provenance`),
@@ -430,8 +439,11 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     // track has a My Tag (`may_predate_my_tags`): a file written before the
     // field reads every track's as empty, which would report every tagged
     // track as CHANGED, and nothing tells it from a library with none.
+    // `artwork_path` likewise, against a baseline in which no track has
+    // artwork (`may_predate_artwork_path`).
     let without_color_id = predates_color_id(base);
     let without_my_tags = may_predate_my_tags(base);
+    let without_artwork_path = may_predate_artwork_path(base);
     let tracks = |m: &BTreeMap<String, TrackDetails>| -> BTreeMap<String, (String, Value)> {
         m.iter()
             .map(|(id, d)| {
@@ -443,6 +455,9 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
                     }
                     if without_my_tags {
                         o.remove("my_tags");
+                    }
+                    if without_artwork_path {
+                        o.remove("artwork_path");
                     }
                 }
                 (id.clone(), (d.summary.title.clone(), v))
@@ -972,6 +987,56 @@ mod tests {
         assert_eq!(
             fields(&diff(&base, &renamed)),
             [("track b (b)", "track.my_tags")]
+        );
+    }
+
+    /// The library `day` reads with track b's artwork.
+    fn with_artwork() -> Capture {
+        let mut now = day(&[]);
+        now.tracks.get_mut("b").unwrap().artwork_path =
+            Some("/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png".into());
+        now
+    }
+
+    /// A baseline written before `artwork_path` reads every track's as
+    /// `None`; the same library read now has its artwork. That is no change,
+    /// and a change beside it still is.
+    #[test]
+    fn artwork_paths_are_not_compared_against_a_baseline_with_none() {
+        let mut value =
+            serde_json::to_value(document(with_artwork(), src(), &PathMap::default())).unwrap();
+        for d in value["tracks"].as_object_mut().unwrap().values_mut() {
+            d.as_object_mut().unwrap().remove("artwork_path").unwrap();
+        }
+        let base: LibraryBaseline = serde_json::from_value(value).unwrap();
+        assert!(may_predate_artwork_path(&base));
+        assert!(diff(&base, &with_artwork()).is_empty());
+        let mut retimed = with_artwork();
+        retimed.tracks.get_mut("b").unwrap().summary.bpm_x100 = Some(12_900);
+        assert_eq!(
+            fields(&diff(&base, &retimed)),
+            [("track b (b)", "track.bpm_x100")]
+        );
+    }
+
+    /// A baseline with artwork is compared on `artwork_path`: artwork lost,
+    /// gained or moved is a change.
+    #[test]
+    fn artwork_paths_are_compared_against_a_baseline_with_artwork() {
+        let base = document(with_artwork(), src(), &PathMap::default());
+        assert!(!may_predate_artwork_path(&base));
+        assert!(diff(&base, &with_artwork()).is_empty());
+        let mut cleared = with_artwork();
+        cleared.tracks.get_mut("b").unwrap().artwork_path = None;
+        assert_eq!(
+            fields(&diff(&base, &cleared)),
+            [("track b (b)", "track.artwork_path")]
+        );
+        let mut gained = with_artwork();
+        gained.tracks.get_mut("a").unwrap().artwork_path = Some("/PIONEER/Artwork/a.jpg".into());
+        assert_eq!(
+            fields(&diff(&base, &gained)),
+            [("track a (a)", "track.artwork_path")]
         );
     }
 

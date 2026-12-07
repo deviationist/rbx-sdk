@@ -904,10 +904,11 @@ each agreeing with the edit it feeds, so a choice offered is never refused
 for being one the edit does not know: the key names and the format rule are
 the edits' own code, and every colour id is one the colour edit accepts
 (`tests/edit_track.rs` and `tests/edit_add.rs` pin all three). A fourth,
-the My Tag catalog, gives a form its My Tags. None needs the feature
-`write` or an `AccessMode`; the three on a `LibraryCopy` read the private
-copy (*The copy rule*), so they refuse the installed library as every read
-does.
+the My Tag catalog, gives a form its My Tags, and a track's artwork path and
+the artwork image check give it the artwork (*Artwork*, below). None needs
+the feature `write` or an `AccessMode`; the reads on a `LibraryCopy` read
+the private copy (*The copy rule*), so they refuse the installed library as
+every read does.
 
 **Key names: `LibraryCopy::key_names()`**, a list of names
 (`Result<Vec<String>, LibraryError>`). They are the names an edit of the
@@ -1016,6 +1017,48 @@ else, each with its own reason: a path that is not a regular file (also
 `unsupported_format`, so a picker offers regular files only), a path that is
 not absolute or not UTF-8, unreadable tags, a key tag that is not a key, a
 track already in the library.
+
+### Artwork
+
+**A track's artwork: `TrackDetails::artwork_path`**, on every read of a
+track's details: the track's `ImagePath` as the library stores it,
+share-relative (`/PIONEER/Artwork/3f2/<uuid>/artwork.png`), or `None` for a
+track without artwork (`NULL` or `""`). It is upstream's index's read
+(`rbl_index::Library::artwork_path_of`), the one upstream's app makes for
+its Artwork tab (`src-tauri/src/details.rs`, `track_details`, which takes an
+empty path as no artwork). The file it names is not looked at: on a copy
+whose share lacks it, the path is still given. `tests/library_artwork.rs`
+compares it with upstream's index on the same library.
+
+**The image check: `check_artwork_image(path)`**, on no library
+(`Result<ArtworkImage, ArtworkImageRefusal>`, `json-shape.md`, *Library*):
+the checks an artwork edit makes on its image before anything is written,
+as a read, so a form, a dry run and the write ask the same code. It reads
+the file once, at most 32 MiB and one byte (`MAX_ARTWORK_BYTES` is 32 MiB),
+follows a link, and writes nothing. An image it takes gives its `format`
+(`jpeg` or `png`, by the extension), `size`, `sha256`, `width` and `height`.
+The checks run in this order, and the first that fails is the refusal's
+`reason`:
+
+| Reason | Refused when |
+|---|---|
+| `not_absolute` | the path is relative: the SDK has no working directory to join it to (a head joins it) |
+| `not_jpeg_or_png` | the extension is not `jpg`, `jpeg` or `png`, in any case: upstream's own rule and message (`<path> is not a JPEG or PNG`, `rbl_db::write::Writer::set_artwork`), before the file is looked at |
+| `not_a_file` | nothing is there, or it is not a regular file once links are followed (a folder, a FIFO, a socket, a device): from the metadata, never by opening, so a FIFO cannot block it |
+| `too_large` | over 32 MiB by its size; the read stops at 32 MiB and one byte, so a file that grows past it is refused too |
+| `wrong_signature` | the first bytes are not the extension's format: JPEG's `FF D8 FF` for `jpg` and `jpeg`, PNG's `89 50 4E 47 0D 0A 1A 0A` for `png` |
+| `undecodable` | upstream's `image` crate does not decode it (`image::load_from_memory`, the JPEG and PNG decoders upstream builds, within the crate's default memory limit) |
+| `unreadable` | the metadata or the read fails (a file this user may not read, a folder it may not search) |
+
+**Stricter than upstream's app, by the operator's choice**: the app's Add
+Artwork passes the chosen file straight to upstream's
+`set_artwork_with_undo`, which checks the extension only and files bytes
+that do not decode as given, without the two small sizes. The check also
+decodes as upstream checks an embedded cover before it files one
+(`save_embedded_cover`). The SDK resizes nothing: upstream's call keeps the
+image's bytes and makes the 240 and 80 squares itself. The `image` crate is
+upstream's own line in `rbl-db`'s manifest, under `rekordbox`, so the build
+gains no package and the default build none of it.
 
 ## Analysis state
 

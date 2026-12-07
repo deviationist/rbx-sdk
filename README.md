@@ -87,8 +87,11 @@ other table moved (`docs/library-edits.md`, `docs/library.md`).
    library's key names (`LibraryCopy::key_names`) and colours
    (`LibraryCopy::colors`), its My Tag catalog (`LibraryCopy::my_tags`)
    and a track's live My Tag ids, the ones the catalog does not list
-   included (`LibraryCopy::track_my_tag_ids`), and whether `add_track`
-   imports a file's format (`is_importable`). See `docs/library.md`.
+   included (`LibraryCopy::track_my_tag_ids`), whether `add_track`
+   imports a file's format (`is_importable`), a track's artwork path
+   (`artwork_path` in its details), and the checks an image for artwork
+   must pass (`check_artwork_image`: a regular JPEG or PNG of at most
+   32 MiB whose bytes match its name and decode). See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.

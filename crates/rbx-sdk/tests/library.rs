@@ -1031,6 +1031,9 @@ fn expected_details(index: usize, t: &TrackSpec, map: &PathMap) -> TrackDetails 
         playlists: playlists_of(index, t),
         // The fixture's catalog has tags, but no track carries one.
         my_tags: Vec::new(),
+        // The fixture stores no `ImagePath` (`NULL`); `library_artwork.rs`
+        // reads one that is set.
+        artwork_path: None,
     }
 }
 

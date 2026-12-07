@@ -15,11 +15,12 @@
 )] // one data table
 
 use rbx_sdk::library::{
-    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck,
-    LibraryInfo, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, MyTag,
-    MyTagCategory, MyTagRef, PairReport, PathReport, PathState, PlaylistKind, PlaylistNode,
-    PlaylistRef, RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath,
-    TrackSummary, UnmappedPrefix, WriteChecks,
+    AnalysisState, ArtworkFormat, ArtworkImage, ArtworkImageReason, ArtworkImageRefusal,
+    ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck, LibraryInfo,
+    LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, MyTag, MyTagCategory,
+    MyTagRef, PairReport, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef,
+    RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
+    UnmappedPrefix, WriteChecks,
 };
 use rbx_sdk::tags::AudioFormat;
 use rbx_sdk::{ErrorInfo, ErrorKind, LibraryError, LIBRARY_SCHEMA_VERSION};
@@ -145,6 +146,9 @@ fn details() -> TrackDetails {
             my_tag_ref("71", "Peak", "Situation"),
             my_tag_ref("67", "Warm-up", "Situation"),
         ],
+        artwork_path: Some(
+            "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png".into(),
+        ),
     }
 }
 
@@ -215,6 +219,7 @@ fn bare_details() -> TrackDetails {
         },
         playlists: vec![],
         my_tags: vec![],
+        artwork_path: None,
     }
 }
 
@@ -716,6 +721,32 @@ fn built() -> Value {
     })
     .collect();
     out.insert("running_apps".into(), Value::Array(apps));
+    // The artwork image check: an image it took, one it refused.
+    let image = ArtworkImage {
+        schema_version: V,
+        path: "/srv/covers/click.png".into(),
+        format: ArtworkFormat::Png,
+        size: 48_213,
+        sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+        width: 300,
+        height: 100,
+    };
+    let value = serde_json::to_value(&image).unwrap();
+    assert_eq!(
+        serde_json::from_value::<ArtworkImage>(value.clone()).unwrap(),
+        image
+    );
+    out.insert("artwork_image".into(), value);
+    let refusal = ArtworkImageRefusal {
+        reason: ArtworkImageReason::WrongSignature,
+        message: "/srv/covers/click.jpg is named as a JPEG but does not start as one".into(),
+    };
+    let value = serde_json::to_value(&refusal).unwrap();
+    assert_eq!(
+        serde_json::from_value::<ArtworkImageRefusal>(value.clone()).unwrap(),
+        refusal
+    );
+    out.insert("artwork_image_refused".into(), value);
     // The colour list: No Color, a stock name, a library's own.
     let colors = vec![
         ColorChoice { id: 0, name: None },
@@ -890,6 +921,7 @@ fn a_summary_has_the_0_2_0_keys_and_color_id_and_the_details_add_my_tags() {
     // The details and the found outcome add only their own keys.
     let details_keys = [
         "album_artist",
+        "artwork_path",
         "bit_depth",
         "bitrate_kbps",
         "comment",
@@ -996,6 +1028,56 @@ fn json_without_my_tags_reads_as_none() {
             ..details()
         }
     );
+}
+
+/// `artwork_path` came after version 1 was set, as an additive field: track
+/// details written before it (no `artwork_path` key) still read, with no
+/// artwork, also inside the tagged outcome (a golden baseline). A track
+/// without artwork has the key, `null`.
+#[test]
+fn json_without_artwork_path_reads_as_none() {
+    let mut value = serde_json::to_value(TrackOutcome::Found(details())).unwrap();
+    assert_eq!(
+        value["artwork_path"],
+        "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png"
+    );
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("artwork_path")
+        .unwrap();
+    let TrackOutcome::Found(read) = serde_json::from_value::<TrackOutcome>(value).unwrap() else {
+        panic!("a found outcome");
+    };
+    assert_eq!(
+        read,
+        TrackDetails {
+            artwork_path: None,
+            ..details()
+        }
+    );
+    let bare = serde_json::to_value(bare_details()).unwrap();
+    assert_eq!(bare["artwork_path"], Value::Null);
+}
+
+/// The artwork image check's reasons and formats have their JSON names.
+#[test]
+fn artwork_image_reasons_and_formats_have_their_json_names() {
+    for (reason, name) in [
+        (ArtworkImageReason::NotAbsolute, "not_absolute"),
+        (ArtworkImageReason::NotJpegOrPng, "not_jpeg_or_png"),
+        (ArtworkImageReason::NotAFile, "not_a_file"),
+        (ArtworkImageReason::TooLarge, "too_large"),
+        (ArtworkImageReason::WrongSignature, "wrong_signature"),
+        (ArtworkImageReason::Undecodable, "undecodable"),
+        (ArtworkImageReason::Unreadable, "unreadable"),
+    ] {
+        assert_eq!(serde_json::to_value(reason).unwrap(), Value::from(name));
+        assert_eq!(reason.as_str(), name);
+    }
+    for (format, name) in [(ArtworkFormat::Jpeg, "jpeg"), (ArtworkFormat::Png, "png")] {
+        assert_eq!(serde_json::to_value(format).unwrap(), Value::from(name));
+    }
 }
 
 /// The catalog's and a track's My Tags: every field present, a category

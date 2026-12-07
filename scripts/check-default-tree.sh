@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails when the default build of rbx-sdk pulls in the rekordbox feature's
 # crates (SQLCipher through rbl-db, the library index, lofty, the write
-# checks' process list sysinfo).
+# checks' process list sysinfo, the artwork image check's decoder image).
 # FEATURES=<list> is passed to `cargo tree --features`: the negative case
 # (FEATURES=rekordbox must fail naming rbl-db).
 set -euo pipefail
@@ -22,7 +22,7 @@ for tree in "${trees[@]}"; do
 done
 labels=(rbx-sdk rbx-analyze)
 for i in 0 1; do
-    for crate in rbl-db rbl-index rusqlite lofty sysinfo; do
+    for crate in rbl-db rbl-index rusqlite lofty sysinfo image; do
         if grep -qE "^${crate} v" <<<"${trees[$i]}"; then
             echo "check-default-tree: the default build of ${labels[$i]} contains ${crate}" >&2
             status=1
@@ -30,6 +30,6 @@ for i in 0 1; do
     done
 done
 if [ "$status" -eq 0 ]; then
-    echo "check-default-tree: ok (no rbl-db, rbl-index, rusqlite, lofty or sysinfo in the default tree of rbx-sdk or rbx-analyze)"
+    echo "check-default-tree: ok (no rbl-db, rbl-index, rusqlite, lofty, sysinfo or image in the default tree of rbx-sdk or rbx-analyze)"
 fi
 exit "$status"

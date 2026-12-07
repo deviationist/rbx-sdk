@@ -93,6 +93,13 @@ impl LibraryCopy {
                 cues: cue_summary(&self.index, row),
                 playlists,
                 my_tags,
+                // Upstream's app's Artwork tab read (`details.rs`,
+                // `track_details`): its index's path, empty for none.
+                artwork_path: self
+                    .index
+                    .artwork_path_of(id)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string),
             }
         })
     }

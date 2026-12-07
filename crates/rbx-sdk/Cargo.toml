@@ -20,6 +20,7 @@ rekordbox = [
     "dep:tempfile",
     "dep:unicode-normalization",
     "dep:sysinfo",
+    "dep:image",
 ]
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
@@ -48,6 +49,11 @@ tempfile = { workspace = true, optional = true }
 # `rbl-db`'s manifest, so the tree gains no package; the version follows
 # `rbl-db`'s (a bump that moves upstream's shows two in `cargo tree -d`).
 sysinfo = { version = "0.32", default-features = false, features = ["system"], optional = true }
+# The artwork image check's decode (`check_artwork_image`): upstream's own
+# line in `rbl-db`'s manifest, the decoders upstream builds, so the tree
+# gains no package; the version follows `rbl-db`'s (a bump that moves
+# upstream's shows two in `cargo tree -d`).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
 
 [dev-dependencies]
 # Turns on `testing` for the integration tests (tests/*.rs).
