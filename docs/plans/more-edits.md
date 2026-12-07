@@ -1,20 +1,23 @@
 # More edits: My Tags, artwork, BPM, Reload Tag, the analysis lock, cues and playlists
 
-Status: proposed 2026-12-06; the operator's decisions recorded 2026-12-07
-(*Decisions recorded*), none left open. Base branch: `main`. Slug:
+Status: proposed 2026-12-06. Cycle 1 (the analysis lock, My Tags,
+playlists): the operator's decisions recorded 2026-12-07 (*Decisions
+recorded*), released 2026-12-07 as SDK `0.11.0` and rb-cli `0.13.0`.
+Cycle 2 (artwork, Reload Tag): proposed 2026-12-07, decisions 5 to 9 open
+(*Cycle 2*, *Open decisions (cycle 2)*), for SDK `0.12.0` and rb-cli
+`0.14.0`. Cycle 3 (cues): planned. Base branch: `main`. Slug:
 `more-edits`. The follow-ups of `edit-delete-tracks.md` (*Follow-ups*, and
-the fields its decision 1 left out), surveyed together, with the cut for
-the next development cycle (`docs/releasing.md`, *Development cycles*): one
-SDK release
-(`0.11.0`) and one rb-cli release (`0.13.0`). The rest is planned as later
-cycles. Builds on `edit-delete-tracks.md` (the edit pattern), `write-checks.md`
-(the two tiers and the override), `add-track.md` (the share folder, the test
-copies) and `read-only.md` (`AccessMode`).
+the fields its decision 1 left out), surveyed together and cut into
+development cycles (`docs/releasing.md`, *Development cycles*), each one SDK
+release and one rb-cli release. Builds on `edit-delete-tracks.md` (the edit
+pattern), `write-checks.md` (the two tiers and the override),
+`add-track.md` (the share folder, the test copies) and `read-only.md`
+(`AccessMode`).
 
 Upstream is read at the pinned tag, `v1.11.0`; every upstream `file:line`
 below is there, and `write.rs` is `crates/rbl-db/src/write.rs`. SDK
 `file:line`s are `main` at `4bca98f`; rb-cli's are `main` at `967e0a4`
-(`0.12.0`).
+(`0.12.0`), but in *Cycle 2*, which names its own.
 
 ## Why
 
@@ -374,7 +377,9 @@ Every new SDK write is a function behind `write`, with options carrying
    (`library/edit/target.rs:92`), unchanged: tier 1 (`not_at_rest`), the
    target (`target_unsafe`), tier 2 (`app_running`); with the override the
    tiers are recorded in `overridden_checks`. A call that writes the share
-   folder adds the share guard (*The share guard for edits*, cycle 2).
+   folder adds the share guard (*Cycle 2*, *The share guard*): here, or,
+   for Reload Tag, at step 5, once the row shows whether a cover may be
+   written.
 3. **Arguments that need no library**: ids in their own decimal spelling
    (`not_found` otherwise, as `edit_track` does), values parsed where the
    SDK must pick the call. Refused before anything is opened for writing.
@@ -770,143 +775,833 @@ three playlists of five tracks; folders are made by the flow.
 
 ---
 
-## Cycle 2 (planned): artwork and Reload Tag
+## Cycle 2: artwork and Reload Tag
 
-Both write into the share folder, so they share one safety story and one
-guard. Not started until cycle 1 is released.
+Proposed 2026-12-07, after cycle 1's release (SDK `0.11.0`, rb-cli
+`0.13.0`). The cut: artwork (set and clear) and Reload Tag, in one SDK
+release (`0.12.0`) and one rb-cli release (`0.14.0`). Five choices are the
+operator's (*Open decisions (cycle 2)*, decisions 5 to 9); the plan below is
+written as each recommends, and each says what its other options change.
+Upstream is still read at `v1.11.0`; SDK `file:line`s in this section are
+`main` at `e01f514` (`0.11.0`), rb-cli's are `main` at `97c1a68` (`0.13.0`).
 
-### The share guard for edits
+What is new: until now only an add wrote into the share folder (its own
+analysis files, and the embedded cover upstream's import files). Both items
+here are edits that write files there, through upstream's calls, and Reload
+Tag is the first edit that reads an audio file. So the cycle adds what the
+pattern (*The pattern every new write follows*) did not have: a share guard
+that covers every folder upstream's artwork writes go through, and a
+read-back of the files as well as the rows.
 
-Moved from `add.rs` into `library/edit/target.rs` (shared, unchanged for
-add) and widened for these two:
+### Where the SDK and rb stand (after cycle 1)
 
-- `<folder of master_db>/share` is a folder (`share_missing`, a link is not
-  taken); `share/PIONEER` and `share/PIONEER/Artwork`, when they exist, are
-  plain folders (`target_unsafe`), as add checks today;
-- **new**: every entry of `share/PIONEER/Artwork` named with three
-  hexadecimal characters is a plain folder (`target_unsafe`). Upstream
-  writes into `Artwork/<first three characters of a new UUID>/<UUID>/`
-  through `create_dir_all`, which follows a link; one listing of that
-  folder closes the hole.
+- **SDK** (`0.11.0`): `add_track`, `edit_track` (18 fields, the analysis
+  lock among them: `EditField::ALL`, `library/edit/model.rs:443`),
+  `edit_my_tags`, `delete_tracks`, `edit_playlist`. Only `add_track` checks
+  the share folder (`check_target` and `plain_share_folders`,
+  `library/edit/add.rs:221`, `:244`). `TrackDetails` has no artwork path
+  (`row_snapshot` and the delete outcome carry `ImagePath` as stored);
+  `tags::read_tags` and `tags::read_artwork` (`tags/read.rs:25`, `:55`) read
+  a file's tags and picture through upstream's read.
+- **rb** (`0.13.0`): `rb library edit` (`--set`, `--from-json`, `-i`,
+  `--dry-run`), `my-tags`, `playlist`, `delete`, `add`; `rb tags artwork`
+  prints a file's embedded picture. rb's add preview repeats the share
+  checks in its own code (`check_share`, `src/library/add_preview.rs:391`).
+
+### The share guard
+
+Every call that can write into the share folder runs it after the target
+guard and the write checks, before anything is opened for writing (S7). It
+moves out of `add.rs` into a module built with `rekordbox` that only lists
+and stats (`library/share_check.rs`), so the write guard and a public read
+are the same code, as the `not_at_rest` refusal and the `write_checks` read
+share `library/in_use.rs`:
+
+```rust
+/// The copy's share folder, checked as a write into it checks it: the
+/// folder, then each folder upstream writes through. Lists and stats only.
+pub fn share_check(master_db: &Path) -> Result<PathBuf, ShareProblem>;
+pub struct ShareProblem { pub reason: ShareReason, pub message: String }   // share_missing | target_unsafe
+```
+
+| Check | Refused | Why |
+|---|---|---|
+| `<folder of master_db>/share` is a folder, not a link | `share_missing` | as an add checks it today |
+| `share/PIONEER`, `share/PIONEER/Artwork` and `share/PIONEER/USBANLZ`, where they exist, are plain folders | `target_unsafe` | as an add checks them today |
+| **New**: every entry of `share/PIONEER/Artwork` whose name is three hexadecimal characters, in any letter case, is a plain folder (not a link, not a file); a folder that cannot be listed is refused too | `target_unsafe` | upstream picks the folder inside its call, the first three characters of a new UUID (`Rng::uuid4`, lower-case hex, `crates/rbl-core/src/ids.rs:86`), and makes it with `rbl_core::durable::create_dir_all` (`crates/rbl-core/src/durable.rs:213`, over `std::fs::create_dir_all`), which follows a link. The SDK cannot know the name before the call, so it checks every name upstream could pick. Any case, because on a case-insensitive file system `ABC` is the folder `abc` |
+
+- **Who runs it**: `add_track` (its import files a file's embedded cover in
+  one of these folders: `import_covers`, `write.rs:3087`, then
+  `import_artwork` `:5042` and `save_embedded_cover` `:6317`, so the new
+  check closes the same hole for an add); an artwork set; Reload Tag on a
+  track with no artwork, the one case where its call may write a cover. An
+  artwork clear, and a reload of a track that has artwork, write no file and
+  need no share folder.
+- **What it cannot see**: a link made in the share after the listing and
+  before upstream's call, by another program on the same copy (which the
+  write checks look for). An artwork set's or a reload cover's read-back
+  then finds the new folder outside the share's canonical path and fails.
+  A mount point under the share is not looked for, as for an add today.
+- **The add's contract changes** by one `target_unsafe` case:
+  `library-edits.md` (*The target and the write checks*) says so, and rb's
+  add preview calls `share_check` instead of its own copy (R5).
 
 ### Artwork: a field of `edit_track`
 
-**SDK.** `EditField::Artwork`, JSON `artwork`, column `ImagePath`, upstream
-call `set_artwork_with_undo` (`write.rs:5032`). The value is the absolute
-path of an image on this machine (no path map: it is not a library path),
-or empty for Delete Artwork.
+**Upstream** (*Artwork*, above). `set_artwork_with_undo(content, image)`
+(`write.rs:5032`) reads the row's `ImagePath` (`track_edit`, `:4043`; a
+track that is not live fails there, before any file), then `set_artwork`
+(`:5013`): the extension (`jpg`, `jpeg` or `png` in any case, else `<path>
+is not a JPEG or PNG`); the whole image read with `std::fs::read`; a new
+UUID; `write_artwork_sizes` (`:6903`): `artwork.<ext>` with the bytes as
+given and, when they decode, `artwork_m.jpg` (240×240) and `artwork_s.jpg`
+(80×80) cut to the middle square, each through `rbl_core::durable::write`
+(`durable.rs:235`: a temporary file in the folder, flushed, renamed into
+place, the folder synced); **then** the row (`touch_content`, `:5621`:
+`ImagePath`, a new `rb_local_usn`, `updated_at`, the counter, in one
+transaction). With no image: `ImagePath` becomes `""` and no file is
+written.
 
-Refused before anything is written, in this order after the target and the
-write checks:
+**Upstream's app around it**: Add Artwork and Delete Artwork
+(`src-tauri/src/details.rs:542`, `:573`), once per selected track
+(`each_track`, `commands.rs:5068`, rolled back on a failure). The picker
+offers `jpg`, `jpeg` and `png` (`src/ipc/client.ts:561`) and its path goes
+to the crate as it is: the app resizes nothing and makes no thumbnail of
+its own (the crate makes the two small sizes). The app asks before Delete
+Artwork (`src/views/info/InfoPanel.tsx:856`), and its Remove button is off
+for one track with no artwork (`InfoPanel.tsx:271`, `:887`); for a
+selection it is on once the first track has artwork or the tracks differ
+(`:220`), so a mixed selection writes `""` over none.
 
-| Reason | When |
-|---|---|
-| `share_missing`, `target_unsafe` | the share guard above; for a set only (a clear writes no file) |
-| `invalid_value` | the path is not absolute; it is not a regular file after links are followed (a FIFO or a device would block upstream's read); it is over 32 MiB (upstream reads it whole); its extension is not `jpg`, `jpeg` or `png` in any case (upstream's own refusal, pinned, checked first so it comes before anything is read); its first bytes are not a JPEG or PNG signature (the SDK's, *Chosen in this plan*) |
-| `not_found` | as `edit_track` |
+**SDK reads (S8)**, with `rekordbox`:
 
-**What is written** (a set): a new folder
-`share/PIONEER/Artwork/<three characters>/<UUID>/` holding `artwork.<ext>`
-(the image's bytes as given) and, when the image decodes, `artwork_m.jpg`
-and `artwork_s.jpg`; each by upstream's durable write (a temporary file in
-that folder, renamed into place). Then the row: `ImagePath`
-`/PIONEER/Artwork/<three>/<UUID>/artwork.<ext>`. A clear writes `""` and no
-file; the old image's files stay in both cases.
+```rust
+// TrackDetails gains (additive):
+pub artwork_path: Option<String>,   // ImagePath as upstream's index gives it, share-relative; None for NULL or ""
+
+/// The image checks an artwork edit makes, as a read, so rb's dry run and
+/// form ask the same code. Reads the file once, at most 32 MiB and one
+/// byte; writes nothing.
+pub fn check_artwork_image(path: &Path) -> Result<ArtworkImage, ArtworkImageRefusal>;
+pub struct ArtworkImage {
+    pub schema_version: u32, pub path: String, pub format: ArtworkFormat,   // jpeg | png
+    pub size: u64, pub sha256: String, pub width: u32, pub height: u32,
+}
+pub struct ArtworkImageRefusal { pub reason: ArtworkImageReason, pub message: String }
+```
+
+- `artwork_path` is upstream's `rbl_index::Library::artwork_path_of`
+  (`crates/rbl-index/src/lib.rs:647`), the read upstream's app makes for its
+  Artwork tab (`src-tauri/src/details.rs:109`).
+- **The image checks**, in this order (decision 7, as recommended):
+
+| Reason | Refused when | Why |
+|---|---|---|
+| `not_absolute` | the path is relative | the SDK has no working directory to join it to; rb joins it |
+| `not_jpeg_or_png` | the extension is not `jpg`, `jpeg` or `png` in any case | upstream's own rule, with its message (`<path> is not a JPEG or PNG`, pinned). First, before the file is looked at |
+| `not_a_file` | the path is not there, or is not a regular file once links are followed (a folder, a FIFO, a socket, a device) | upstream reads the file whole: a FIFO would block it, a device could be endless. Checked from the metadata, never by opening |
+| `too_large` | over 32 MiB by its size; the read stops at 32 MiB and one byte, so a file that grows is refused too | upstream holds the whole file in memory and decodes it |
+| `wrong_signature` | the first bytes are not JPEG's (`FF D8 FF`) for `jpg` or `jpeg`, or PNG's (`89 50 4E 47 0D 0A 1A 0A`) for `png` (the SDK's `sniff_mime`, `tags/artwork.rs:9`) | upstream files the bytes under the extension given; its own embedded-cover path names the file by its bytes (`save_embedded_cover`, `write.rs:6322-6328`) |
+| `undecodable` | upstream's `image` crate does not decode it (`image::load_from_memory`, the JPEG and PNG decoders upstream builds, within the crate's default memory limit) | as upstream checks an embedded cover before it publishes it (`write.rs:6329-6331`); so upstream always writes the two small sizes, and the read-back expects three files |
+| `unreadable` | the read fails | |
+
+- **`image`** comes in as `sysinfo` did: upstream's own line in `rbl-db`'s
+  manifest (`image = { version = "0.25", default-features = false, features
+  = ["jpeg", "png"] }`, `crates/rbl-db/Cargo.toml:33`), optional under
+  `rekordbox`, so the tree gains no package. The width and height are for
+  rb's review and dry run.
+
+**SDK write (S9)**: `EditField::Artwork`, JSON `artwork`, column
+`ImagePath`, upstream call `set_artwork_with_undo`. `EditField::ALL`
+becomes `[EditField; 19]` (the cycle's minor bump). The value is an image's
+absolute path (Add Artwork) or empty (Delete Artwork). It is never mapped:
+the image is a file on this machine, not a library path.
+
+The steps, numbered as in *The pattern every new write follows*:
+
+1. Read-only: `refused`, `read_only_mode`; the image is not looked at.
+2. The target guard and the write checks; then, for a set, the share guard
+   (`share_missing`, `target_unsafe`).
+3. The id; for a set, `check_artwork_image`: any refusal is
+   `invalid_value` with its message. Its size and SHA-256 are kept for the
+   read-back.
+4. Upstream's `Writer` on the copy, backups off, its share root the folder
+   step 2 checked.
+5. `has_track` (`not_found`); the track's row as stored, every column. **A
+   clear of a track that shows no artwork** (`ImagePath` NULL or `""`) **is
+   not called**: `changed: false`, nothing written (*Chosen for cycle 2*).
+6. Before, in the session: a mark of every table but `djmdContent` and
+   `agentRegistry` (`read::table_marks`, `library/edit/read.rs:967`); for a
+   set, a listing of `share/PIONEER/Artwork` two levels deep (each
+   three-character folder, and each entry in it with its type).
+7. The call, guarded. Upstream's extension refusal cannot follow step 3
+   (the same path, the same rule); it stays pinned, so an upstream that
+   changes it shows. Any error is `failed`, `library_changed: true`, and for
+   a set the listing is taken again (*A failure*, below).
+8. After, in the session: the row, the edit upstream returned, the listing.
+9. The writer is dropped; no sidecar file of the database may remain (with
+   the override, recorded).
+10. **The read-back**, on a fresh private copy:
+    - `quick_check`; `TrackDetails.artwork_path` and `ImagePath` as stored
+      are `after`;
+    - every other column of the row as it was, but `rb_local_usn` (above
+      the one before) and `updated_at`; no other table moved;
+    - for a set, `ImagePath` is `/PIONEER/Artwork/<b>/<uuid>/artwork.<ext>`:
+      a plain share-relative path (no `.`, `..`, empty name or backslash:
+      the rule of `summary::under_share`, `library/edit/summary.rs:22`),
+      `<uuid>` in upstream's shape (8-4-4-4-12 lower-case hex), `<b>` its
+      first three characters, `<ext>` the extension given, in lower case;
+    - the listing after is the one before plus `<b>/<uuid>` (and `<b>` when
+      it is new): nothing gone, nothing else new;
+    - `<b>/<uuid>` is a plain folder whose canonical path lies under the
+      share's canonical `PIONEER/Artwork`, holding exactly `artwork.<ext>`,
+      `artwork_m.jpg` and `artwork_s.jpg`, each a regular file with one
+      link (each is a new file renamed into a new folder, so no write lands
+      on an inode another name shares);
+    - `artwork.<ext>` holds the bytes step 3 read (size and SHA-256);
+      `artwork_m.jpg` and `artwork_s.jpg` decode as JPEG at 240×240 and
+      80×80;
+    - the image given has the size, SHA-256 and mtime step 3 saw;
+    - for a clear, `ImagePath` is `""`.
+11. The outcome.
 
 **Outcome**: `edited` gains `artwork_files`, present for `artwork` only:
-the share-relative paths of the files the call wrote, in name order.
-`failed` gains `share_changed` for `artwork`: true once upstream's call
-began, since its files come before the row.
+each file the call wrote, `{ path, size, sha256 }` (the add's `WrittenFile`,
+`library/edit/model.rs:108`), the path share-relative, in name order; `[]`
+for a clear. `failed` gains `share_changed` and `share_files`, present for
+`artwork` and `reload_tags` only (*A failure*). `EditRefusalReason`
+(`model.rs:611`) gains `share_missing`, an additive variant of a
+`#[non_exhaustive]` enum (`json-shape.md`, *Versioning rule*).
 
-**The read-back** (step 10, beyond the row):
+```json
+{ "status": "edited", "schema_version": 1, "id": "123456789", "title": "click 120",
+  "field": "artwork", "value": "/srv/covers/click.png", "column": "ImagePath",
+  "changed": true, "before": null,
+  "after": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png",
+  "stored_before": "",
+  "stored_after": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png",
+  "artwork_files": [
+    { "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png", "size": 48213, "sha256": "…" },
+    { "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork_m.jpg", "size": 9120, "sha256": "…" },
+    { "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork_s.jpg", "size": 2311, "sha256": "…" } ],
+  "stored_path": "/Volumes/Music/set/click 120.aiff",
+  "local_path": "/srv/music/set/click 120.aiff", "mapped": true,
+  "overridden_checks": null }
+```
 
-- `ImagePath` is `after`;
-- the new folder's canonical path is under the share's canonical
-  `PIONEER/Artwork`, and it holds exactly `artwork_files`;
-- `artwork.<ext>` has the SHA-256 the image had before the call;
-  `artwork_m.jpg` and `artwork_s.jpg`, when listed, start with a JPEG
-  signature and are not empty;
-- a listing of `share/PIONEER/Artwork` before and after differs by the new
-  folder and, when it was new, its three-character parent; nothing else in
-  the share changed;
-- the image given is unchanged (bytes and mtime).
+**What "unchanged" means**:
 
-**What "unchanged" means**: a set always changes the row and writes new
-files (`changed: true`). A clear of a track whose `ImagePath` is already
-`""` writes the row again with `changed: false`; NULL to `""` is
-`changed: true`, though both show no artwork. The read-back expects the row
-written in each case.
+| Edit | Called | `changed` | The row |
+|---|---|---|---|
+| A set, also of the image the track shows | yes | `true`: a new folder and a new path every time | written |
+| A clear of a track with artwork | yes | `true` | written (`""`) |
+| A clear of a track without (NULL or `""`) | no | `false` | not written; no file |
 
-**May change**: the row's `ImagePath`, `rb_local_usn`, `updated_at`; the
-counter; one new folder with up to three files under
-`share/PIONEER/Artwork/`. **Must not**: any other file of the share (the old
-artwork included), the image given, every audio file, every other row.
+**The old artwork's files stay** where they are, on a set and on a clear,
+as upstream leaves them (its own words: "the file is left where it is",
+`set_artwork`'s comment; its app's Undo puts the path back and keeps the
+copies). `before` names the old path. The SDK never removes a file of the
+share: another track may name the same file, and the share is the
+library's.
 
-**Reads**: `TrackDetails.artwork_path` (additive), the stored `ImagePath`,
-or `null` for none.
+**A failure**: before step 7 nothing is written, in the database or the
+share. From step 7 on it is `failed`, `library_changed: true`: discard the
+copy. Upstream writes the files before the row, so a failure in between
+leaves files no row names. The SDK lists `share/PIONEER/Artwork` again:
+`share_changed` is `true` when the listing finds a new entry or cannot be
+taken, and `share_files` names the new files, share-relative (absent when
+the listing failed). They are reported, not removed (decision 6).
 
-**rb.**
+**May change**: the track's `ImagePath`, `rb_local_usn`, `updated_at`; the
+counter; for a set, one new folder `share/PIONEER/Artwork/<b>/<uuid>/` (and
+`<b>` when new) with its three files. **Must not**: every other column, row
+and table; every other file of the share, the old artwork's included; the
+image given; every audio file.
 
-- `--set artwork=<IMAGE>`: a path, relative to the working directory; on
-  several tracks, one copy per track, as upstream's app files the image for
-  each selected track (`details.rs:542`). `--set artwork=` removes the
-  track's artwork; the files stay (rb says so).
-- `--from-json`: `"artwork": "<path>"`.
-- The form: an `artwork` row showing the stored path or `-`; Enter takes a
-  typed path, Delete removes; the review names the image and that its files
-  stay on removal.
-- `--dry-run`: the share guard and the image checks as the SDK makes them
-  (through a read of the share and the image, writing nothing); `would
-  change`, or `unchanged (written again)` for clearing none.
-- Text: `<id>: artwork: - -> /PIONEER/Artwork/1a2/…/artwork.jpg (3
-  files)`.
-- `--fields` gains `artwork_path`.
+**Write sites**: the SDK writes no file here; upstream's call does, inside
+`set_artwork_with_undo`, as its import files an add's cover. The
+`db_writer` entry of `track_edit.rs` in `scripts/write-surface-allowlist.txt`
+names the new call and that it writes artwork files into the share.
+
+**rb (R5)**:
+
+- `--set artwork=<IMAGE>`: the image's path; a relative one is joined to
+  the working directory, as `rb library add` joins its paths; never through
+  the path map. On several tracks each gets its own copy (one folder per
+  track), as upstream's app files the image per track. `--set artwork=`
+  clears (decision 8): the output names the old path and says its files
+  stay; a track without artwork is `unchanged`, with nothing written.
+- `--from-json`: `"artwork": "<path>"`, joined as for `--set`; `""` clears.
+- **Before anything is written**, and before the `--force` question, each
+  image is checked once with `check_artwork_image`; one it refuses is
+  reported on stderr and that edit left out, exit 1, as a My Tag name that
+  does not resolve.
+- **An artwork set needs the share folder**, as an add does
+  (`share_missing` names it). The README says so: until now an edit needed
+  none.
+- **The form**: an `artwork` row after `My Tags`, showing the stored path
+  or `-`. Enter edits a path (text, joined to the working directory when
+  kept); on keep the check runs, and the row shows `PNG 300×100, 48 kB`, or
+  the refusal, which leaves the row as it was. Delete clears (not on a
+  track without artwork); `r` puts it back. The review: `artwork: - ->
+  /srv/covers/click.png (PNG 300×100), filed as a new copy in the share`, or
+  `artwork: /PIONEER/Artwork/… -> - (its files stay in the share)`, and the
+  command line. After the `y` the track is read again as today, and the
+  image checked again: another SHA-256 than the review's writes nothing,
+  exit 1.
+- **`--dry-run`**: `share_check` and the image check, reads only: `would
+  change: - -> /srv/covers/click.png (PNG 300×100; 3 files)`, `would refuse
+  (invalid_value: …)`, `would refuse (target_unsafe: …)`, or, for a clear of
+  none, `unchanged (no artwork; nothing written)`.
+- **Text**: `10001: artwork: - -> /PIONEER/Artwork/3f2/…/artwork.png (3
+  files)`; a clear, `10001: artwork: /PIONEER/Artwork/… -> - (the files
+  stay)`. JSON: the SDK's `EditOutcome`.
+- `--fields artwork_path` for `rb library track`.
+- `--force`, `--no-interaction` and read-only mode as for every `rb library
+  edit`. rb's add preview calls `share_check`, so it shows the new refusal.
 
 ### Reload Tag: `reload_tags`
 
-**SDK**:
+**Upstream**: `reload_tags_with_undo(content)` (`write.rs:5119`):
+
+1. `prepare` (nothing, on a copy that is not the installed library, with
+   backups off).
+2. The stored path (`Library::stored_path`, `lib.rs:609`); none is `no
+   track <id>`.
+3. The file: `track_paths().resolve(&stored)` (`lib.rs:590`,
+   `track_path.rs:163`): rekordbox's drive substitution, a cloud track's
+   copy on this machine. This is the reads' `library_path` (`library.md`,
+   *Where `library_path` comes from*), never the path map's `local_path`.
+4. The tags: `rbl_db::import::read_tags` (`import.rs:345`), which opens the
+   file read-only (`File::open` and lofty's `Probe::open`, `:307`, `:316`).
+   A failure is `WriteRefused` with the read's message (`… is not a file`,
+   `… is not a format rekordbox plays`, `could not read …`: `ImportError`,
+   `:187`), before any write. A file with no title tag gives its file name
+   as the title (`:479`).
+5. One immediate transaction. Each column the tags fill is written with an
+   update number of its own (`next_usn` and the counter, per column), also
+   when its value stays: `Title`, `Commnt`, `Subtitle`, `Lyricist`, `ISRC`;
+   `ArtistID`, `GenreID`, `LabelID`, `OrgArtistID`, `ComposerID`,
+   `RemixerID` (by name, a new row for a new one: `intern`, `:6383`);
+   `AlbumID` (`tagged_album`, `:6357`, with its album artist); `KeyID`
+   (`tag_key_id`, `:6861`: the row named exactly as the tag spells the key,
+   else a new one); `ReleaseYear`, `ReleaseDate`, `TrackNo`, `DiscNo`;
+   `FileType` for MP4; `BPM` only for a track with no analysis
+   (`can_reload_tempo`, `:6340`); and, for a track with no artwork, the
+   file's picture **written into the share while the transaction is open**
+   (`save_embedded_cover`, `:6317`: a JPEG or PNG that decodes, anything
+   else passed over; an error is logged and passed over, `:5191`) and
+   `ImagePath`.
+6. It returns how many columns it wrote and an edit for each column whose
+   value changed.
+
+So every reload writes the row (the title at least), and a failure inside
+the transaction rolls the rows back but not a cover already written.
+Upstream's app runs it on the selection with one Undo, rolled back on a
+failure (`commands.rs:4362`), and asks nothing first (`src/app/App.tsx:2198`).
+
+**The audio file is read, never written.** Upstream's reload has no write
+to it (its read opens the file read-only); the SDK calls no tag writer in
+this call; the tests watch the file through every reload (*Tests (cycle
+2)*), and the read-back compares its size, mtime and SHA-256.
+
+**The stored path.** Upstream reads the file the library resolves on this
+machine, and its crate has no call that reads the tags from a path the
+caller gives (`v1.11.0`). On a machine where the library's paths are
+another machine's (`/Volumes/...` where the files sit elsewhere), every
+reload is refused: by upstream's read, and first by the SDK's check. What
+the SDK does about it:
+
+- **It never works around it.** Reading the tags from the mapped path and
+  writing them itself would port upstream's reload (which tag fills which
+  column, the album and key rules, the lookup rows); pointing `FolderPath`
+  at the local file for the call would be two more writes of the row.
+  Neither is planned, and nothing writes the audio file.
+- **It says so first.** A track whose resolved file is not a regular file
+  here is refused `file_unreachable` before anything is opened for writing;
+  the message names the path upstream would read and, when the path map
+  covers it, the `local_path` the map gives ("Reload Tag reads the path the
+  library resolves on this machine; the path map is not used").
+- **Where it works**: on the machine whose paths the library stores, every
+  track whose file is there; elsewhere, the tracks added without a map,
+  whose stored path is their local path. `rb library paths --db <copy>`
+  with no map lists which library paths are files here.
+
+Decision 5 asks whether to take it at all.
+
+**SDK (S10)**:
 
 ```rust
 #[cfg(feature = "write")]
 pub fn reload_tags(master_db: &Path, id: &str, options: &EditTrackOptions) -> ReloadOutcome;
 ```
 
-- One track per call, through `reload_tags_with_undo` (`write.rs:5119`).
-- **The file is the stored path as upstream resolves it**, not the path
-  map's local path: the SDK resolves it with upstream's own
-  `Library::track_paths().resolve` and refuses, before the writer opens,
-  a path that is not a regular file this user can read: `file_unreachable`,
-  naming the path. So a library whose stored paths are another machine's
-  (`/Volumes/...` where the files are elsewhere) cannot be reloaded; the
-  docs say so, and upstream would refuse it too (its read comes before any
-  write).
-- The share guard, since a cover may be written.
-- Before and after: the whole `djmdContent` row (every column), in the
-  writer's session; the audio file's SHA-256; a listing of
-  `share/PIONEER/Artwork`.
-- **The read-back**: the columns that differ are among upstream's reload
-  set (*Reload Tag*, above) plus `rb_local_usn` and `updated_at`; the audio
-  file's SHA-256 is unchanged; the share differs by at most one new artwork
-  folder, and then `ImagePath` names its `artwork.<ext>`; new lookup rows
-  only in `djmdArtist`, `djmdAlbum`, `djmdGenre`, `djmdLabel` and
-  `djmdKey`.
-- **Outcome** `reloaded`: `id`, `title`, `stored_path`, `file` (as upstream
-  resolved it), `changes` (`[{ column, before, after }]`, the columns whose
-  value changed), `artwork_files` (a cover written, or `[]`), `rows`,
-  `overridden_checks`. "Unchanged": upstream writes every column the file
-  fills, so the row moves whenever the file has a tag, with `changes` empty.
+One track per call, through `reload_tags_with_undo`. `EditTrackOptions` is
+reused (`path_map` only to report `local_path`). The steps:
 
-**May change**: the reload set of the track's row; new lookup rows; the
-counter; one artwork folder. **Must not**: the audio file, every other row,
-every other share file.
+1. Read-only: `read_only_mode`; nothing is looked at.
+2. The target guard and the write checks.
+3. The id.
+4. Upstream's `Writer` on the copy, backups off.
+5. `has_track` (`not_found`). In the session, the stored path and the file,
+   resolved with the writer's own `track_paths()`, the handle upstream's
+   call uses, so the file checked is the file read. Refused, before any
+   write:
+   - `file_unreachable`: not there, or not a regular file once links are
+     followed;
+   - `unsupported_format`: not a format upstream reads (`is_importable`,
+     `library/importable.rs:26`, upstream's `is_audio`);
+   - `unreadable`: its tags cannot be read (the SDK's `tags::read_tags`,
+     over upstream's read);
+   - `invalid_value`: the tag's key, by decision 9 (*The key*, below);
+   - for a track with no artwork (`ImagePath` NULL or `""`): the share
+     guard (`share_missing`, `target_unsafe`).
+6. Before, in the session: the track's row as stored, every column; every
+   row of `djmdArtist`, `djmdAlbum`, `djmdGenre`, `djmdLabel` and
+   `djmdKey`; a mark of every other table but `agentRegistry`; the counter;
+   the audio file's size, mtime and SHA-256; for a track with no artwork,
+   the artwork listing, and whether the file holds a picture and of which
+   format (`tags::read_artwork`).
+7. The call, guarded. Upstream's refusals, pinned: `no track <id>`
+   (`not_found`) and its three read messages (`file_unreachable`,
+   `unsupported_format`, `unreadable`), each `refused` only when a reread in
+   the session shows the row, the counter and the listing as they were
+   (upstream reads before its transaction, so they are). Any other error is
+   `failed`, `library_changed: true`, and the listing is taken again.
+8. After: the row, the edits upstream returned, the listing.
+9. The writer is dropped; sidecar files as for every write.
+10. **The read-back**, on a fresh private copy:
+    - `quick_check`;
+    - the columns that differ from before are among the reload set (below)
+      and `rb_local_usn`, `updated_at`; those whose value changed are
+      exactly upstream's edits' columns; `rb_local_usn` is above the one
+      before (the title is always written);
+    - every lookup row there before is as it was; rows were added only to
+      the five tables, live, each named by a value of the file's tags and
+      named by the track's row (or, for an album artist, by its new album);
+    - no other table moved;
+    - the audio file's size, mtime and SHA-256 are as before;
+    - a cover: when `ImagePath` went from none to a path, the artwork
+      read-back of S9 (the folder in place and alone, its three files,
+      `artwork.<ext>` holding the bytes `read_artwork` gave); otherwise the
+      listing as before.
 
-**rb**: `rb library reload-tags [OPTIONS] (<ID>... | --local-path
-<PATH>...)`: one SDK call per track, in order, with `--set`'s stop rule.
-`--dry-run` reads each track's file with the SDK's tag read and lists the
-fields whose tags differ from the row; it says what it cannot know (the
-album and its album artist as upstream merges them, the lookup ids, whether
-a cover is written). No form: an action. `--force`, `--no-interaction`,
-read-only mode as for edit.
+**The reload set**: `Title`, `Commnt`, `Subtitle`, `Lyricist`, `ISRC`,
+`ArtistID`, `GenreID`, `LabelID`, `OrgArtistID`, `ComposerID`,
+`RemixerID`, `AlbumID`, `KeyID`, `ReleaseYear`, `ReleaseDate`, `TrackNo`,
+`DiscNo`, `FileType`, `BPM`, `ImagePath`, and `rb_local_usn`,
+`updated_at`. A tag the file leaves empty leaves its column (the title
+aside, above).
+
+**The key** (decision 9). Upstream looks the tag's key up by its exact name
+and makes a row for any other (`tag_key_id`, `write.rs:6861`), where
+`add_track` never leaves a row for a key the library holds under another
+name (`fix_row`, `library/edit/add.rs:691`; `library-edits.md`, *Keys*). As
+recommended, when no live `djmdKey` row has exactly the tag's key, the SDK
+parses it (`names::parse_key`, `library/edit/names.rs:115`) and refuses
+(`invalid_value`) a key the library holds under another name
+(`LibraryKeys::row_holding`, `:235`), a name not in the library's notation
+(`LibraryKeys::name_for`, `:220`), and a tag key that is no key; the
+message gives the library's name for it. A key the library lacks, named in
+its notation, is made as upstream makes it, as an add would make it.
+
+**Outcome** (`status`):
+
+| `status` | Fields |
+|---|---|
+| `reloaded` | `schema_version`, `id`, `title` (before), `stored_path`, `file` (the path upstream read), `local_path`, `mapped`, `changed` (a value changed), `columns_written` (upstream's count), `changes` (each `{ column, before, after }` as stored, with `before_name` and `after_name` for the lookup columns), `new_rows` (each `{ table, id, name }`), `cover` (`written`; `kept`: the track had artwork; `none`: the file holds no picture; `passed_over`: it holds one upstream did not take), `artwork_files` (the cover's, or `[]`), `overridden_checks` |
+| `refused` | `schema_version`, `id`, `reason`, `message`, `file` (when known) |
+| `failed` | `schema_version`, `id`, `error`, `library_changed`, `share_changed`, `share_files` |
+
+`reason`: `read_only_mode`, `not_at_rest`, `target_unsafe`, `app_running`,
+`not_found`, `share_missing`, `file_unreachable`, `unsupported_format`,
+`unreadable`, `invalid_value` (`EditRefusalReason`, which gains the new
+ones additively).
+
+```json
+{ "status": "reloaded", "schema_version": 1, "id": "123456789", "title": "click 120",
+  "stored_path": "/srv/music/set/click 120.aiff", "file": "/srv/music/set/click 120.aiff",
+  "local_path": "/srv/music/set/click 120.aiff", "changed": true, "columns_written": 6,
+  "changes": [
+    { "column": "Title", "before": "click 120", "after": "Click (Extended)" },
+    { "column": "ArtistID", "before": "2001", "after": "2002",
+      "before_name": "Someone", "after_name": "Someone Else" } ],
+  "new_rows": [{ "table": "djmdArtist", "id": "2002", "name": "Someone Else" }],
+  "cover": "kept", "artwork_files": [], "overridden_checks": null }
+```
+
+**What "unchanged" means**: a reload always writes the row (every column
+the tags fill, the title at least) with new update numbers, also when no
+value changes: `changed: false`, `changes` empty, `columns_written` above
+0, and rekordbox takes the row as changed. The SDK calls it anyway, as
+upstream's app does; rb's dry run says when nothing would change.
+
+**A failure**: as for artwork; and a failure inside upstream's transaction
+after its cover was written leaves the cover's files with no row naming
+them (`share_changed`).
+
+**May change**: the reload set of the track's row; new rows in the five
+lookup tables; the counter; for a track with no artwork, one new artwork
+folder. **Must not**: the audio file (its bytes, its size, its mtime);
+every other column, row and table; every lookup row already there; every
+other file of the share.
+
+**Access and write sites**: `reload_tags` exists only with `write`; its
+outcome types need `rekordbox` only. A new `[write]` file,
+`library/edit/reload.rs` (upstream's `Writer` and its one call; no SQL of
+its own). `tools/write-api-probe` names it, `scripts/check-write-api.sh`
+counts it, and `tests/write_access.rs` and `write_access_no_events.rs`
+cover it.
+
+**rb (R6)**:
+
+```
+rb library reload-tags [OPTIONS] <ID>...
+rb library reload-tags [OPTIONS] --local-path <PATH>...
+rb library reload-tags --dry-run [OPTIONS] ...   # what each reload would do; writes nothing
+      --db <PATH>, --path-map <FROM=TO> (for --local-path and local_path), --format <FORMAT>, --json
+      --force, --no-interaction, --read-only
+```
+
+- One SDK call per track, in input order, with `rb library edit`'s stop
+  rule (a refusal about the track lets the next run; one about the copy,
+  and any failure, stop the run).
+- No `--yes`: upstream's app asks nothing before Reload Tag (*Chosen for
+  cycle 2*); the dry run shows each change first.
+- `--local-path` finds the track through the map, as `rb library edit`
+  does; the file read is still the library path, and a refusal says so:
+  `rb: 10001: file_unreachable: Reload Tag reads /Volumes/Music/set/a.aiff
+  (the path the library resolves here), not /srv/music/set/a.aiff (the path
+  map's): the library's paths are another machine's`.
+- No form: an action with no value.
+- `--dry-run`, through a private copy and the SDK's tag read of each
+  track's library path: `would reload /srv/music/set/a.aiff: title "click
+  120" -> "Click (Extended)", artist "Someone" -> "Someone Else" (a new
+  artist); written again: genre, year; a cover would be filed (JPEG
+  600×600)`; `would reload; nothing would change (5 columns written
+  again)`; `would refuse (file_unreachable: …)`; `would refuse
+  (invalid_value: the tag's key 8A is Am in this library)`. It says what it
+  cannot know: the ids of new rows, and which album upstream picks for an
+  album name and its album artist.
+- Text: `10001: reloaded: title: "click 120" -> "Click (Extended)"; artist:
+  Someone -> Someone Else (new); 6 columns written`; `10001: reloaded,
+  nothing changed (5 columns written again)`; `10001: cover filed:
+  /PIONEER/Artwork/3f2/…/artwork.jpg (3 files)`. JSON: one line per track,
+  the SDK's `ReloadOutcome`.
+- `--force`, `--no-interaction` and read-only mode as for `rb library
+  edit`. rb's write-surface allowlist gains `reload_tags`, run only with a
+  `WriteGrant`.
+
+| Exit | `library reload-tags` |
+|---|---|
+| 0 | every track reloaded (changed or not) |
+| 1 | a track refused or failed; a `--local-path` not found; with `--force`, any answer but `y` |
+| 2 | usage; `--force` without a terminal and without `--no-interaction`; a config error; read-only mode |
+
+### What each call may change (cycle 2)
+
+| Call | May change | Must not change |
+|---|---|---|
+| `add_track` | as before (the share guard's new check refuses more and writes nothing new) | as before |
+| `edit_track`, `artwork` set | the track's `ImagePath`, `rb_local_usn`, `updated_at`; the counter; one new folder `share/PIONEER/Artwork/<b>/<uuid>/` (and `<b>` when new) with `artwork.<ext>`, `artwork_m.jpg`, `artwork_s.jpg` | every other column, row and table; every other file of the share (the old artwork's included); the image given; every audio file |
+| `edit_track`, `artwork` clear | the track's `ImagePath` (`""`), `rb_local_usn`, `updated_at`; the counter (nothing at all for a track without artwork) | as above, and the whole share |
+| `reload_tags` | the reload set of the track's row; new rows in `djmdArtist`, `djmdAlbum`, `djmdGenre`, `djmdLabel`, `djmdKey`; the counter; for a track with no artwork, one new artwork folder | the audio file; every other column, row and table; every lookup row already there; every other file of the share |
+
+### Tests (cycle 2)
+
+| What | How |
+|---|---|
+| The share guard | a link, a file and an upper-case link (`ABC`) among `Artwork`'s three-character entries: `target_unsafe` for an add, an artwork set and a reload of a track with no artwork, nothing written, the link's target folder still empty; other names (`misc`, `abcd`) not looked at; a clear, and a reload of a track with artwork, need no share folder |
+| The image check | each refusal of its table, among them a FIFO named `x.jpg` refused without being opened (the test does not block), a file of 32 MiB and one byte refused by its size, PNG bytes named `.jpg`, a PNG signature that does not decode; a link to a good image taken; the facts (format, size, SHA-256, width, height) of a JPEG and a PNG |
+| Artwork set | on a fixture track with no artwork and on one with: the new folder with three files, `artwork.<ext>` the image byte for byte, the small sizes 240 and 80 from a 300×100 image (cut to the middle), the old folder untouched, the image's bytes and mtime unchanged, `artwork_path` read back, every other column and table unchanged; an upper-case `.JPEG` filed as `artwork.jpeg` |
+| Artwork clear | a track with artwork: `""`, its files stay; a track with NULL and one with `""`: not called, the copy's SHA-256 unchanged |
+| Reload Tag | on a fixture track whose file is tagged (the SDK's `testing` helpers): after an `edit_track` of its title, artist and genre, the reload puts the tags back (`changes`); an artist the library lacks makes one row (`new_rows`); the same reload again changes nothing and writes the row (`changed: false`, the update number moved); a file with no title tag gives its file name; a track with no artwork whose file has a cover: filed (`written`); with no picture (`none`); with a GIF (`passed_over`); an analysed track keeps its BPM |
+| Reload refusals | a stored path that is not a file here (`file_unreachable`, the message naming the mapped path), a text file with an audio name (`unreadable`), a tag key the library holds in another notation (`invalid_value`): each with the copy's SHA-256 unchanged |
+| The audio file | an inotify watch on the audio file and its folder through every reload test: no modify, close-write, attribute, create, delete or move event; its size, mtime and SHA-256 unchanged |
+| Write checks, in use, still opens | as in cycle 1, for `artwork` and `reload_tags` |
+| Failure | a trigger that aborts the row's update (upstream's own test does it for a reload, `crates/rbl-db/tests/writes.rs:4141`): `failed`, `library_changed: true`, `share_changed` and `share_files` naming the files upstream wrote before the row (artwork) or in its transaction (a reload's cover), which are still there |
+| Upstream pins | the crate files bytes that do not decode as given, without the small sizes (`writes.rs:2750`); a clear writes the row on no change; a reload writes every filled column with its own update number, takes the title from the file name, makes a key row named as the tag spells it, and writes its cover before its transaction commits; `create_dir_all` follows a linked three-character folder (on a temp share: why the guard exists); each pinned message. The nightly canary runs them with `write` |
+| No writes outside | inotify: an artwork set writes only in its new folder (and a new three-character folder) and the private copies; a clear, and a reload of a track with artwork, write nothing in the share |
+| JSON | `tests/schema_edit.rs`: `artwork` edited, `share_changed`, `reloaded`, every status; `tests/schema_library.rs`: `artwork_path`, `ArtworkImage` |
+| rb | `tests/library_edit_cli.rs` (a set, a clear, a relative path, a refused image, several tracks), `library_edit_json_cli.rs`, `library_edit_form_pty.rs` (the row and the review), `library_edit_dry_run_cli.rs`, a new `library_reload_cli.rs` (every exit code, `--local-path` through a map, the dry run), `library_add_preview_cli.rs` (the new refusal), read-only refusal before anything is opened (`read_only_cli.rs`, `read_only_no_write_events.rs`), `--force` and `--no-interaction` |
+
+Every test runs under `RBXPORT_TEST=1` and reaches nothing outside its temp
+folders.
+
+### Test copies and the end-to-end flow (cycle 2)
+
+The rules stay: every write goes to a working copy under the test-copy root
+or to a fixture in a test's temp folder; nothing reads or writes the live
+library, its share folder or the music folders; image and audio files are
+only read. What the flow gains (S11) to prove artwork and Reload Tag on a
+copy of a real library as well as on the fixture bases:
+
+- **Images**: a new working-copy part, `images/` (it must resolve to
+  itself, as `audio/` does), filled by `lib/tc.py` with the standard
+  library only: a 300×100 PNG (`zlib`), a small JPEG whose bytes are in the
+  script, `UPPER.JPEG`, PNG bytes named `.jpg`, text named `.png`, a PNG
+  signature that does not decode, a sparse file of 32 MiB and one byte
+  named `.png`, a FIFO named `.jpg`, a link `link.jpg` to the JPEG, and
+  `cover.gif`.
+- **A reload track**: an AIFF (`tc.py` already tags one for the key track)
+  with a title, an artist, an album, a genre, a comment, a key in the
+  base's notation and a front cover (the JPEG), in `audio/reload/`, added
+  by `reload.sh` itself with the tool's `add` and **no path map**, so its
+  stored path is its local path and upstream can read it. The tracks
+  `add.sh` adds are stored under `--library-prefix`, a path the writing
+  machine does not have: they are the refusal case.
+- **The dev tool**: `reload-tags --db <file> --id <id> [--path-map
+  <pairs>]` (one `reload_tags` call; exit 0, 1 or 2); `artwork-check
+  --image <file>` and `share-check --db <file>` (the two reads); an
+  artwork edit through the existing `edit --set artwork=<path>`; `readback`
+  gains `artwork_path` and, for a track with one, the files of its folder
+  (name, size, SHA-256, and a JPEG's or PNG's width and height); `diff`
+  gains the `share/PIONEER/Artwork` tree on both sides (each file by path
+  and SHA-256: new, gone, changed).
+- **`.rbx-work`**: the states `artworking` and `reloading`, the counts
+  `artworks` and `reloads`. `pack.sh` refuses a copy with either above 0,
+  or with `snapshots/artwork-*` or `snapshots/reload-*`: edits are still
+  not packed for the rekordbox machine.
+- **`artwork.sh --work <dir> --tool <path>`**: once per working copy, which
+  must be `ready` with its recorded SHA-256. Each step with `library/`
+  copied to `snapshots/artwork-<step>/` first, the copy marked
+  `artworking`, then `ready` with the new SHA-256 (a refusal must leave the
+  SHA-256 and the share as they were); after each, `quick-check`, the
+  `diff` against the snapshot (only what *What each call may change (cycle
+  2)* allows: the row's three columns, the counter, the one new folder),
+  the `readback`, and the SHA-256 of every file under `library/share/`
+  (unchanged but for the new folder, whose files are the outcome's
+  `artwork_files`), `images/` and `audio/` (unchanged). The steps:
+  1. **In use**: the empty `master.db-journal`; a set refused
+     `not_at_rest`; the file removed however the run ends.
+  2. **A set** on an added track with no artwork (the PNG): a new folder,
+     three files, `artwork.png` the image byte for byte.
+  3. **The same image again**: a second folder; the first stays byte for
+     byte.
+  4. **`UPPER.JPEG`** on the base's first track: `artwork.jpeg`.
+  5. **A clear** of that track: `""`, its files stay; **the same again**:
+     `unchanged`, nothing written.
+  6. **Refusals** that change nothing: each bad image, a relative path, a
+     missing file, `cover.gif` (upstream's message); then a link at
+     `library/share/PIONEER/Artwork/<a three-character name not in use>` to
+     an empty folder `<work>/trap/`: a set refused `target_unsafe`, and
+     `trap/` still empty. The link is removed however the run ends.
+
+  Writes `reports/artwork-report.json` and `.txt`. Exit 1 on any mismatch.
+- **`reload.sh --work <dir> --tool <path> <track id>...`**, the ids those
+  whose files are not here (an `add.sh` track, a base track): once per
+  working copy. The reload track is added first (marked `adding`, then
+  `ready`) and its stored path checked to be its local path. Then the
+  steps, snapshotted and checked as `artwork.sh`'s, with the copy marked
+  `reloading`, and the reload track's file checked by size, mtime and
+  SHA-256 after every step:
+  1. **In use**: refused `not_at_rest`.
+  2. **A reload with nothing to change**: `changed: false`, the row
+     written, `cover: kept`.
+  3. **After edits** of its title, its artist (to a new name) and its genre
+     with the tool's `edit`: the reload puts the tag values back; the
+     edit's new artist row stays (upstream leaves it).
+  4. **After a clear** of its artwork: the reload files the cover (`cover:
+     written`) in a new folder whose `artwork.jpg` is the file's picture
+     byte for byte.
+  5. **Refusals** that change nothing: each id given (`file_unreachable`),
+     an id no live track has (`not_found`).
+
+  Writes `reports/reload-report.json` and `.txt`. Exit 1 on any mismatch.
+- **On a copy of a real library** (a base from `take-base.sh`):
+  `artwork.sh` runs as on a fixture base (the working copy's share starts
+  empty but for `USBANLZ`, so a base track's old artwork names a file the
+  copy lacks, which a set and a clear leave alone); `reload.sh` proves the
+  write on its own track and the refusal on the base's tracks, whose stored
+  paths are the rekordbox machine's.
+- **The flow** (`tools/rbx-addtrack/tests/acceptance.rs`): `artwork.sh` and
+  `reload.sh` between `playlist.sh` and `delete.sh`, under the end-to-end
+  test's watch, with an inotify watch on `audio/` and `images/` that must
+  see no write event during those two scripts; the final `diff` against
+  the base allows the artwork folders, the reload track and its rows.
+- `library-edits.md` (*Test copies*) says all of it.
+
+### Risks (cycle 2)
+
+1. **Files before the row.** An artwork set writes its files, then the row;
+   a reload writes its cover inside its transaction. A failure in between
+   leaves files no row names: reported (`share_changed`, `share_files`),
+   not removed; discard the copy.
+2. **The share guard is a listing.** It sees what the share holds when it
+   runs; a link made between the listing and upstream's call is caught only
+   by the read-back, after the write. The write checks (sidecar files,
+   programs running) are what keep another program off the copy.
+3. **Reload Tag reads the stored path**, not the path map: on a machine
+   where the library's paths are another machine's it is refused for every
+   track (decision 5).
+4. **Reload Tag overwrites.** Every column the file's tags fill, and the
+   title from the file name when the file has no title tag, with no Undo in
+   rb: an edit made in rekordbox to those fields is replaced. The dry run
+   shows each change; the copy is the way back.
+5. **Always written.** A reload moves the row's update number even when
+   nothing changes, and an artwork set always makes a new folder; rekordbox
+   takes the row as changed.
+6. **Images from outside.** The SDK's check and upstream's write both
+   decode the image with the `image` crate, within its default memory limit
+   (an image that needs more is refused, `undecodable`); a panic in either
+   is caught by the call's guard (`failed`, `internal`).
+7. **Letter case.** The guard's any-case match matters on a
+   case-insensitive file system; the on-demand macOS run (`releasing.md`)
+   runs before the release, since the target guards change.
+8. **rekordbox is not run in this cycle either**: that it draws the artwork
+   and takes the reloaded rows rests on the writes being upstream's own and
+   on the read-back. Packing an edited copy for the operator's check on the
+   rekordbox machine is a follow-up.
+
+### Chosen for cycle 2
+
+Not operator decisions; each follows from the rules above, and the operator
+may change any before its slice starts.
+
+| Question | Choice | Why |
+|---|---|---|
+| Artwork's home | A field of `edit_track` (`artwork`), the image path its value | One track per call, as upstream's app files the image per track; `--set`, `--from-json` and the form as they are; the share checks and the file read-back in a module of their own |
+| Reload Tag's home | Its own call, `reload_tags`, and its own command | An action with no value; its outcome is a list of columns, not one field |
+| Resizing the image | None, in the SDK or in rb | Upstream's app sends the picked file as it is; the crate keeps its bytes and makes the 240 and 80 squares itself |
+| The image path | Never mapped | It is a file on this machine, not a library path |
+| A clear of a track without artwork | Not called: `changed: false`, nothing written | Upstream's app offers no Delete Artwork for one track without artwork; writing `""` over none would change nothing but the update number |
+| The old artwork's files | Left in place, named in `before` | Upstream leaves them; another track may name them; the share is the library's |
+| The share check | One function, `share_check`: a public read and the write guard | rb's previews and the SDK's writes cannot disagree, as with `write_checks` |
+| The image check | One function, `check_artwork_image`: a public read and the write's step 3 | The same, for rb's dry run and form |
+| Reload Tag and the share | The share guard only for a track with no artwork | Only then can upstream's call write a cover; a copy without a share folder can reload tracks that have artwork |
+| `--yes` on `rb library reload-tags` | Not needed | Upstream's app asks nothing before Reload Tag; the dry run shows each change |
+| `image` | Upstream's own line, under `rekordbox` | The tree gains no package |
+
+### Open decisions (cycle 2)
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| 5 | Take Reload Tag at all, given that it reads only the stored path | (a) Take it as planned: refused `file_unreachable` before anything is opened for writing wherever the stored path is not a file here, the message naming the path map's local path. (b) Leave it out of this cycle: artwork only (S10 and R6 dropped, `reload.sh` not built); taken up again if upstream's crate gains a call that reads the tags from a path the caller gives. | **(a)**: it is upstream's own call under the cycle-1 pattern; it works on the machine whose paths the library stores and on tracks added without a map, and elsewhere it refuses with nothing written. |
+| 6 | Orphan files after a failure (an artwork set's files, a reload's cover) | (a) Report them (`share_changed`, `share_files`) and leave them; the copy is to be discarded anyway (`library_changed: true`). (b) The SDK removes the folder it can show the call made (new since its listing, holding only upstream's file names), then reports. | **(a)**: removing files is a new kind of SDK write, with its own ways to go wrong; upstream leaves such files too, and nothing in the library points at them. |
+| 7 | Checks on the image beyond upstream's, which checks only the extension | (a) A regular file, at most 32 MiB, a signature matching the extension, and an image that decodes, as upstream checks an embedded cover. (b) The same without the decode: an image that does not decode is filed as given, without the small sizes, as upstream files it. (c) Upstream's rule and the regular-file check alone, which keeps the read from blocking. | **(a)**: the library never gets a picture rekordbox may not draw, and the read-back can expect the three files every rekordbox artwork folder holds. |
+| 8 | Delete Artwork in rb (`--set artwork=`) | (a) A clear like any field's empty value, with no `--yes`; the output says the files stay and names them. (b) The clear needs `--yes`, as upstream's app asks before it and rb has no Undo (decision 4's reason). (c) No clear in this cycle. | **(a)**: no file is lost and the old path is in the outcome, so a clear loses less than clearing a comment, which needs no `--yes`. |
+| 9 | Reload Tag and a tag key the library holds under another name | (a) As upstream: a new `djmdKey` row named as the tag spells it, reported in `new_rows`. (b) Refused first (`invalid_value`), nothing written, the message giving the library's name for the key. (c) As `add_track`: after upstream's call a second transaction points the track at the library's row and removes the one the reload made (`fix_row`'s reviewed statements). | **(b)**: no key row the add would not make, no new SQL and nothing written; (c) can follow if the refusals get in the way. |
+
+### Slices (cycle 2)
+
+SDK slices merge into `main` after review, each with targeted checks. rb
+slices go on rb-cli's branch `chore/rbx-sdk-v0.12.0` as a draft PR, pinned
+by `rev` to the SDK's `main` and moved forward as SDK slices merge
+(`releasing.md`, *Development cycles*). Each slice's PR says which checks
+ran.
+
+#### S7: the share guard (SDK)
+
+Branch `feat/share-guard`. Agent: `builder`. Review: full (the guard in
+front of every write into the share). `library/share_check.rs`
+(`rekordbox`; lists and stats), `share_check` public, the add's checks moved
+onto it, the new check; `library-edits.md` (*The target and the write
+checks*), `library.md`.
+
+Checks: `cargo fmt --check`; clippy for the `rekordbox` build and with
+`write`;
+`RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --lib --test edit_add --test edit_add_no_events --test library_share_check`;
+`scripts/check-write-surface.py`.
+
+#### S8: artwork reads (SDK)
+
+Branch `feat/artwork-reads`. Agent: `builder`. Review: full, though it
+writes nothing: the write's step 3 rests on its checks.
+`TrackDetails.artwork_path`, `check_artwork_image`, `ArtworkImage`, the
+`image` dependency; `library.md` (*Lists for an edit form*),
+`json-shape.md` (*Library*).
+
+Checks: fmt; clippy for the `rekordbox` build;
+`RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support --test library_artwork --test schema_library`;
+`cargo tree -d` shows no second `image`.
+
+#### S9: artwork, the write (SDK)
+
+Branch `feat/edit-artwork`, after S7 and S8. Agent: **`builder-deep`**: the
+first edit that writes files, and the read-back of files. Review: full.
+`EditField::Artwork`; its steps and read-back; `share_missing`;
+`artwork_files`, `share_changed`, `share_files`; the allowlist reason of
+`track_edit.rs`; `library-edits.md` (*Artwork*, *Write sites*),
+`json-shape.md`, README.
+
+Checks: fmt; clippy with and without `write`;
+`RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --test edit_track --test edit_track_no_events --test edit_upstream_pins --test write_checks --test schema_edit`;
+`scripts/check-write-surface.py`.
+
+#### S10: `reload_tags` (SDK)
+
+Branch `feat/reload-tags`, after S9, whose artwork read-back a cover
+reuses. Agent: **`builder-deep`**: a new write surface that reads an audio
+file. Review: full. `reload_tags`, `ReloadOutcome`, the new reasons, the
+key rule (decision 9), `library/edit/reload.rs` (`[write]`), the probe,
+the allowlist, the access tests; `library-edits.md` (*Reload Tag*),
+`json-shape.md`, `access.md`, README; the Makefile's test lines gain the
+new test files of S7 to S10.
+
+Checks: as S9, with `--test edit_reload --test edit_reload_no_events --test write_access --test write_access_no_events`;
+`scripts/check-write-api.sh`.
+
+#### S11: tooling and the end-to-end flow (SDK)
+
+Branch `feat/artwork-reload-tooling`, after S9 and S10. Agent: `builder`.
+Review: short (test tooling; no library code). The dev tool's
+`reload-tags`, `artwork-check`, `share-check`, and its `readback` and `diff`
+additions; `tc.py`'s images and reload track; `artwork.sh`, `reload.sh`;
+the marker; `pack.sh`; the flow; the canary's `write` test line;
+`library-edits.md` (*Test copies*).
+
+Checks: `cargo clippy --locked --all-targets -p rbx-addtrack -- -D warnings`;
+`RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack`; `scripts/tests/run.sh`.
+
+#### R5: artwork in rb (rb-cli)
+
+After S8 and S9 (the pin moved past them). Review: full. `artwork` in
+`--set`, `--from-json`, the form and the dry run; `--fields artwork_path`;
+the add preview on `share_check`; README (an artwork set needs the share
+folder).
+
+Checks: `cargo fmt --check`; `cargo clippy --locked --all-targets -- -D warnings`;
+`RBXPORT_TEST=1 cargo test --locked --test library_edit_cli --test library_edit_json_cli --test library_edit_dry_run_cli --test library_edit_form_pty --test library_add_preview_cli --test read_only_cli --test read_only_no_write_events`
+and the form's unit tests; `scripts/check-write-surface.py`.
+
+#### R6: `rb library reload-tags` (rb-cli)
+
+After S10. Review: full. The command, its dry run, the refusal's wording
+for a track found through the map, README, the allowlist entry.
+
+Checks: fmt and clippy as R5;
+`RBXPORT_TEST=1 cargo test --locked --test library_reload_cli --test read_only_cli --test read_only_no_write_events`;
+`scripts/check-write-surface.py`.
+
+#### End of cycle 2
+
+1. **Nits**: the cycle's review nits, one cleanup PR per repo (short
+   review), before the version PRs.
+2. The SDK version PR, `0.12.0`: its `make check` is the cycle's one full
+   SDK gate, and the on-demand macOS run goes on its branch (the share
+   guard is a target guard: `releasing.md`, *The on-demand macOS run*).
+   Then `make release-tag VERSION=0.12.0`.
+3. On `chore/rbx-sdk-v0.12.0`: the pin moved to `tag = "v0.12.0"`, the
+   lockfile updated, rb-cli's version `0.14.0`, its `make check` once; the
+   PR is marked ready.
+4. `make bump-consumers TAG=v0.12.0`: rb-cli is reported `PR-OPEN` and left
+   alone.
+5. Review and merge rb-cli's PR; tag `v0.14.0`.
+
+#### Order (cycle 2)
+
+```
+SDK main:      S7 share guard ──┐
+               S8 artwork reads ┴──> S9 artwork ──> S10 reload_tags ──> S11 tooling, flow
+                                        │                 │
+rb-cli branch:                          R5 (S8, S9)       R6 (S10)          (pinned by rev)
+
+end of cycle:  nits ──> SDK 0.12.0 (full gate, macOS run, tag) ──> rb-cli 0.14.0 (pin the tag, full gate, tag)
+```
+
+S7 and S8 can start together. R5 can start on S9's merge commit while S10
+is built. With decision 5 (b), S10 and R6 drop out and S11 builds
+`artwork.sh` alone.
 
 ---
 
@@ -1155,11 +1850,12 @@ S3 and S4 are built.
    a second cue on a pad: the crate writes them, upstream's app never sends
    them. The SDK refuses each before the call, and a pin test shows the
    crate would write it, so an upstream that adds its own check shows up.
-2. **Calls that always write.** The lock, a reorder, an artwork clear,
-   Reload Tag and three cue edits move the row's USN on no change, so
-   rekordbox's sync sees a change. The SDK says `changed: false` and the docs
-   and rb say the row was written again. A rename would too, but upstream's
-   app does not call it for the name a node has, and neither does the SDK.
+2. **Calls that always write.** The lock, a reorder, Reload Tag and three
+   cue edits move the row's USN on no change, so rekordbox takes the row as
+   changed. The SDK says `changed: false` and the docs and rb say the row
+   was written again. A rename would too, and so would an artwork clear of
+   a track without artwork, but upstream's app does not call either there,
+   and neither does the SDK.
 3. **Two-transaction calls.** A create at an index and a loop are two
    upstream transactions; a failure between them leaves a partial edit
    (`library_changed: true`: discard the copy).
@@ -1168,8 +1864,10 @@ S3 and S4 are built.
    fails the pin tests instead of passing as another refusal.
 5. **Artwork files come before the row** (cycle 2): a failure after the
    files leaves them unreferenced in the share (`share_changed: true`).
+   Cycle 2's risks in full: *Cycle 2*, *Risks (cycle 2)*.
 6. **Reload Tag reads the stored path** (cycle 2), not the path map: on a
-   machine where the stored paths are not local it is always refused.
+   machine where the stored paths are not local it is always refused
+   (decision 5).
 7. **Duplicate My Tag names**: ids are the address; names in rb are a
    convenience that refuses a name two tags share.
 8. **Cost**: each call reopens and reads back the whole library through a
@@ -1203,23 +1901,31 @@ may change any before its slice starts.
 | The analysis lock's home | A field of `edit_track` (`analysis_lock`) | One value, one column, one track: `--set` and the form as they are |
 | My Tags' home | Its own call, `edit_my_tags`, with upstream's three operations | A set, not a value; `update_my_tags_with_undo` is upstream's one call for all three |
 | Playlists' home | One call, `edit_playlist`, with a change enum | One guard, one read-back framework, one write-site file, one probe entry |
-| Artwork's home (cycle 2) | A field of `edit_track` (`artwork`), the image path its value | One track per call, as upstream's app files the image per track; one output stream in rb; the share checks and the file read-back in a module of their own |
 | Calls upstream always writes | Called anyway; `changed` says whether the value changed; the read-back expects the row written. But a rename to the name the node has: not called (S4's review) | Skipping would be a rule upstream does not have; upstream's app does have it for a rename |
 | Checks where the crate writes what the app never sends | Refused first: a parent that is not a folder, a name the app never sends, a target that is not a playlist, a repeated or doubled track in a reorder; in cycle 3 a taken pad | The crate would write a tree, a numbering or a pad rekordbox never makes; the same footing as `color` 0 to 8 |
 | A track not live in an add | The whole call refused, naming the ids | Upstream refuses the whole call (`write.rs:1810`) |
 | The My Tag comment preference | Not taken | The app's preference; upstream's automation leaves the comment |
 | The cue panel's 20 ms and ten-cue rules (cycle 3) | Not taken; the taken-pad refusal is | The pad refusal keeps the library whole; the others are the panel's policy. Revisited when cycle 3 is planned |
-| The artwork image (cycle 2) | A regular file, at most 32 MiB, with a JPEG or PNG signature | Upstream reads any file with that extension whole and files undecodable bytes as given; its own embedded-cover path validates first |
+
+Cycle 2's choices (artwork's and Reload Tag's homes, the clear, the old
+files, the two checks as reads) are in *Cycle 2*, *Chosen for cycle 2*; the
+image checks are decision 7.
 
 ## Open decisions
 
-None: decisions 1 to 4 are taken (*Decisions recorded*).
+Cycle 1: none, decisions 1 to 4 are taken (*Decisions recorded*). Cycle 2:
+decisions 5 to 9, in *Cycle 2*, *Open decisions (cycle 2)*.
 
 ## Follow-ups
 
-- Cycle 2 (artwork, Reload Tag) and cycle 3 (cues), as planned above, each
-  with its own plan update before it starts.
+- Cycle 3 (cues), as planned above, with its own plan update before it
+  starts.
+- After cycle 2: packing an artwork-edited or reloaded copy for the
+  operator's check on the rekordbox machine (*Risks (cycle 2)*, 8);
+  decision 9 (c), the key fixed after the reload as an add fixes it, should
+  (b)'s refusals get in the way.
 - The *Further items*: My Tag catalog edits, playlist move, Sort Items,
-  intelligent playlists, playlist artwork, the comment preference.
+  intelligent playlists, playlist artwork (cycle 2's share guard and image
+  check apply to it as they are), the comment preference.
 - A playlist picker (`fzf`) for `rb library playlist`, and a cue form.
 - A batch read-back for many edits on one copy (`edit-delete-tracks.md`).
