@@ -727,6 +727,7 @@ fn built() -> Value {
         path: "/srv/covers/click.png".into(),
         format: ArtworkFormat::Png,
         size: 48_213,
+        mtime_ns: 1_796_000_000_123_456_789,
         sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
         width: 300,
         height: 100,

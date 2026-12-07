@@ -305,7 +305,7 @@ are in `library.md`.
 | colour choice | `id` (an integer, 0 to 8: 0 is No Color), `name` (the colour's name as a track's `color` gives it; `null` for 0). `LibraryCopy::colors` gives a list of them, 0 first |
 | My Tag category | `schema_version`, `id` (as stored), `name` (as stored; `""` for none), `tags` (My Tags, in their order; `[]` for none). `LibraryCopy::my_tags` gives a list of them, in their order |
 | My Tag | `id` (as stored: what names the tag), `name` (as stored; `""` for none). Two tags can share a name, also in one category |
-| artwork image | `schema_version`, `path` (as given), `format` (`jpeg` \| `png`), `size` (bytes), `sha256` (64 lowercase hex digits), `width`, `height` (pixels). `check_artwork_image` gives it for an image it takes |
+| artwork image | `schema_version`, `path` (as given), `format` (`jpeg` \| `png`), `size` (bytes), `mtime_ns` (the file's modification time when read, nanoseconds since the Unix epoch, negative before it), `sha256` (64 lowercase hex digits), `width`, `height` (pixels). `check_artwork_image` gives it for an image it takes |
 | artwork image refusal | `reason` (`not_absolute` \| `not_jpeg_or_png` \| `not_a_file` \| `too_large` \| `wrong_signature` \| `undecodable` \| `unreadable`; the set may grow), `message`. `check_artwork_image` gives it for an image it refuses (`library.md`, *Artwork*) |
 
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
@@ -338,7 +338,8 @@ The artwork image check, an image it takes and one it refuses:
 
 ```json
 { "schema_version": 1, "path": "/srv/covers/click.png", "format": "png",
-  "size": 48213, "sha256": "9f86d081…", "width": 300, "height": 100 }
+  "size": 48213, "mtime_ns": 1796000000123456789, "sha256": "9f86d081…",
+  "width": 300, "height": 100 }
 { "reason": "wrong_signature",
   "message": "/srv/covers/click.jpg is named as a JPEG but does not start as one" }
 ```

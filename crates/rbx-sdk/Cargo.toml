@@ -21,6 +21,7 @@ rekordbox = [
     "dep:unicode-normalization",
     "dep:sysinfo",
     "dep:image",
+    "dep:libc",
 ]
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
@@ -54,6 +55,12 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"], o
 # gains no package; the version follows `rbl-db`'s (a bump that moves
 # upstream's shows two in `cargo tree -d`).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+
+# The artwork image check opens the image without blocking (`O_NONBLOCK`),
+# so a FIFO in its place never blocks it. Already in the tree through
+# rbl-db's dependencies, so the tree gains no package.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 # Turns on `testing` for the integration tests (tests/*.rs).

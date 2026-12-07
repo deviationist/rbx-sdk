@@ -1036,19 +1036,25 @@ the checks an artwork edit makes on its image before anything is written,
 as a read, so a form, a dry run and the write ask the same code. It reads
 the file once, at most 32 MiB and one byte (`MAX_ARTWORK_BYTES` is 32 MiB),
 follows a link, and writes nothing. An image it takes gives its `format`
-(`jpeg` or `png`, by the extension), `size`, `sha256`, `width` and `height`.
-The checks run in this order, and the first that fails is the refusal's
-`reason`:
+(`jpeg` or `png`, by the extension), `size`, `mtime_ns` (its modification
+time as the opened file gave it, nanoseconds since the Unix epoch), `sha256`,
+`width` and `height`: what a write's read-back compares the image with
+afterwards. The checks run in the table's order, and the first that fails is
+the refusal's `reason`, but for `unreadable`, which is not a last step: it
+is the reason wherever the file cannot be looked at. A metadata read that
+fails for another cause than nothing being there is `unreadable` before
+`not_a_file`'s type check and `too_large`; an open or a read that fails,
+before `wrong_signature`.
 
 | Reason | Refused when |
 |---|---|
 | `not_absolute` | the path is relative: the SDK has no working directory to join it to (a head joins it) |
 | `not_jpeg_or_png` | the extension is not `jpg`, `jpeg` or `png`, in any case: upstream's own rule and message (`<path> is not a JPEG or PNG`, `rbl_db::write::Writer::set_artwork`), before the file is looked at |
-| `not_a_file` | nothing is there, or it is not a regular file once links are followed (a folder, a FIFO, a socket, a device): from the metadata, never by opening, so a FIFO cannot block it |
+| `not_a_file` | nothing is there, or it is not a regular file once links are followed (a folder, a FIFO, a socket, a device): from the metadata, then again from the opened file, which is opened without blocking (`O_NONBLOCK` on unix): the check never blocks on a FIFO, also one put in the file's place after the metadata was read |
 | `too_large` | over 32 MiB by its size; the read stops at 32 MiB and one byte, so a file that grows past it is refused too |
 | `wrong_signature` | the first bytes are not the extension's format: JPEG's `FF D8 FF` for `jpg` and `jpeg`, PNG's `89 50 4E 47 0D 0A 1A 0A` for `png` |
-| `undecodable` | upstream's `image` crate does not decode it (`image::load_from_memory`, the JPEG and PNG decoders upstream builds, within the crate's default memory limit) |
-| `unreadable` | the metadata or the read fails (a file this user may not read, a folder it may not search) |
+| `undecodable` | upstream's `image` crate does not decode it (`image::load_from_memory`, the JPEG and PNG decoders upstream builds, within the crate's default memory limit, 512 MiB for the decoded image, which upstream's decode has too: an image whose header claims more is refused before it is decoded, and an image under it is taken, as upstream takes it) |
+| `unreadable` | the metadata, the open or the read fails (a file this user may not read, a folder it may not search) |
 
 **Stricter than upstream's app, by the operator's choice**: the app's Add
 Artwork passes the chosen file straight to upstream's

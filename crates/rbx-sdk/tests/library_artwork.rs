@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rbx_sdk::testing::{
     fixture_library, fixture_sql, jpeg_image, png_image, tiny_jpeg, tiny_png, LibrarySpec,
@@ -298,6 +298,59 @@ fn a_signature_that_does_not_decode_is_refused() {
     }
 }
 
+/// A PNG whose header claims 20000×20000 RGBA (1.6 GB decoded) and whose
+/// image data is a few bytes: `image`'s default limit (512 MiB for the
+/// decoded image, the limit upstream's own decode has) refuses it before
+/// anything that size is allocated, so it is `undecodable`, at once.
+#[test]
+fn an_image_over_the_decode_limit_is_undecodable_without_allocating() {
+    fn chunk(kind: [u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&kind, data).to_be_bytes());
+        out
+    }
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&20_000_u32.to_be_bytes());
+    ihdr.extend_from_slice(&20_000_u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 bits, RGBA
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(chunk(*b"IHDR", &ihdr));
+    // An empty zlib stream: header, one empty stored block, Adler-32 of none.
+    png.extend(chunk(
+        *b"IDAT",
+        &[0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0, 0, 0, 1],
+    ));
+    png.extend(chunk(*b"IEND", &[]));
+    assert!(png.len() < 100);
+    // The CRC is PNG's: it gives the fixed PNG's own header CRC.
+    assert_eq!(crc32(b"IHDR", &FIXED_PNG[16..29]), 0x7B40_E8DD);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "huge.png", &png);
+    let started = Instant::now();
+    let r = refusal(&path);
+    assert_eq!(r.reason, ArtworkImageReason::Undecodable);
+    assert!(r.message.to_lowercase().contains("limit"), "{}", r.message);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// CRC-32 (ISO-HDLC, PNG's) of a chunk's type and data.
+fn crc32(kind: &[u8], data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &byte in kind.iter().chain(data) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_read_is_unreadable() {
@@ -353,6 +406,10 @@ fn an_image_it_takes_has_its_facts() {
         "7c12c1f9323964065d6b659ec1fe67544707644bf1ce287b9b1c195250adfdfe"
     );
     assert_eq!((image.size, image.width, image.height), (70, 2, 1));
+    // The modification time is the file's, in nanoseconds since the epoch.
+    let modified = fs::metadata(&fixed).unwrap().modified().unwrap();
+    let since = modified.duration_since(UNIX_EPOCH).unwrap();
+    assert_eq!(image.mtime_ns, i64::try_from(since.as_nanos()).unwrap());
     // The check reads; the file stays as it was.
     let before = fs::metadata(&fixed).unwrap();
     check_artwork_image(&fixed).unwrap();
