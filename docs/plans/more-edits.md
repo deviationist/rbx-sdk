@@ -180,7 +180,10 @@ it (`library-undo.md`, *Audit*).
 | Remove tracks | `remove_tracks_with_undo(id, tracks)` `:2525` → `remove_tracks` `:2497` | every live row of each track in the playlist (a second copy too) tombstoned, then the rest numbered 1..n, only the rows whose number moves (`renumber` `:7067`) | an intelligent playlist | no: nothing found writes nothing |
 | Reorder | `reorder_with_undo(id, order)` `:2913` → `reorder` `:2870` | the tracks named first, in the order given, then the rest in their order; every member's `TrackNo` rewritten, one USN each | an intelligent playlist | yes: every row, also those whose number stays |
 
-- **What the crate does not refuse**, though upstream's app never sends it:
+- **What the crate does not refuse**, though upstream's app never sends it
+  (the repeated and the doubled track aside, which the app does send on a
+  drag in a playlist, every track in view; the crate numbers them wrongly
+  either way):
   a parent that is a playlist or an intelligent playlist (`create_node_with`
   checks only that the parent exists, `:1112`); a folder as the target of
   an add, remove or reorder (`add_tracks_allowing` checks existence and
@@ -609,9 +612,9 @@ counts it, and `None` puts the node last. The type is `PlaylistChange`, not
 | `Create` | `create_with_undo` | a parent that is not a live folder: `not_found`, or `wrong_kind` for a playlist or an intelligent playlist; a name the app never sends: `invalid_value` | `no playlist or folder <parent>` | one node more under the parent, of the kind asked, named as given, at `index` (or last); every other node as it was, by id, name, parent and order; no membership changed |
 | `Rename` | `rename_with_undo` | a node that is not live: `not_found`; a name the app never sends: `invalid_value`. The name the node has: not called (as the app) | — | the node's name; nothing else in the tree |
 | `Delete` | `delete_playlist_with_undo` | a node that is not live: `not_found` | `no playlist or folder <id>` | the node and every node under it gone, their memberships gone, the other nodes as they were (siblings keep their `Seq`), the live track count unchanged |
-| `AddTracks` | `add_tracks_with_undo` | no tracks: `failed`, `invalid_options`; a target that is not live (`not_found`) or not a playlist (`wrong_kind`, a folder); a track id not in its decimal spelling or not a live track: `not_found`, naming them, and nothing is added, as upstream refuses the whole call | an intelligent playlist (`refuse_if_smart`'s message): `wrong_kind` | the members before, then the tracks added, numbered on from the last; a track already there passed over unless `allow_duplicates` |
-| `RemoveTracks` | `remove_tracks_with_undo` | no tracks: `invalid_options`; a target that is not live or not a playlist | as above | the members before less every row of those tracks, in their order, numbered 1..n; ids not in the playlist in `not_in_playlist` (upstream passes them over) |
-| `Reorder` | `reorder_with_undo` | a target that is not live or not a playlist; an order that names a track twice, or a playlist that holds a track twice: `invalid_value` (upstream would number them wrongly) | as above | the tracks named first in the order given, then the rest in their order, numbered 1..n; ids not in the playlist in `not_in_playlist` |
+| `AddTracks` | `add_tracks_with_undo` | no tracks: `failed`, `invalid_options`; a target that is not live (`not_found`) or not a playlist (`wrong_kind`: a folder, an intelligent playlist); a track id not in its decimal spelling or not a live track: `not_found`, naming them, and nothing is added, as upstream refuses the whole call; a track named twice: `invalid_value` (with `allow_duplicates` upstream adds it twice) | an intelligent playlist (`refuse_if_smart`'s message): `wrong_kind`; `no playlist <id>` and a track no longer live: `not_found`; each `refused` only when the session reads nothing written | the members before, then the tracks added, numbered on from the last; a track already there passed over unless `allow_duplicates` |
+| `RemoveTracks` | `remove_tracks_with_undo` | no tracks: `invalid_options`; a target that is not live or not a playlist; a track named twice: `invalid_value` | as above | the members before less every row of those tracks, in their order, numbered 1..n; ids not in the playlist in `not_in_playlist` (upstream passes them over) |
+| `Reorder` | `reorder_with_undo` | no tracks: `invalid_options` (the app never sends an empty order); a target that is not live or not a playlist; an order that names a track twice, or a playlist that holds a track twice: `invalid_value` (upstream would number them wrongly) | as above | the tracks named first in the order given, then the rest in their order, numbered 1..n; ids not in the playlist in `not_in_playlist` |
 
 - `reorder` writes on no change (*What "unchanged" means*): `changed:
   false`, and the read-back expects the rows written. A rename to the name
@@ -624,6 +627,11 @@ counts it, and `None` puts the node last. The type is `PlaylistChange`, not
 - A name upstream's app never sends is refused, `invalid_value`: empty, a
   control character (C0 or DEL), white space at either end. A repeated or
   long name is stored as given, as the app stores it (S4's review).
+- A member edit of a playlist whose `Attribute` or track entries upstream
+  cannot read (an `Attribute` not stored as an integer; an entry whose
+  `ID` is not text, or a live one whose `ContentID` is not text or whose
+  `TrackNo` is not an integer) is refused, `invalid_value`: each of the
+  three calls fails on them before it writes (pinned).
 - Every refusal, as for the other writes, comes before step 7.
 
 **Outcome**: `status` `edited` with `op`:

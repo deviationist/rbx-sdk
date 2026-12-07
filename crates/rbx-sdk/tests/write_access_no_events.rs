@@ -175,6 +175,19 @@ fn write_calls_raise_no_event() {
             PlaylistChange::Delete {
                 id: "900001".into(),
             },
+            PlaylistChange::AddTracks {
+                id: "900005".into(),
+                tracks: vec!["10006".into()],
+                allow_duplicates: false,
+            },
+            PlaylistChange::RemoveTracks {
+                id: "900002".into(),
+                tracks: Vec::new(),
+            },
+            PlaylistChange::Reorder {
+                id: "900003".into(),
+                order: vec!["10002".into()],
+            },
         ] {
             let _ = edit_playlist(&dir.path().join("master.db"), &change, &options);
             for file in &files {

@@ -1,5 +1,6 @@
 //! The write checks on fixture copies, for each of `add_track`, `edit_track`,
-//! `delete_tracks`, `edit_my_tags` and `edit_playlist`: the database's own
+//! `delete_tracks`, `edit_my_tags` and `edit_playlist` (the tree, and the
+//! members: add, reorder, remove in turn): the database's own
 //! sidecar files (tier 1), a program running (tier 2, the process check
 //! stood in for), the override and what
 //! it never lifts, a real connection holding the copy open, and the
@@ -33,7 +34,9 @@ use edit_common::{
     add_track, click_wav, delete_granted, delete_tracks, edit_granted, edit_my_tags, edit_track,
     library, row_only, set, tag_edit, Lib,
 };
-use edit_common::{create, edit_playlist, playlist_granted, rename};
+use edit_common::{
+    add_tracks, create, edit_playlist, playlist_granted, remove_tracks, rename, reorder,
+};
 use rbx_sdk::testing::{with_apps_running, LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::{
     write_checks, AccessMode, AddOutcome, AddTrackOptions, DeleteOutcome, DeleteTracksOptions,
@@ -53,15 +56,21 @@ enum Write {
     Delete,
     MyTags,
     Playlist,
+    Members,
 }
 
-const WRITES: [Write; 5] = [
+const WRITES: [Write; 6] = [
     Write::Add,
     Write::Edit,
     Write::Delete,
     Write::MyTags,
     Write::Playlist,
+    Write::Members,
 ];
+
+/// The track the member writes move: added to `Loose` (duplicates
+/// allowed, so always a new entry), put first, taken out, in turn.
+const MEMBER: &str = "10009";
 
 /// The tag a My Tag write `n` puts on the track, alone (a Replace): Peak
 /// for an odd `n`, Warm-up for an even one, so the next write is a new set.
@@ -339,6 +348,54 @@ impl Write {
                     },
                 }
             }
+            Write::Members => {
+                // Each a write: an add (duplicates allowed), a reorder
+                // (every entry written), a remove of the track added.
+                let loose = rbx_sdk::testing::ids::LOOSE;
+                let change = match n % 3 {
+                    1 => add_tracks(loose, &[MEMBER], true),
+                    2 => reorder(loose, &[MEMBER]),
+                    _ => remove_tracks(loose, &[MEMBER]),
+                };
+                let options = EditPlaylistOptions {
+                    access,
+                    override_write_checks: override_checks,
+                    ..playlist_granted()
+                };
+                let outcome = if nothing_running {
+                    edit_playlist(master, &change, &options)
+                } else {
+                    rbx_sdk::edit_playlist(master, &change, &options)
+                };
+                match outcome {
+                    PlaylistOutcome::Edited(e) => {
+                        assert_eq!(e.op, change.op());
+                        let shown = t
+                            .lib
+                            .copy()
+                            .playlists(true)
+                            .into_iter()
+                            .find(|p| p.id == loose)
+                            .unwrap()
+                            .track_ids
+                            .unwrap();
+                        assert_eq!(
+                            e.after,
+                            Some(rbx_sdk::PlaylistValue::Members(shown)),
+                            "{change:?}"
+                        );
+                        Got::Written(e.overridden_checks)
+                    }
+                    PlaylistOutcome::Refused(r) => Got::Refused {
+                        reason: r.reason.to_string(),
+                        message: r.message,
+                    },
+                    PlaylistOutcome::Failed(f) => Got::Failed {
+                        error: f.error,
+                        changed: f.library_changed,
+                    },
+                }
+            }
         }
     }
 }
@@ -507,8 +564,9 @@ fn a_program_running_refuses_and_the_override_writes() {
 /// `target_unsafe` (a symlink, two hard links), the add's `share_missing`,
 /// `not_absolute`, `unsupported_format` and `already_in_library`, the
 /// edit's and the My Tag edit's `not_found` and `invalid_value`, the
-/// playlist edit's `not_found` and `wrong_kind`, and a delete with no ids
-/// refuse (or fail) exactly as without it, with nothing written.
+/// playlist edit's `not_found`, `wrong_kind` and `invalid_value`, and a
+/// delete with no ids and a member edit with no track refuse (or fail)
+/// exactly as without it, with nothing written.
 #[test]
 fn the_override_lifts_nothing_else() {
     let running = [RunningApp::Rbxport];
@@ -633,6 +691,13 @@ fn the_override_lifts_nothing_else() {
             create("x", Some("900002"), NewPlaylistKind::Folder, Some(0)),
             "wrong_kind",
         ),
+        (add_tracks("900001", &["10009"], false), "wrong_kind"),
+        (add_tracks("900005", &["424242"], true), "not_found"),
+        (reorder("900002", &["10001"]), "invalid_value"),
+        (
+            remove_tracks("900005", &["10003", "10003"]),
+            "invalid_value",
+        ),
     ] {
         match with_apps_running(&running, || {
             rbx_sdk::edit_playlist(&t.lib.master, &change, &options)
@@ -642,6 +707,17 @@ fn the_override_lifts_nothing_else() {
             }
             other => panic!("expected refused {want}, got {other:#?}"),
         }
+    }
+    assert_eq!(t.master(), before, "nothing written");
+    // A member edit with no track.
+    match with_apps_running(&running, || {
+        rbx_sdk::edit_playlist(&t.lib.master, &reorder("900005", &[]), &options)
+    }) {
+        PlaylistOutcome::Failed(f) => {
+            assert_eq!(f.error.kind, rbx_sdk::ErrorKind::InvalidOptions);
+            assert!(!f.library_changed);
+        }
+        other => panic!("expected failed, got {other:#?}"),
     }
     assert_eq!(t.master(), before, "nothing written");
 
@@ -736,6 +812,16 @@ fn a_held_connection_refuses_and_the_override_writes_beside_it() {
                 )
                 .as_deref(),
                 Some("1")
+            ),
+            // The second write, a reorder: both of Loose's entries written.
+            Write::Members => assert_eq!(
+                text(
+                    &held,
+                    "SELECT CAST(count(*) AS TEXT) FROM djmdSongPlaylist \
+                     WHERE PlaylistID = '900005' AND rb_local_deleted = 0 AND rb_local_usn > 1000"
+                )
+                .as_deref(),
+                Some("2")
             ),
         }
         drop(held);

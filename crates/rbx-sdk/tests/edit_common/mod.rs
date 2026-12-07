@@ -386,6 +386,28 @@ pub fn delete(id: &str) -> PlaylistChange {
     PlaylistChange::Delete { id: id.into() }
 }
 
+pub fn add_tracks(id: &str, tracks: &[&str], allow_duplicates: bool) -> PlaylistChange {
+    PlaylistChange::AddTracks {
+        id: id.into(),
+        tracks: ids(tracks),
+        allow_duplicates,
+    }
+}
+
+pub fn remove_tracks(id: &str, tracks: &[&str]) -> PlaylistChange {
+    PlaylistChange::RemoveTracks {
+        id: id.into(),
+        tracks: ids(tracks),
+    }
+}
+
+pub fn reorder(id: &str, order: &[&str]) -> PlaylistChange {
+    PlaylistChange::Reorder {
+        id: id.into(),
+        order: ids(order),
+    }
+}
+
 pub fn playlist_edited(outcome: PlaylistOutcome) -> PlaylistEdited {
     match outcome {
         PlaylistOutcome::Edited(e) => e,

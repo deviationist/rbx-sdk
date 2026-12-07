@@ -76,9 +76,9 @@ private temporary copy of its read-back; the files a removed track had stay.
 `edit_my_tags` with `ReadWrite` changes one track's My Tags: the same, the
 target library copy only (no share folder, no audio file) and the private
 temporary copy of its read-back.
-`edit_playlist` with `ReadWrite` makes one change to the playlist tree:
-the target library copy only and the private temporary copy of its
-read-back.
+`edit_playlist` with `ReadWrite` makes one change to the playlist tree or
+to a playlist's tracks (added, removed, reordered): the target library copy
+only and the private temporary copy of its read-back.
 
 ## The rule for every write entry point
 

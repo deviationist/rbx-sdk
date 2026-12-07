@@ -187,7 +187,12 @@ upstream writes either way, it says bit 7 changed. The edit surface then
 gained the My Tag edit outcome (`edit_my_tags`, *My Tag edit outcome*) and
 its `op`: new types, so additive, and the edit version stays 1. It then
 gained the playlist outcome (`edit_playlist`, *Playlist outcome*): new
-types, so additive, and the edit version stays 1.
+types, so additive, and the edit version stays 1. That outcome then gained
+the member edits: the `op`s `add_tracks`, `remove_tracks` and `reorder`
+(new values of the `#[non_exhaustive]` enum), `before` and `after` as
+arrays of track ids for them, `already_in_playlist` (an add) and
+`not_in_playlist` (a remove, a reorder), absent for the other operations:
+additive, and the edit version stays 1.
 
 ## Tags
 
@@ -709,14 +714,15 @@ Each track:
 ### Playlist outcome
 
 One per `edit_playlist` call; `status` is `edited`, `refused` or `failed`,
-and `op` is the change: `create`, `rename` or `delete` (the set may grow:
-the Rust enum is `#[non_exhaustive]`).
+and `op` is the change: `create`, `rename`, `delete`, `add_tracks`,
+`remove_tracks` or `reorder` (the set may grow: the Rust enum is
+`#[non_exhaustive]`).
 
 | `status` | Fields |
 |---|---|
 | `edited` | below |
-| `refused` | `schema_version`, `op`, `id` (a rename's or a delete's node, as given) or `parent` (a create's, as given; absent for the top of the tree), `reason`, `message` |
-| `failed` | `schema_version`, `op`, `id` (a rename's or a delete's node, as given; for a create, the node it made when the copy holds one), `parent` (a create's, as given; absent for the top), `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy; a create at an index may have left its node, last). Any `failed` stops a run of edits on the copy |
+| `refused` | `schema_version`, `op`, `id` (a rename's or a delete's node, or a member edit's playlist, as given) or `parent` (a create's, as given; absent for the top of the tree), `reason`, `message` |
+| `failed` | `schema_version`, `op`, `id` (a rename's or a delete's node, or a member edit's playlist, as given; for a create, the node it made when the copy holds one), `parent` (a create's, as given; absent for the top), `error` (`{ kind, message }`; `kind` `invalid_options` for a member edit with no track, with `library_changed` false), `library_changed` (true once upstream's call has started: discard the copy; a create at an index may have left its node, last). Any `failed` stops a run of edits on the copy |
 
 `reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`,
 `app_running`, `not_found`, `wrong_kind`, `invalid_value`. The set may grow
@@ -727,13 +733,15 @@ the Rust enum is `#[non_exhaustive]`).
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | `1` |
-| `op` | string | `create`, `rename` or `delete` |
-| `playlist` | object | `{ id, name, kind, path }`, as the library reads give it (`kind` `folder`, `playlist` or `smart`; `path` the names from the top, this one last): the node made, the node renamed (its new name), the node deleted (as it was) |
-| `changed` | bool | the tree changed: always for a create and a delete; for a rename, whether the name differs. A rename to the name the node has is not called, as upstream's app does not call it: nothing is written (`library-edits.md`, *Playlists*) |
-| `rows` | integer | the rows written: a create's node, and with an index each of its parent's other children; a rename's node (0 for the name it has); a delete's nodes and their track entries |
+| `op` | string | `create`, `rename`, `delete`, `add_tracks`, `remove_tracks` or `reorder` |
+| `playlist` | object | `{ id, name, kind, path }`, as the library reads give it (`kind` `folder`, `playlist` or `smart`; `path` the names from the top, this one last): the node made, the node renamed (its new name), the node deleted (as it was), a member edit's playlist |
+| `changed` | bool | what the change changed: for a create and a delete, the tree (always); for a rename, whether the name differs. A rename to the name the node has is not called, as upstream's app does not call it: nothing is written (`library-edits.md`, *Playlists*). For a member edit, whether the playlist's tracks in their order differ: an add with nothing new and a remove with nothing found write nothing; a reorder writes every entry either way, and the order a playlist not numbered 1 to n has numbers it 1 to n with `changed` false (`rows` shows the writes) |
+| `rows` | integer | the rows written: a create's node, and with an index each of its parent's other children; a rename's node (0 for the name it has); a delete's nodes and their track entries; an add's new entries; a remove's entries taken out and those numbered again; a reorder's every entry |
 | `index` | integer, absent | a create: where the node is among its parent's children, from 0 |
-| `before`, `after` | string, absent | a rename: the name before and after |
+| `before`, `after` | string or array, absent | a rename: the name before and after (a string). A member edit: the playlist's tracks before and after, as track ids in its order (an array; a track held twice twice) |
 | `removed` | array, absent | a delete: `{ id, name, kind, path, track_count }` for the node and every node under it, in the order of the tree, the node first. `track_count` is the track entries it held, each taken out with it (a track in it twice counts twice; a folder and an intelligent playlist hold none). The tracks stay in the collection |
+| `already_in_playlist` | array, absent | an add: the track ids given that the playlist held already, passed over, in the order given; `[]` when it held none, and with `allow_duplicates` (they are added again) |
+| `not_in_playlist` | array, absent | a remove or a reorder: the track ids given that the playlist did not hold, in the order given (upstream passes them over); `[]` when it held each |
 | `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders, holders_error }` (*Write checks*), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
 
 ```json
@@ -747,6 +755,14 @@ the Rust enum is `#[non_exhaustive]`).
               { "id": "55", "name": "Warm-up", "kind": "playlist", "path": ["Sets", "Warm-up"], "track_count": 2 },
               { "id": "57", "name": "Fast", "kind": "smart", "path": ["Sets", "Fast"], "track_count": 0 }],
   "overridden_checks": null }
+{ "status": "edited", "schema_version": 1, "op": "add_tracks",
+  "playlist": { "id": "55", "name": "Warm-up", "kind": "playlist", "path": ["Sets", "Warm-up"] },
+  "changed": true, "rows": 2, "before": ["101", "102"], "after": ["101", "102", "103", "104"],
+  "already_in_playlist": ["101"], "overridden_checks": null }
+{ "status": "edited", "schema_version": 1, "op": "remove_tracks",
+  "playlist": { "id": "55", "name": "Warm-up", "kind": "playlist", "path": ["Sets", "Warm-up"] },
+  "changed": true, "rows": 2, "before": ["101", "102"], "after": ["102"],
+  "not_in_playlist": ["999"], "overridden_checks": null }
 { "status": "failed", "schema_version": 1, "op": "create", "id": "88", "parent": "12",
   "error": { "kind": "internal", "message": "creating the playlist: upstream refused: local update counter overflow; the copy holds the new node `88`, last under `12`, not at index 0: upstream made it, then failed to move it there (the create is partial)" },
   "library_changed": true }

@@ -3,8 +3,9 @@
 The SDK's library edits, each on a library copy: **adding a track**
 (`add_track`), with its analysis, **editing one field of a track**
 (`edit_track`), **a track's My Tags** (`edit_my_tags`), **removing tracks
-from the collection** (`delete_tracks`) and **editing the playlist tree**
-(`edit_playlist`), with the read-only read-back that checks them. The plans
+from the collection** (`delete_tracks`) and **editing the playlist tree and
+a playlist's tracks** (`edit_playlist`), with the read-only read-back that
+checks them. The plans
 are `docs/plans/add-track.md`, `docs/plans/edit-delete-tracks.md` and
 `docs/plans/more-edits.md`; the JSON shape is `json-shape.md` (*Edits*).
 
@@ -869,16 +870,20 @@ edits on one copy*: a `failed` outcome stops the run.
 ## Playlists
 
 `edit_playlist(master_db, change, options)`: one change to the playlist
-tree of a library copy, through the call upstream's app makes for it
-(`crates/rbl-db/src/write.rs`), read back. The change
-(`PlaylistChange`, `#[non_exhaustive]`) names nodes by the ids the library
-reads give (`LibraryCopy::playlists`):
+tree of a library copy, or to a playlist's tracks, through the call
+upstream's app makes for it (`crates/rbl-db/src/write.rs`), read back. The
+change (`PlaylistChange`, `#[non_exhaustive]`) names nodes and tracks by the
+ids the library reads give (`LibraryCopy::playlists`,
+`LibraryCopy::tracks`):
 
 | Change | Upstream call | What upstream writes |
 |---|---|---|
 | `Create { name, parent, kind, index }` | `Writer::create_with_undo(name, parent, attribute, index)`, as upstream's app's Create Playlist and Create Folder | a new `djmdPlaylist` row: a new decimal id, a new `UUID`, `Seq` one past the parent's highest (0 under a parent with none), `Attribute` 0 (`kind` `Playlist`) or 1 (`Folder`), no artwork, no rule. **With an index, a second transaction**, upstream's move (`move_to`): every live child of the parent numbered 0 to n in the new order, each row written, also one whose `Seq` stays, each with a USN of its own |
 | `Rename { id, name }` | `rename_with_undo(id, name)`, as the app's Rename | the node's `Name`, `rb_local_usn`, `updated_at`. Upstream's crate writes the row also when the name stays (pinned); its app does not call it then, and **neither does the SDK**: a rename to the name the node has writes nothing (`changed: false`, `rows: 0`) |
 | `Delete { id }` | `delete_playlist_with_undo(id)`, as the app's Delete | the node, every live node under it and every live track entry (`djmdSongPlaylist`) of each tombstoned (`rb_local_deleted = 1`, `rb_local_usn`, `updated_at`): per node, its entries share one USN, then the node the next. The siblings keep their `Seq`; the tracks stay in the collection |
+| `AddTracks { id, tracks, allow_duplicates }` | `add_tracks_with_undo(id, tracks, allow_duplicates)`, as the app's drop on a playlist and Add To Playlist | a new `djmdSongPlaylist` row per track, in the order given, at the end: `TrackNo` on from the playlist's highest (a gap kept), a new `ID` and `UUID`, one USN each, counted up. A track the playlist holds is passed over unless `allow_duplicates`, which adds it again; with nothing new nothing is written |
+| `RemoveTracks { id, tracks }` | `remove_tracks_with_undo(id, tracks)`, as the app's Remove from Playlist | every live entry of each track tombstoned (both of a track held twice; `rb_local_deleted`, `rb_local_usn`, `updated_at`, its `TrackNo` kept), a USN per track; then, when it took any out, the rest numbered 1 to n in their order, **only an entry whose number moves written** (`TrackNo`, `rb_local_usn`, `updated_at`), each its own USN. A track the playlist does not hold is passed over; with nothing found nothing is written, a playlist not numbered 1 to n included |
+| `Reorder { id, order }` | `reorder_with_undo(id, order)`, as the app's drag in a playlist and Renumber Track Order | the tracks of `order` the playlist holds first, in that order, then the rest in their order, numbered 1 to n: **every live entry written** (`TrackNo`, `rb_local_usn`, `updated_at`), also one whose number stays and when the order stays (pinned), each its own USN. A track the playlist does not hold is passed over. The order it has, on a playlist not numbered 1 to n (a gap, a tie, from 0), numbers it 1 to n: `changed: false`, the entries' `TrackNo` rewritten (`rows` shows the writes) |
 
 `parent: None` is the top of the tree (upstream's `root`). `index` counts
 from 0 among the parent's live children in upstream's order (by `Seq`, then
@@ -893,7 +898,17 @@ white space and line terminators). A sibling's name and a long name are
 taken, as the app takes them. What each returns for Undo is dropped:
 **there is no Undo**, the way back is the copy the caller keeps. Upstream's
 app deletes without asking, since it has Undo; asking first is left to the
-consumer (rb's `--yes`).
+consumer (rb's `--yes`). Upstream's app asks before a track leaves a
+playlist, as rekordbox does; that too is the consumer's.
+
+A member edit's playlist is a playlist (not a folder, not an intelligent
+playlist); its tracks are given by track id, at least one, each once. An
+add takes live tracks only, all or none, as upstream refuses the whole add
+for one. A track the playlist holds is one of its live entries' tracks
+(`ContentID`, compared as text, as upstream compares it); its order is its
+entries' `TrackNo` order (then `ID`). Entries that shared a number before a
+remove or a reorder come out in the order upstream's `ORDER BY TrackNo`
+gives them, which the read-back takes either way.
 
 Every change upstream's crate would write and its app never sends is
 refused first, and pinned by a test that shows the crate would write it
@@ -901,13 +916,25 @@ refused first, and pinned by a test that shows the crate would write it
 shows up: **a child under a playlist or an intelligent playlist**
 (`create_with_undo` checks only that the parent is a live node; the app's
 tree puts a new node inside a folder or beside a playlist, never in one),
-and **a name the app never sends** (the crate stores any text). And a
+**a name the app never sends** (the crate stores any text), and **tracks
+added to a folder** (`add_tracks_with_undo` checks only that the target is
+a live node and not an intelligent playlist; the remove and the reorder
+check no kind; the app's tree takes dropped tracks only on a playlist).
+So is what the crate writes wrongly, whoever sends it (pinned the same
+way): **a track named twice** in one member edit (an add with duplicates
+allowed writes it twice, a reorder numbers it twice and leaves a gap, a
+remove looks for the second in vain), and **a reorder of a playlist that
+holds a track twice** (upstream's reorder numbers a track's entries by the
+track, so both get one number). Upstream's app does send both: its drag in
+a playlist and its Renumber Track Order send every track in view, so a
+track held twice goes twice. And a
 change upstream's call does not survive in a damaged tree, which rekordbox
 does not make: a delete whose walk of the nodes under it would never end
 (read from upstream's `tombstone_subtree`, which keeps no list of the nodes
 it has seen; a test cannot run a walk that does not end), a create at an
-index whose parents upstream's move cannot walk to the top, and a rename of
-a node whose name is not stored as text (both pinned).
+index whose parents upstream's move cannot walk to the top, a rename of a
+node whose name is not stored as text, and a member edit of a playlist
+whose `Attribute` or entries upstream cannot read (all pinned).
 
 Refused before anything is written:
 
@@ -915,9 +942,13 @@ Refused before anything is written:
 |---|---|
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
 | `not_at_rest`, `target_unsafe`, `app_running` | *The target and the write checks*; the first and the last not with the override |
-| `not_found` | the id (a rename's or a delete's node, a create's parent) is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy); or no live node has it; or the library reads do not show it as one node of the tree (its parents loop away from the top), so the change could not be read back (both read in the writer's session, before any write). Upstream's own refusal of a node that is not live (`no playlist or folder <id>`, pinned against its source), made inside its transaction before it writes, is this refusal too, with upstream's message, should a race let it through: for a create, only when no new node is found under the parent |
-| `wrong_kind` | a create's parent is a playlist or an intelligent playlist, as the library reads show its kind |
-| `invalid_value` | a create's or a rename's name the app never sends (above; checked with the id, before upstream's writer opens the copy); or the tree is damaged where upstream's call would not survive it: a delete of a node whose walk of the nodes under it comes back to one (a folder that is its own parent: upstream's walk would never end); a create at an index under a parent whose parents, walked as upstream's move walks them (through every row, deleted ones too), loop, reach a row whose `ParentID` is not text (NULL or a blob, which it reads as text), or number 256 rows or more with the parent (it walks at most 255; the bound pinned): the move would fail after the node is made; a rename of a node whose name is not stored as text (NULL, or a blob: upstream reads the name it replaces as text first and fails) |
+| `not_found` | the id (a rename's or a delete's node, a create's parent, a member edit's playlist) is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy); or no live node has it; or the library reads do not show it as one node of the tree (its parents loop away from the top), so the change could not be read back (both read in the writer's session, before any write). A member edit's track id not in its own decimal spelling (with the target, naming each), and an add's track that is not live (in the writer's session, `Writer::has_track`, naming each: nothing is added). Upstream's own refusal of a node that is not live (`no playlist or folder <id>`, an add's `no playlist <id>`) and of an add's track no longer live (`track <id> is no longer in the collection`), each pinned against its source and made inside its transaction before it writes, is this refusal too, with upstream's message, should a race let it through: only when the same session reads that nothing was written (for a create, no new node under the parent) |
+| `wrong_kind` | a create's parent is a playlist or an intelligent playlist, or a member edit's playlist is a folder or an intelligent playlist, as the library reads show its kind. Upstream's own refusal of an intelligent playlist (pinned) is this refusal too, on the same terms as `not_found`'s |
+| `invalid_value` | a create's or a rename's name the app never sends (above; checked with the id, before upstream's writer opens the copy); or the tree is damaged where upstream's call would not survive it: a delete of a node whose walk of the nodes under it comes back to one (a folder that is its own parent: upstream's walk would never end); a create at an index under a parent whose parents, walked as upstream's move walks them (through every row, deleted ones too), loop, reach a row whose `ParentID` is not text (NULL or a blob, which it reads as text), or number 256 rows or more with the parent (it walks at most 255; the bound pinned): the move would fail after the node is made; a rename of a node whose name is not stored as text (NULL, or a blob: upstream reads the name it replaces as text first and fails). For a member edit: a track named twice (with the target); a reorder of a playlist that holds a track twice; a playlist whose `Attribute` is not stored as an integer, or that holds an entry whose `ID` is not text, or a live one whose `ContentID` is not text or whose `TrackNo` is not an integer (upstream reads them so and fails, before it writes; each named) |
+
+A member edit with no track is `failed`, `invalid_options`,
+`library_changed: false`, checked right after the access, as a delete with
+no ids.
 
 The steps, in order. The library does not change before step 7; every
 refusal comes before it. From step 7 on, a failure is `failed` with
@@ -928,7 +959,9 @@ refusal comes before it. From step 7 on, a failure is `failed` with
 3. The id (or the parent): one that is not a number in its own decimal
    spelling (`900001`, not `0900001`, ` 900001` or `root`) is `refused`,
    `not_found`. Then a create's or a rename's name the app never sends:
-   `refused`, `invalid_value`. Both before anything is opened for writing.
+   `refused`, `invalid_value`; a member edit's track ids not in their own
+   decimal spelling, `not_found`, and a track named twice,
+   `invalid_value`. All before anything is opened for writing.
 4. Upstream's `Writer` on the copy, automatic backups off.
 5. In the writer's own session: every `djmdPlaylist` row as stored, the
    tree as the library reads would show it (upstream's index reads the
@@ -937,15 +970,22 @@ refusal comes before it. From step 7 on, a failure is `failed` with
    Then the change's own checks (the refusals above): the node live and
    shown once; a create's parent a folder, and for an index its parents
    walkable to the top; a rename's name stored as text; a delete's nodes
-   under it, each once.
+   under it, each once; a member edit's playlist a playlist with its
+   `Attribute` an integer, and its entries readable by upstream; an add's
+   tracks live; a reorder's playlist holding no track twice.
 6. Before, in the same session: a create's parent's live children in
    upstream's order; a rename's name (the name the node has already: no
-   call, nothing written); a delete's live track entry rows of each node.
+   call, nothing written); a delete's live track entry rows of each node;
+   a member edit's playlist's every entry row (live or not), the update
+   counter and `djmdContent`'s counts and highest `rb_local_usn`.
 7. The upstream call (the table above). Upstream's refusal of the node
    (pinned) is `refused`, `not_found` (for a create, only when the table
-   holds no new row); any other refusal is `failed`, `internal`, with
-   upstream's message, and any other error is `failed`; both with
-   `library_changed: true`.
+   holds no new row); for a member edit, its refusals of the playlist, of
+   an intelligent playlist and of an add's track (pinned) are `refused`
+   only when the same session reads the playlist's entry rows, every
+   entry's counts and highest USN and the update counter as before. Any
+   other refusal is `failed`, `internal`, with upstream's message, and any
+   other error is `failed`; both with `library_changed: true`.
 8. The writer is dropped. No sidecar file of the database may remain; with
    the override, those left are recorded in `overridden_checks` instead
    (*Read-back*).
@@ -973,7 +1013,34 @@ refusal comes before it. From step 7 on, a failure is `failed` with
      track entries written are exactly those, and the live entries fewer by
      as many; upstream's own account (`PlaylistDeletion`, `rows`) names the
      same nodes and entries; the reads show the tree before less the node
-     and what was under it.
+     and what was under it;
+   - **every member edit**: every `djmdPlaylist` row and the tree the reads
+     show as they were; `djmdContent`'s counts and highest USN as they
+     were; the playlist's every entry row read again, none of them one
+     upstream cannot read, as the change leaves it (below); the entries
+     written (their `rb_local_usn` above step 5's highest) exactly the
+     ones it writes, each at most the USN upstream gave the counter, no
+     other entry anywhere; `djmdSongPlaylist`'s row and live counts moved
+     by what was added and taken out; the update counter at upstream's USN
+     when it wrote, as it was when not;
+   - **add**: every entry row before as it was; as many new rows as the
+     add asked (each track given, less those the playlist held unless
+     duplicates are allowed), exactly those upstream's Undo record names,
+     live, in the playlist, after the entries before, numbered on from the
+     highest before, in the order given;
+   - **remove**: every live entry of the tracks given tombstoned, nothing
+     else on it changed (its `TrackNo` included), as many as upstream
+     counts; when it took something out, the rest numbered 1 to n in
+     their order (entries that shared a number in either order), an entry
+     written only when its number moved, and then only its number and
+     bookkeeping; when it took nothing out, every entry row as it was and
+     none written, however the playlist was numbered (upstream numbers
+     again only after taking something out); every row not live before as
+     it was;
+   - **reorder**: every live entry written, nothing changed but its number
+     and bookkeeping, as many as upstream counts; numbered 1 to n, the
+     tracks named first in the order given, then the rest in their order;
+     every row not live before as it was.
 
    A mismatch is `failed`, `internal`, `library_changed: true`.
 10. `edited`.
@@ -1002,12 +1069,21 @@ lets the next be tried.
 
 The outcome (`json-shape.md`, *Playlist outcome*) gives the node as the
 library reads give it (`{ id, name, kind, path }`: the node made, the node
-renamed, the node deleted as it was), `changed` (always for a create and a
-delete; for a rename, whether the name differs) and `rows` (0 for a rename
-to the name the node has); a create's
-`index`; a rename's names `before` and `after`; a delete's `removed`, the
-node and every node under it in the order of the tree, each with the track
-entries it held (`track_count`).
+renamed, the node deleted as it was, a member edit's playlist), `changed`
+(always for a create and a delete; for a rename, whether the name differs;
+for a member edit, whether the playlist's tracks in their order differ:
+a reorder to the order a playlist not numbered 1 to n has numbers it again
+with `changed` false) and `rows` (0 for a rename to the name the node has,
+an add with nothing new and a remove with nothing found; a remove's
+entries taken out and those numbered again; a reorder's every entry, also
+when nothing moved); a create's `index`; a rename's names `before` and
+`after`; a delete's `removed`, the node and every node under it in the
+order of the tree, each with the track entries it held (`track_count`); a
+member edit's `before` and `after`, the playlist's tracks in its order (a
+track held twice twice); an add's `already_in_playlist`, the tracks given
+it passed over because the playlist held them (none with duplicates
+allowed), and a remove's and a reorder's `not_in_playlist`, the tracks
+given it did not hold, each in the order given.
 
 ### What a playlist edit may change
 
@@ -1016,6 +1092,9 @@ entries it held (`track_count`).
 | create | one new `djmdPlaylist` row; with an index, `Seq`, `rb_local_usn` and `updated_at` of the parent's other children; `agentRegistry.localUpdateCount` | every other row and table; the share folder; every audio file |
 | rename | the node's `Name`, `rb_local_usn`, `updated_at`; the counter (nothing for the name the node has) | every other row and table; the share folder; every audio file |
 | delete | `rb_local_deleted`, `rb_local_usn`, `updated_at` of the node, the nodes under it and their live `djmdSongPlaylist` rows; the counter | `djmdContent`; every other node and its entries; every other table; the share folder; every audio file |
+| add tracks | new `djmdSongPlaylist` rows of the playlist; the counter (nothing with nothing new) | the playlist's other entries; `djmdPlaylist`; `djmdContent`; every other playlist's entries; every other table; the share folder; every audio file |
+| remove tracks | `rb_local_deleted`, `rb_local_usn`, `updated_at` of the tracks' live entries in the playlist; `TrackNo`, `rb_local_usn`, `updated_at` of its other entries whose number moves; the counter (nothing with nothing found) | as above |
+| reorder | `TrackNo`, `rb_local_usn`, `updated_at` of every live entry of the playlist; the counter | as above |
 
 Besides the target, a playlist edit writes only the library reads' private
 temporary copy (the read-back's), under the system's temp directory, and
