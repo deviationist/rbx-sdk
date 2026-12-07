@@ -59,6 +59,14 @@ fn art_library() -> Lib {
     lib
 }
 
+/// [`OLD`]'s three files, share-relative, in name order.
+fn old_files() -> Vec<String> {
+    ["artwork.jpg", "artwork_m.jpg", "artwork_s.jpg"]
+        .iter()
+        .map(|name| format!("{OLD}/{name}"))
+        .collect()
+}
+
 /// An image file in the library's `images` folder (beside it, not in it).
 fn image(lib: &Lib, name: &str, bytes: &[u8]) -> PathBuf {
     let folder = lib.root.path().join("images");
@@ -245,6 +253,7 @@ fn a_set_files_the_image_and_its_two_sizes_and_reads_them_back() {
     assert_eq!(e.before, None);
     assert_eq!(e.stored_before, None, "NULL before");
     assert_eq!(e.stored_after, e.after);
+    assert_eq!(e.artwork_files_kept, None, "no artwork before");
     assert_eq!(e.overridden_checks, None);
     let folder = files_filed(&lib, &e, &bytes, "png");
 
@@ -320,6 +329,7 @@ fn a_set_over_artwork_and_the_same_image_again_leave_the_old_files() {
         Some(FieldValue::Text(format!("{OLD}/artwork.jpg")))
     );
     assert_eq!(first.stored_before, first.before);
+    assert_eq!(first.artwork_files_kept, Some(old_files()));
     let one = files_filed(&lib, &first, &bytes, "jpg");
     let after_first = share_state(&lib);
     for (path, bytes) in &old {
@@ -340,6 +350,14 @@ fn a_set_over_artwork_and_the_same_image_again_leave_the_old_files() {
     ));
     assert!(second.changed, "a new folder and a new path every time");
     assert_eq!(second.before, first.after);
+    assert_eq!(
+        second.artwork_files_kept,
+        first
+            .artwork_files
+            .as_ref()
+            .map(|files| files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()),
+        "the first set's files stay"
+    );
     let two = files_filed(&lib, &second, &bytes, "jpg");
     assert_ne!(one, two);
     let after_second = share_state(&lib);
@@ -404,6 +422,9 @@ fn a_clear_writes_empty_and_leaves_the_files() {
         assert_eq!(e.after, None);
         assert_eq!(e.stored_after, Some(FieldValue::Text(String::new())));
         assert_eq!(e.artwork_files, Some(Vec::new()));
+        // The old files, named; none when the copy has no share's files.
+        let kept = if share { old_files() } else { Vec::new() };
+        assert_eq!(e.artwork_files_kept, Some(kept), "share {share}");
         let copy = still_opens(&lib);
         assert_eq!(copy.track(WITH_ART).unwrap().artwork_path, None);
         let now = row(&copy, WITH_ART);
@@ -442,6 +463,7 @@ fn a_clear_of_a_track_without_artwork_writes_nothing() {
         assert_eq!(e.stored_before, stored, "{id}");
         assert_eq!(e.stored_after, stored, "{id}");
         assert_eq!(e.artwork_files, Some(Vec::new()));
+        assert_eq!(e.artwork_files_kept, None, "{id}");
         assert_eq!(lib.state(), state, "{id}: nothing written");
     }
 }
@@ -732,5 +754,6 @@ fn a_failure_after_the_files_reports_them_and_leaves_them() {
     );
     let e = edited(f);
     assert_eq!(e.artwork_files, None);
+    assert_eq!(e.artwork_files_kept, None);
     assert_eq!(e.after, Some(FieldValue::Text("Techno".into())));
 }

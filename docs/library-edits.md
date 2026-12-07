@@ -695,11 +695,15 @@ in the database or the share):
    straight to the call, which checks only the extension and files bytes
    that do not decode as given, without the small sizes.
 4. In the writer's session: the track is live (`not_found`); its row,
-   every column, and `djmdContent`'s highest `rb_local_usn`.
-5. **The share guard again**, right before the call, then a listing of
+   every column, and `djmdContent`'s highest `rb_local_usn`; for a track
+   with artwork, the old artwork's files (below).
+5. The private copy of the image (below); then a listing of
    `share/PIONEER/Artwork`: every entry, and every entry of each plain
-   three-character folder, with its type (never followed). A folder that
-   cannot be listed is `target_unsafe`.
+   three-character folder, with its type (never followed), and the
+   folder's own identity (device and inode). A folder that cannot be
+   listed is `target_unsafe`. Then, last, right before the call, **the
+   share guard again**, so the window between the guard and upstream's
+   call is as short as it can be.
 
 **The private copy (decision 10).** The image check keeps the exact bytes
 it read; the SDK writes them to a new file, `image.<ext>` (the image's
@@ -709,7 +713,11 @@ directory, and gives that file to `set_artwork_with_undo`. So upstream
 files exactly the bytes that were checked: a file changed or replaced
 after the check (other bytes, a FIFO, a device) is never read by
 upstream, and cannot hang its `std::fs::read`. The copy and its folder are
-removed when the call returns, in every outcome (on a panic too). **A
+removed when the call returns, in every outcome the process lives through
+(an error, a refusal after the copy is made, a panic). A process killed
+outright (`SIGKILL`, an abort) leaves them in the temp directory, for the
+system's temp cleaning; a removal that fails is not reported (the SDK has
+no log, and the library is not affected), and leaves them there too. **A
 small departure from rbxport, by the operator's choice**: the app gives
 the call the chosen file itself. What upstream files is the same bytes
 either way; only the moment they are read differs. Upstream's own
@@ -729,13 +737,25 @@ given in its place; it cannot follow the image check, and stays pinned.
   share-relative path, `<uuid>` in upstream's shape (8-4-4-4-12 lower-case
   hex), `<b>` its first three characters, `<ext>` the extension given in
   lower case;
+- `share/PIONEER/Artwork` is the folder listed before (the same device
+  and inode), so a share or an artwork folder put in its place shows;
 - the listing is the one before plus `<b>/<uuid>` (and `<b>` when it was
-  not there): nothing gone, nothing else new. On a case-insensitive file
-  system a `<b>` that was there in another case is that folder;
+  not there): nothing gone, nothing else new, and `<b>/<uuid>` was not
+  there before (a write into a folder that existed is not a new one).
+  Which first-level folder `<b>` is, is decided from the disk after the
+  call: `<b>` itself when the listing after holds `<b>/<uuid>`, or holds a
+  `<b>` that was not there. Only when it holds neither is another
+  spelling taken, the one folder whose name compares equal to `<b>` (as
+  the share guard compares names) and that holds `<uuid>`: on a
+  case-insensitive file system upstream's `3f2` is a `3F2` that was there.
+  On a case-sensitive one an existing `3F2` never stands in for the `3f2`
+  upstream makes;
 - `<b>/<uuid>` resolves to a folder two levels under the share's canonical
   `PIONEER/Artwork` (no link on the way), and holds exactly
   `artwork.<ext>`, `artwork_m.jpg` and `artwork_s.jpg`, each a regular file
-  with one link;
+  with one link (an unusual FUSE or network mount that reports a link
+  count of 0 would fail this check after a correct write: `failed`,
+  `library_changed: true`);
 - `artwork.<ext>` holds the bytes the image check read (size and
   SHA-256); `artwork_m.jpg` and `artwork_s.jpg` decode as JPEG at 240×240
   and 80×80;
@@ -744,6 +764,17 @@ given in its place; it cannot follow the image check, and stays pinned.
 
 The outcome's `artwork_files` names the three files, share-relative, in
 name order, with their size and SHA-256 as read back.
+
+**The old artwork's files** (decision 8: rb names them): for a set or a
+clear of a track that has artwork, the outcome's `artwork_files_kept`
+names them, share-relative, in name order: the file `ImagePath` named
+before the call and, beside it, its `<stem>_m.jpg` and `<stem>_s.jpg`
+(the sizes upstream and rekordbox keep), each where it is a regular file.
+Only those names are stat'ed, never opened and never the whole folder (an
+old folder may hold other tracks' artwork). The read-back checks each is
+still there. Empty when none is there (a copy without the share's files,
+or without a share folder: a clear needs none); absent for a track that
+had no artwork.
 
 **A clear** needs no share folder and no share guard, and writes no file.
 A clear of a track that shows no artwork (`ImagePath` NULL or `""`) **is
@@ -777,10 +808,10 @@ set before the call has `share_changed: false` and `share_files: []`; a
 clear and every other field have neither.
 
 **What an artwork edit cannot see**: a link made in the share after the
-second listing and before upstream's call, by another program on the same
-copy. The read-back then finds the new folder outside the share's
-canonical artwork folder, or the listing not as expected, and fails,
-naming it.
+second share guard and before upstream's call, by another program on the
+same copy. The read-back then finds the new folder outside the share's
+canonical artwork folder, the listing not as expected, or another artwork
+folder, and fails, naming it.
 
 ### The key tag on a key edit
 

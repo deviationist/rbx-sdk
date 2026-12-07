@@ -611,6 +611,16 @@ pub struct Edited {
     /// other field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artwork_files: Option<Vec<WrittenFile>>,
+    /// For `artwork` only, a set or a clear of a track that had artwork:
+    /// the old artwork's files, which stay in the share (upstream leaves
+    /// them, and the SDK removes no file of the share), share-relative, in
+    /// name order, as found before the call and checked still there after:
+    /// the file `ImagePath` named and, beside it, its `<stem>_m.jpg` and
+    /// `<stem>_s.jpg` where they are. Empty when none of them is there (a
+    /// copy without the share's files). Absent for a track that had no
+    /// artwork, and for every other field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_files_kept: Option<Vec<String>>,
     /// What the write checks found and the caller's override let through,
     /// with what the read-back's listing found. `None` without the
     /// override, and when they found nothing.

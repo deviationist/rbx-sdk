@@ -651,6 +651,7 @@ field, so an outcome written before them reads as before.
 | `local_path` | string | the library path through the path map, as the library reads give it |
 | `mapped` | bool, absent | whether a pair of the map matched; absent when no map is set, as in the library reads |
 | `artwork_files` | array, absent | for `artwork` only: each file the call wrote into the share, read back, `{ path, size, sha256 }` (as an add's `files`), the path share-relative, in name order (`artwork.<ext>`, `artwork_m.jpg`, `artwork_s.jpg`); `[]` for a clear. Absent for every other field |
+| `artwork_files_kept` | array of strings, absent | for `artwork` only, a set or a clear of a track that had artwork: the old artwork's files, which stay in the share, share-relative, in name order (the file `ImagePath` named, and its `<stem>_m.jpg` and `<stem>_s.jpg` where they are); `[]` when none is there. Absent for a track without artwork and every other field (`library-edits.md`, *Artwork*) |
 | `overridden_checks` | object or `null` | what the write checks found and the caller's override let through: `{ sidecars, apps_running, holders, holders_error }` (*Write checks*; the holders are those the check found, the read-back does not look for them), the check's and the read-back's listing merged, each once; `null` without the override, and when nothing was found (`library-edits.md`, *The target and the write checks*) |
 
 ```json

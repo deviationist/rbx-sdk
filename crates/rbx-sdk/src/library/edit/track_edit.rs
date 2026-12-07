@@ -748,6 +748,9 @@ struct ArtworkAsked {
     row: BTreeMap<String, Option<String>>,
     /// `djmdContent`'s highest `rb_local_usn` before the call.
     content_top: Option<i64>,
+    /// The old artwork's files, share-relative, as found before the call;
+    /// `None` for a track that showed no artwork.
+    kept: Option<Vec<String>>,
     /// For a set.
     set: Option<SetBack>,
 }
@@ -888,6 +891,12 @@ fn write(
             content_top: read::content_marks(writer.library())
                 .map_err(|e| fail_library(&e, false))?
                 .top_usn,
+            kept: match &before {
+                Some(FieldValue::Text(old)) => {
+                    Some(artwork::kept_files(&folder.join("share"), old))
+                }
+                _ => None,
+            },
             set: None,
         })
     } else {
@@ -909,12 +918,18 @@ fn write(
         });
     }
 
-    // Step 5, last, for an artwork set: the share guard again, right before
-    // the call, then the listing of the share's artwork folder, then the
-    // private copy of the checked image that upstream reads.
+    // Step 5, last, for an artwork set: the private copy of the checked
+    // image that upstream reads, the listing of the share's artwork folder,
+    // then the share guard again, last, right before the call.
     let private = match set {
         Some(set) => {
-            share_check(master_db).map_err(share_refusal)?;
+            let private = PrivateImage::new(&set.bytes, &set.extension).map_err(|e| {
+                fail(
+                    ErrorKind::Internal,
+                    format!("writing the private copy of the image: {e}"),
+                    false,
+                )
+            })?;
             let listing = artwork::list(&set.share).map_err(|e| {
                 refuse(
                     EditRefusalReason::TargetUnsafe,
@@ -934,13 +949,7 @@ fn write(
                     extension: set.extension.clone(),
                 });
             }
-            let private = PrivateImage::new(&set.bytes, &set.extension).map_err(|e| {
-                fail(
-                    ErrorKind::Internal,
-                    format!("writing the private copy of the image: {e}"),
-                    false,
-                )
-            })?;
+            share_check(master_db).map_err(share_refusal)?;
             Some(private)
         }
         None => None,
@@ -1016,6 +1025,9 @@ struct ReadBack {
     left: Vec<String>,
     /// For an artwork edit, the files its call wrote, read back.
     artwork_files: Option<Vec<WrittenFile>>,
+    /// For an artwork edit of a track that had artwork, its files, still
+    /// there.
+    artwork_files_kept: Option<Vec<String>>,
 }
 
 /// Step 9: no sidecar file of the database remains (with the override,
@@ -1103,11 +1115,22 @@ fn read_back(
         Some(asked) => Some(artwork_read_back(&copy, id, written, asked)?),
         None => None,
     };
+    let artwork_files_kept = match written.artwork.as_ref().and_then(|a| a.kept.as_ref()) {
+        Some(kept) => {
+            let share = folder_of(master_db).join("share");
+            if let Err(message) = artwork::still_kept(&share, kept) {
+                return Err(broken(message));
+            }
+            Some(kept.clone())
+        }
+        None => None,
+    };
     Ok(ReadBack {
         local_path: details.summary.local_path,
         mapped: details.summary.mapped,
         left,
         artwork_files,
+        artwork_files_kept,
     })
 }
 
@@ -1294,6 +1317,7 @@ fn run(
         mapped,
         left,
         artwork_files,
+        artwork_files_kept,
     } = read_back(master_db, id, edit.field, options, &written)?;
     found.merge(WriteChecks {
         sidecars: left,
@@ -1315,6 +1339,7 @@ fn run(
         local_path,
         mapped,
         artwork_files,
+        artwork_files_kept,
         overridden_checks: target::overridden(found, checks.overriding),
     })
 }

@@ -141,6 +141,7 @@ fn edited_mapped() -> Edited {
         local_path: "/local/music/set/click 120.aiff".into(),
         mapped: Some(true),
         artwork_files: None,
+        artwork_files_kept: None,
         overridden_checks: None,
     }
 }
@@ -257,6 +258,11 @@ fn edited_artwork_cleared() -> Edited {
         stored_before: Some(FieldValue::Text(format!("{ARTWORK}/artwork.png"))),
         stored_after: Some(FieldValue::Text(String::new())),
         artwork_files: Some(Vec::new()),
+        artwork_files_kept: Some(vec![
+            format!("{ARTWORK}/artwork.png"),
+            format!("{ARTWORK}/artwork_m.jpg"),
+            format!("{ARTWORK}/artwork_s.jpg"),
+        ]),
         ..edited_unchanged()
     }
 }
@@ -1136,6 +1142,12 @@ fn an_outcome_written_before_overridden_checks_reads_without_it() {
 fn the_artwork_fields_are_absent_for_other_fields_and_read_without_them() {
     let edited = serde_json::to_value(EditOutcome::Edited(edited_mapped())).unwrap();
     assert!(edited.get("artwork_files").is_none(), "{edited}");
+    assert!(edited.get("artwork_files_kept").is_none(), "{edited}");
+    let artwork = serde_json::to_value(EditOutcome::Edited(edited_artwork())).unwrap();
+    assert!(
+        artwork.get("artwork_files_kept").is_none(),
+        "a set on a track with no artwork keeps none: {artwork}"
+    );
     let mut artwork = serde_json::to_value(EditOutcome::Edited(edited_artwork())).unwrap();
     artwork
         .as_object_mut()
