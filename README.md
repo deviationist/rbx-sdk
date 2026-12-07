@@ -75,8 +75,10 @@ track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
    `holders`, from `/proc` on Linux and `lsof` on macOS). And the lists
    an edit form and a file picker offer, each the edits' own rule: the
    library's key names (`LibraryCopy::key_names`) and colours
-   (`LibraryCopy::colors`), and whether `add_track` imports a file's
-   format (`is_importable`). See `docs/library.md`.
+   (`LibraryCopy::colors`), its My Tag catalog (`LibraryCopy::my_tags`)
+   and a track's live My Tag ids, the ones the catalog does not list
+   included (`LibraryCopy::track_my_tag_ids`), and whether `add_track`
+   imports a file's format (`is_importable`). See `docs/library.md`.
 4. **Library edits**, only when a concrete job needs them: applied to a staged
    copy of `master.db` that the caller provides. This SDK never installs a
    database over a live one; the caller's own safe-write path does that.

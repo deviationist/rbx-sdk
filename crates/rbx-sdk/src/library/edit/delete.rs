@@ -23,7 +23,7 @@ use super::model::{
     DeleteFailure, DeleteOutcome, DeleteRefusal, DeleteRefusalReason, DeleteTracksOptions, Deleted,
     DeletedTrack,
 };
-use super::read::{self, PlaylistEntry};
+use super::read::{self, PlaylistEntry, TableMark};
 use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
@@ -251,7 +251,16 @@ struct Written {
     live_tracks: u32,
     /// Upstream's count of the rows it changed.
     rows: usize,
+    /// A mark of every table the removal is not expected to change
+    /// (`TABLES_WRITTEN`), before the call.
+    others: BTreeMap<String, TableMark>,
 }
+
+/// The tables upstream's removal writes: the tracks' rows, their playlist
+/// entries (and the entries it renumbers) and the update counter's
+/// (`docs/library-edits.md`, *What a delete leaves*). Every other table
+/// must be as it was (the read-back's `tables_moved`).
+const TABLES_WRITTEN: &[&str] = &["djmdContent", "djmdSongPlaylist", "agentRegistry"];
 
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
@@ -361,6 +370,8 @@ fn write(master_db: &Path, ids: &[String], passphrase: Option<&String>) -> Resul
     let live_tracks = guard(what, || writer.library().live_track_count())
         .map_err(|e| fail_library(&e, false))?
         .map_err(|e| fail_db(what, &e, false))?;
+    let others =
+        read::table_marks(writer.library(), TABLES_WRITTEN).map_err(|e| fail_library(&e, false))?;
 
     // Step 7. From here on the library may have changed.
     let live: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
@@ -383,6 +394,7 @@ fn write(master_db: &Path, ids: &[String], passphrase: Option<&String>) -> Resul
         playlists,
         live_tracks,
         rows: changed.rows,
+        others,
     })
 }
 
@@ -464,7 +476,8 @@ fn playlists_of(outline: &[PlaylistNode], entries: &[PlaylistEntry]) -> Vec<Play
 /// track and no live playlist entry points at one; each playlist one was in
 /// holds its entries before, less the removed tracks', in the same order,
 /// numbered 1 to n; the live track count is the count before less the
-/// tracks removed; upstream's rows are the tracks and their entries. Gives
+/// tracks removed; upstream's rows are the tracks and their entries; no
+/// table but the ones the removal writes (`TABLES_WRITTEN`) moved. Gives
 /// the outcome's tracks and the sidecar files left.
 fn read_back(
     master_db: &Path,
@@ -547,6 +560,14 @@ fn read_back(
             written.tracks.len()
         )));
     }
+    let others = read::table_marks(&copy.db, TABLES_WRITTEN).map_err(|e| fail_library(&e, true))?;
+    let moved = read::tables_moved(&written.others, &others);
+    if !moved.is_empty() {
+        return Err(broken(format!(
+            "after the delete another table moved (its row count or its highest rb_local_usn): {}",
+            moved.join(", ")
+        )));
+    }
 
     let outline = copy.playlist_outline();
     let tracks = written
@@ -615,7 +636,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{fixture_library, LibrarySpec, FIXTURE_PASSPHRASE};
+    use crate::testing::{fixture_library, fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
     use std::fs;
 
     fn granted() -> DeleteTracksOptions {
@@ -901,6 +922,43 @@ mod tests {
         assert_eq!(left, Vec::<String>::new());
         let titles: Vec<&str> = tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["Sunrise Groove", "Fast Lane"]);
+    }
+
+    /// A row put into another table behind the delete fails the read-back,
+    /// naming the table: `failed`, `internal`, `library_changed: true`.
+    #[test]
+    fn a_row_written_in_another_table_fails_the_read_back() {
+        let (_dir, master) = library();
+        let options = granted();
+        check_target(&master, &plain()).unwrap();
+        let written = write(&master, &ids(&["10000"]), options.passphrase.as_ref()).unwrap();
+        assert!(read_back(&master, &options, &written).is_ok());
+        assert!(!written.others.contains_key("djmdSongPlaylist"));
+        fixture_sql(
+            &master,
+            "INSERT INTO djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, UUID, \
+             rb_local_deleted, created_at, updated_at) VALUES ('behind', '700002', '10001', 1, \
+             'behind', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00');",
+        )
+        .unwrap();
+        let result = read_back(&master, &options, &written).map(|_| ());
+        let Err(Stop::Failed {
+            error,
+            library_changed,
+        }) = result
+        else {
+            panic!("not a failure: {result:?}");
+        };
+        assert!(library_changed);
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error.message.contains(
+                "after the delete another table moved (its row count or its highest \
+                 rb_local_usn): djmdSongMyTag"
+            ),
+            "{}",
+            error.message
+        );
     }
 
     /// A live entry that still points at a removed track (put back by hand

@@ -43,9 +43,15 @@ impl LibraryCopy {
         let Some(d) = found else {
             return Err(unknown());
         };
-        // A catalog that cannot be read names no tag, as upstream's details
-        // read gives no My Tag it cannot read (`my_tags_of`); `my_tags()`
-        // reports the error.
+        // A catalog that cannot be read names no tag: the track stays
+        // readable (`docs/library.md`, *Lists for an edit form*), as
+        // upstream's details read gives no My Tag it cannot read
+        // (`my_tags_of`). So an empty `my_tags` is not proof of "no tags":
+        // `my_tags()` reports the catalog's error, and
+        // `track_my_tag_ids()` reads the track's memberships with theirs.
+        // No write's read-back takes this list as its evidence: a My Tag
+        // edit reads the catalog (errors surfaced) and the rows directly
+        // before it compares this list against them.
         let my_tags = my_tags::refs(self.my_tag_catalog().unwrap_or_default(), &d.my_tags);
         guard("reading the track", || {
             let containing: HashSet<String> = self

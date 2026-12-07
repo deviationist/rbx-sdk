@@ -22,6 +22,7 @@ use edit_common::{
     edit_granted, edit_refused, edit_track, edited, library, lookup_id, rows_by_id, set,
     tables_but, Lib,
 };
+use rbx_sdk::library::AnalysisState;
 use rbx_sdk::testing::{fixture_sql, with_apps_running, LibrarySpec};
 use rbx_sdk::{
     EditField, EditRefusalReason, EditTrackOptions, FieldValue, LibraryCopy, RunningApp,
@@ -492,7 +493,7 @@ fn refusals_change_nothing() {
     let lib = library(&LibrarySpec::default());
     let options = edit_granted(None);
     let before = lib.state();
-    let cases: [(&str, EditField, &str, EditRefusalReason, &str); 19] = [
+    let cases: [(&str, EditField, &str, EditRefusalReason, &str); 22] = [
         (
             TRACK,
             EditField::Year,
@@ -584,7 +585,31 @@ fn refusals_change_nothing() {
             EditRefusalReason::InvalidValue,
             "is not an analysis lock",
         ),
-        // The lock's value is checked before the writer looks the id up.
+        // A value the SDK parses (a rating's, a colour's, the lock's) is
+        // checked before the writer opens the copy, so before the id is
+        // looked up.
+        (
+            "424242",
+            EditField::Rating,
+            "abc",
+            EditRefusalReason::InvalidValue,
+            "`abc` is not a rating: a whole number of stars, 0 to 5",
+        ),
+        (
+            "424242",
+            EditField::Color,
+            "9",
+            EditRefusalReason::InvalidValue,
+            "`9` is not a colour: one of the ids 1 to 8",
+        ),
+        // Upstream's own refusal of a rating comes after the lookup.
+        (
+            "424242",
+            EditField::Rating,
+            "6",
+            EditRefusalReason::NotFound,
+            "no live track has the id `424242`",
+        ),
         (
             "424242",
             EditField::AnalysisLock,
@@ -1291,6 +1316,60 @@ fn rekordbox_files_and_other_sidecar_files_do_not_refuse() {
             "{name}"
         );
     }
+}
+
+/// A track that was never analysed (`Analysed` 0, no analysis file), locked:
+/// `Analysed` is 128, the lock bit alone, and the reads show it as
+/// analysed, as upstream's index does ("not 0"); `has_analysis_file` still
+/// says it has none. Unlocked, it is not analysed again.
+#[test]
+fn locking_a_track_never_analysed_shows_it_as_analysed() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    // "Night Shift".
+    let never = "10002";
+    let state = |lib: &Lib| lib.copy().track(never).unwrap().summary.analysis;
+    assert_eq!(row(&lib.copy(), never)["Analysed"].as_deref(), Some("0"));
+    assert_eq!(
+        state(&lib),
+        AnalysisState {
+            analyzed: false,
+            locked: false,
+            has_analysis_file: false
+        }
+    );
+    let e = edited(edit_track(
+        &lib.master,
+        never,
+        &set(EditField::AnalysisLock, "1"),
+        &options,
+    ));
+    assert!(e.changed);
+    assert_eq!((e.stored_before, e.stored_after), (int(0), int(128)));
+    assert_eq!(
+        state(&lib),
+        AnalysisState {
+            analyzed: true,
+            locked: true,
+            has_analysis_file: false
+        }
+    );
+    let e = edited(edit_track(
+        &lib.master,
+        never,
+        &set(EditField::AnalysisLock, "0"),
+        &options,
+    ));
+    assert!(e.changed);
+    assert_eq!((e.stored_before, e.stored_after), (int(128), int(0)));
+    assert_eq!(
+        state(&lib),
+        AnalysisState {
+            analyzed: false,
+            locked: false,
+            has_analysis_file: false
+        }
+    );
 }
 
 /// The analysis lock (`analysis_lock`): bit 7 of `Analysed`, set and cleared

@@ -25,10 +25,10 @@ reading back after every write (*Editing a field*, *Deleting tracks*,
 options carry `access` (`AddTrackOptions.access`, `EditTrackOptions.access`
 for both track edits, `DeleteTracksOptions.access`,
 `EditPlaylistOptions.access`, default `ReadOnly`). Read-only is refused
-first, before the target, the local path,
-the track, the ids or anything else is looked at: `refused`, reason
-`read_only_mode`, the message of `access.md`. The options, outcome and
-read-back types need `rekordbox` only, as the tag write types do.
+first, before the target, the local path, the track, the ids or anything
+else is looked at: `refused`, reason `read_only_mode`, the message of
+`access.md`. The options, outcome and read-back types need `rekordbox`
+only, as the tag write types do.
 
 ## The target and the write checks
 
@@ -527,7 +527,7 @@ Refused before anything is written:
 | `target_unsafe` | *The target and the write checks* |
 | `app_running` | tier 2 of the write checks: rekordbox, its agent or rbxport running on this machine; not with the override |
 | `not_found` | the id is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy: the library reads address a track by its id as a number, so such an edit could not be read back); or no live track has the id (looked up as given, after the writer opens the copy and before any write) |
-| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8`, or `analysis_lock` is not `1`, `0` or empty (checked with the id, before the writer opens the copy), or the track's `Analysed` is not NULL or a whole number 0 to 255 for an `analysis_lock` edit (read in the writer's session, step 5) |
+| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8`, or `analysis_lock` is not `1`, `0` or empty (all three checked with the id, before the writer opens the copy, so before the track is looked up), or the track's `Analysed` is not NULL or a whole number 0 to 255 for an `analysis_lock` edit (read in the writer's session, step 5) |
 
 The steps, in order. The library does not change before step 6; every
 refusal comes before it. From step 6 on, a failure is `failed` with
@@ -537,9 +537,12 @@ refusal comes before it. From step 6 on, a failure is `failed` with
 2. The target and the write checks (*The target and the write checks*).
    Then the id: one that is not a number in its own decimal spelling
    (`10001`, not `010001`, ` 10001` or `x-1`) is `refused`, `not_found`,
-   before anything is opened for writing. Then an `analysis_lock` value
-   that is not `1`, `0` or empty: `refused`, `invalid_value`, also before
-   anything is opened.
+   before anything is opened for writing. Then a value the SDK parses for
+   its call, which needs no library: a `rating` that is not a whole number
+   of stars, a `color` that is not empty, `0` or `1` to `8`, an
+   `analysis_lock` that is not `1`, `0` or empty. Each is `refused`,
+   `invalid_value`, also before anything is opened, so before the track
+   is looked up. What was parsed is given on to the call.
 3. Upstream's `Writer` on the copy, automatic backups off.
 4. The id is not a live track (`Writer::has_track`, the id as given):
    `refused`, `not_found`. This is after the writer opens the copy and
@@ -551,7 +554,8 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    from `Analysed` as the library reads read it), and the column as stored
    with the row's `rb_local_usn` and `updated_at`. For the analysis lock,
    `Analysed` as stored that is not NULL or a whole number 0 to 255 is
-   `refused`, `invalid_value` here, before any write.
+   `refused`, `invalid_value` here, before any write. And a mark of every
+   table the field's call does not write (*Read-back*, *Other tables*).
 6. The upstream call (the table above). Its refusal of the value (the pinned
    messages, above) is `refused`, `invalid_value`, with upstream's message;
    upstream makes those before it writes anything. Any other refusal is
@@ -570,7 +574,11 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    the row's `rb_local_usn` and `updated_at` are what they were. For the
    analysis lock instead: bit 7 of `Analysed` as asked, every other bit as
    it was, and the row written (its `rb_local_usn` above the one before), also
-   when `changed` is false. A mismatch is `failed`, `internal`,
+   when `changed` is false. Then no table but the ones the field's call
+   writes moved: `djmdContent`, the update counter's `agentRegistry`, and
+   for a name field its lookup table (`djmdArtist` for `artist`,
+   `original_artist`, `composer` and `remixer`; `djmdAlbum`, `djmdGenre`,
+   `djmdLabel`). A mismatch is `failed`, `internal`,
    `library_changed: true`.
 10. `edited`.
 
@@ -661,8 +669,19 @@ sorted order. That refusal is pinned against upstream's source and is
 <id>`, which can follow step 4's lookup only through another writer, and
 its update counter's) is `failed`, `internal`, `library_changed: true`, as
 for `edit_track`. Upstream checks the tag's own row only, so a live tag
-whose category is gone is taken (only a hand-edited library has one; the
-catalog does not list it).
+whose category is gone is taken, though the catalog does not list it. Only
+a hand-edited library has one: rekordbox's `deleteMyTag` refuses a
+category, as upstream's `delete_my_tag` does (`a My Tag category cannot be
+deleted`), and upstream's `create_my_tag` makes a tag only under a live
+category (`no My Tag category <id>`).
+
+A track can hold a live membership of a tag that is deleted (again a
+hand-edited library's: rekordbox's `deleteMyTag` and upstream's
+`delete_my_tag` take a deleted tag's memberships with it). `add` and
+`remove` leave it: a tag not given is not touched, and giving it is
+refused, `no My Tag <id>`. **`replace` tombstones it**, like every other
+membership not in the set given. `LibraryCopy::track_my_tag_ids` shows
+such memberships before an edit (`library.md`, *Lists for an edit form*).
 
 Not taken: upstream's app's "Add My Tag to the Comments" preference, which
 rewrites the comment after the edit. Upstream's automation leaves the
@@ -688,7 +707,11 @@ refusal comes before it. From step 6 on, a failure is `failed` with
 5. Before, in the writer's own session: the track's title and stored path;
    the catalog; every `djmdSongMyTag` row of the track, live and
    tombstoned; its comment as stored, with its row's `rb_local_usn` and
-   `updated_at`; the update counter. Every read here and in step 9 reports
+   `updated_at`; the update counter; for each tag given, the highest
+   number of its live rows, any track's; the other tracks' rows in four
+   values (their count, their live count, their highest `rb_local_usn` and
+   `updated_at`); a mark of every table the call does not write
+   (*Read-back*, *Other tables*). Every read here and in step 9 reports
    its errors: a read that fails is a failure, never "no tags".
 6. `update_my_tags_with_undo(id, tags, op)`. Its refusal of a tag is
    `refused`, `invalid_value`; any other refusal or error is `failed`,
@@ -708,15 +731,23 @@ refusal comes before it. From step 6 on, a failure is `failed` with
      tags given; a row of a tag the track keeps, and every row that was
      not live, is as it was; a live row of a tag the track loses is
      tombstoned with the update number upstream gave, its tag and number
-     kept; each tag the track gains has one new live row with that
-     number, and there is no other new row; `rows` counts the rows
-     tombstoned and added;
+     kept and its `updated_at` moved; each tag the track gains has one new
+     live row with that update number, numbered one past the highest
+     number that tag's live rows had before the call, and there is no
+     other new row; `rows` counts the rows tombstoned and added;
+   - the other tracks' `djmdSongMyTag` rows are as they were (the four
+     values of step 5);
    - the update counter holds that number when rows were written, and is
      as it was when none were;
    - the track's comment, `rb_local_usn` and `updated_at` are as they
      were;
-   - the track's details (`LibraryCopy::track`) name the tags its live rows
-     hold, as the catalog names them.
+   - the track's live tag ids (`LibraryCopy::track_my_tag_ids`) are those
+     of its live rows, and its details (`LibraryCopy::track`) name them as
+     the catalog names them. The details' `my_tags` alone is not the
+     evidence (it is empty too when the catalog cannot be read): the
+     catalog and the rows were read first, with their errors;
+   - no table but `djmdSongMyTag` and the update counter's `agentRegistry`
+     moved.
 
    A mismatch is `failed`, `internal`, `library_changed: true`.
 10. `edited`.
@@ -730,7 +761,8 @@ The outcome (`json-shape.md`, *My Tag edit outcome*) gives `field`
 given, `changed`, the track's tags `before` and `after` (each once, the
 catalog's in its order as `{ id, name, category }`, named as
 `TrackDetails::my_tags` names them, then any id the catalog does not list,
-in id order, with an empty name and category), upstream's `rows`, the
+in id order, with an empty name and category; the id order is the ids'
+text order, so `10` comes before `9`), upstream's `rows`, the
 stored and local path, and `overridden_checks`.
 
 ### What a My Tag edit may change
@@ -810,7 +842,9 @@ refusal comes before it. From step 7 on, a failure is `failed` with
    library path the library reads resolve it to, upstream's
    `TrackPaths::resolve`), `AnalysisDataPath` and `ImagePath` as stored,
    and its live playlist entries; every live entry of each playlist it is
-   in, by number; the live track count (upstream's `live_track_count`).
+   in, by number; the live track count (upstream's `live_track_count`); a
+   mark of every table the removal does not write (*Read-back*, *Other
+   tables*).
 6. No live track: `deleted` with no tracks, and nothing is called.
 7. `Writer::delete_tracks(<the live tracks>)`. Any error is `failed`,
    `library_changed: true`.
@@ -824,8 +858,9 @@ refusal comes before it. From step 7 on, a failure is `failed` with
    entries before, less the removed tracks', in the same order (entries
    that shared a number may come in either order), numbered 1 to n; the
    live track count is the count before less the tracks removed; upstream's
-   `rows` is the tracks plus their entries. A mismatch is `failed`,
-   `internal`, `library_changed: true`.
+   `rows` is the tracks plus their entries; no table but `djmdContent`,
+   `djmdSongPlaylist` and the update counter's `agentRegistry` moved. A
+   mismatch is `failed`, `internal`, `library_changed: true`.
 10. `deleted`.
 
 Every upstream call is guarded: a panic in one is `failed` (`internal`),
@@ -1112,6 +1147,27 @@ the file keeps its `-wal` and `-shm` after the SDK's writer closes.
 `quick_check` and the read-back of the rows run as they do without it, on
 a private copy that includes the `-wal`.
 
+### Other tables
+
+`edit_track`, `edit_my_tags` and `delete_tracks` also check that **no other
+table moved**. Before upstream's call, in the writer's session, the SDK
+takes a mark of every table of the library but SQLite's own and the tables
+that call is expected to change (named at each write's step 9): the
+table's row count and, where it has the column, its highest
+`rb_local_usn`. The read-back takes the marks again on the reopened copy
+and compares them. Upstream stamps every row it writes with an update
+number above the counter's, so a row added to, removed from or written in
+another table shows; a table that is new or gone shows too. A table that
+moved is `failed`, `internal`, `library_changed: true`, and the message
+names it.
+
+The check is one pass over each table, not a comparison of its rows: a row
+rewritten with the update number it had, in a table whose count stays, is
+not seen. What each write changes in its own tables is checked row by row,
+above. `edit_playlist` checks its own tables its own way (*Playlists*).
+
+### The reads
+
 Read-only, always through private copies:
 
 - `LibraryCopy::row_snapshot(id)`: the raw columns the details do not show
@@ -1124,6 +1180,9 @@ Read-only, always through private copies:
   rekordbox's `.3EX` is there. An analysis path with `..`, `.` or a
   backslash is refused.
 - `LibraryCopy::track(id)`: the details, as for any track.
+- `LibraryCopy::track_my_tag_ids(id)`: the ids of the track's live My Tag
+  memberships, the ones the details do not name included (`library.md`,
+  *Lists for an edit form*).
 - `LibraryCopy::quick_check()`: SQLite's `quick_check` on the fresh copy,
   `["ok"]` when it finds nothing wrong; public, with what it does and does
   not check, in `library.md` (*Library check*).

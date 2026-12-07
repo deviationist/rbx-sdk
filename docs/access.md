@@ -27,9 +27,10 @@ writes nothing. The data types stay where they are: `AccessMode`,
 its parts, `DeleteTracksOptions`, `DeleteOutcome` and its parts,
 `EditPlaylistOptions`, `PlaylistChange`, `NewPlaylistKind`,
 `PlaylistOutcome` and its parts. They are inert, so a consumer can validate
-arguments and read outcome JSON without turning `write` on. `read_key`, and the read-back an add is checked with
-(`LibraryCopy::row_snapshot`, `summarize_analysis`), are read-only and need
-no `write`. "No write API" means "nothing callable that writes".
+arguments and read outcome JSON without turning `write` on. `read_key`, and
+the read-back an add is checked with (`LibraryCopy::row_snapshot`,
+`summarize_analysis`), are read-only and need no `write`. "No write API"
+means "nothing callable that writes".
 
 ## The access mode
 

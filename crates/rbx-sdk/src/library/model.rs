@@ -118,6 +118,12 @@ pub struct TrackSummary {
 }
 
 /// What rekordbox knows about a track's analysis.
+///
+/// `analyzed` is `djmdContent.Analysed` not 0, as upstream reads it, and
+/// the lock is one of its bits: a track that was never analysed and is
+/// locked shows `analyzed: true`, `locked: true`. `has_analysis_file` (a
+/// non-empty `AnalysisDataPath`) tells that track from an analysed one
+/// (`docs/library.md`, *Analysis state*).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct AnalysisState {
@@ -156,6 +162,14 @@ pub struct TrackDetails {
     /// then by tag. A tag the catalog does not list (deleted, or a row that
     /// is not a tag under a live category) is left out. Empty for a track
     /// with none. JSON written before the field existed reads it as empty.
+    ///
+    /// Empty too when the catalog cannot be read: the track's details still
+    /// come, and
+    /// [`LibraryCopy::my_tags`](super::LibraryCopy::my_tags) reports the
+    /// error. So an empty list alone does not prove a track has no My Tag:
+    /// [`LibraryCopy::track_my_tag_ids`](super::LibraryCopy::track_my_tag_ids)
+    /// reads the track's live memberships, the unlisted ones included, and
+    /// reports a read that fails.
     #[serde(default)]
     pub my_tags: Vec<MyTagRef>,
 }

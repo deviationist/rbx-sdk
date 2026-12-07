@@ -160,8 +160,12 @@ it (`library-undo.md`, *Audit*).
   does not (`applescript.md`), and neither will the SDK.
 - **Reads**: the catalog, `rbl_db::export_info::my_tags` (`export_info.rs:38`:
   every live category and tag with its id, `Seq`, name and parent), which
-  upstream's automation serves; a track's tag ids,
-  `rbl_index::Library::my_tag_keys` (`crates/rbl-index/src/lib.rs:720`).
+  upstream's automation serves; a track's tag ids, the `my_tags` of
+  upstream's details read (`rbl_db::Library::track_details`,
+  `crates/rbl-db/src/details.rs:323`, filled by `my_tags_of`, `:511`), as
+  stored. Upstream's index holds the same memberships as numbers
+  (`rbl_index::Library::my_tag_keys`, `crates/rbl-index/src/lib.rs:720`),
+  which the tests compare; they are not the source.
   Two tags may share a name; upstream keeps both and tells them apart by id
   (`scripting/my_tags.rs:108`).
 - **The catalog's own edits** (`create_my_tag` `:4426`, `rename_my_tag`

@@ -3,7 +3,9 @@
 //!
 //! The steps are `docs/library-edits.md` (*Editing a field*), numbered as
 //! there. The library does not change before step 6, and every refusal is
-//! made before it; from step 6 on a failure is `failed` with
+//! made before it (a value the SDK parses for its call, a rating, a colour
+//! or the lock's flag, at step 2, before upstream's writer opens the
+//! copy); from step 6 on a failure is `failed` with
 //! `library_changed: true`. Upstream's refusals of a value are told apart
 //! by their messages, each pinned against upstream's source
 //! (`messages_are_upstreams`); any other refusal is a failure.
@@ -16,6 +18,7 @@
 //! the lock's `changed` is its bit before and after. The SDK writes no SQL of
 //! its own here.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +28,7 @@ use super::model::{
     EditFailure, EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited,
     FieldEdit, FieldValue,
 };
-use super::read::{self, StoredColumn};
+use super::read::{self, StoredColumn, TableMark};
 use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
@@ -238,14 +241,42 @@ fn check_id(id: &str) -> Result<(), Stop> {
     ))
 }
 
-/// Step 2's last check: a value the SDK parses to pick the call, when that
-/// needs no library, refused before upstream's writer opens the copy. Only
-/// the analysis lock's flag is parsed here; it is given on to the call.
-fn check_value(edit: &FieldEdit) -> Result<Option<bool>, Stop> {
-    if edit.field == EditField::AnalysisLock {
-        return lock(&edit.value).map(Some);
+/// A value as step 2 parsed it for its call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Parsed<'a> {
+    /// The text goes to upstream as given (`set_field_with_undo`,
+    /// `set_comment_with_undo`): upstream parses it.
+    AsGiven,
+    /// A rating's stars.
+    Stars(u8),
+    /// A colour as upstream's app sends it.
+    Colour(Option<&'a str>),
+    /// The analysis lock's flag.
+    Lock(bool),
+}
+
+impl Parsed<'_> {
+    /// The analysis lock's flag, for a lock edit.
+    fn lock(self) -> Option<bool> {
+        match self {
+            Parsed::Lock(on) => Some(on),
+            _ => None,
+        }
     }
-    Ok(None)
+}
+
+/// Step 2's last check: a value the SDK parses to pick the call's
+/// argument, which needs no library, refused before upstream's writer
+/// opens the copy: a rating's stars, a colour's id and the analysis lock's
+/// flag. What is parsed is given on to the call. Every other field's text
+/// is upstream's to parse.
+fn check_value(edit: &FieldEdit) -> Result<Parsed<'_>, Stop> {
+    Ok(match upstream_call(edit.field) {
+        UpstreamCall::Field(_) | UpstreamCall::Comment => Parsed::AsGiven,
+        UpstreamCall::Rating => Parsed::Stars(stars(&edit.value)?),
+        UpstreamCall::Color => Parsed::Colour(colour(&edit.value)?),
+        UpstreamCall::AnalysisLock => Parsed::Lock(lock(&edit.value)?),
+    })
 }
 
 /// The upstream call a field goes through.
@@ -287,9 +318,10 @@ fn upstream_call(field: EditField) -> UpstreamCall {
     })
 }
 
-/// A rating's stars, for `set_rating_with_undo`. Only what picks the call
-/// is checked here: a whole number that fits its argument. Upstream refuses
-/// one above 5 with its own message.
+/// A rating's stars, for `set_rating_with_undo`, parsed at step 2
+/// (`check_value`). Only what picks the call's argument is checked: a
+/// whole number that fits it. Upstream refuses one above 5 with its own
+/// message.
 fn stars(value: &str) -> Result<u8, Stop> {
     value.trim().parse::<u8>().map_err(|_| {
         refuse(
@@ -299,7 +331,8 @@ fn stars(value: &str) -> Result<u8, Stop> {
     })
 }
 
-/// A colour for `set_color_with_undo`, as upstream's app sends it: `"0"`
+/// A colour for `set_color_with_undo`, parsed at step 2 (`check_value`), as
+/// upstream's app sends it: `"0"`
 /// for No Color (empty or `0` given), else one of the ids 1 to 8. The app
 /// never sends NULL and nothing else (its colour picker's values,
 /// `COLOR_CHOICES`); upstream's crate stores any text it is given.
@@ -317,9 +350,10 @@ fn colour(value: &str) -> Result<Option<&str>, Stop> {
     }
 }
 
-/// The analysis lock's flag, for `set_analysis_lock`: `1` locks, `0` or
-/// empty unlocks (trimmed). Upstream's call takes a flag, so the SDK picks
-/// it, as it parses a rating; anything else is refused.
+/// The analysis lock's flag, for `set_analysis_lock`, parsed at step 2
+/// (`check_value`): `1` locks, `0` or empty unlocks (trimmed). Upstream's
+/// call takes a flag, so the SDK picks it, as it parses a rating; anything
+/// else is refused.
 fn lock(value: &str) -> Result<bool, Stop> {
     match value.trim() {
         "1" => Ok(true),
@@ -382,35 +416,37 @@ fn wrote((_, track_edit): (Changed, TrackEdit)) -> bool {
 /// update counter's), so it is `failed`, `internal`, with
 /// `library_changed: true`. The lock's own refusal ("Track no longer
 /// exists", made inside its transaction before the commit) is one of them:
-/// it can follow step 4's lookup only through another writer. `lock` is the
-/// analysis lock's flag as step 2 parsed it.
-fn call(writer: &mut Writer, id: &str, edit: &FieldEdit, lock: Option<bool>) -> Result<bool, Stop> {
+/// it can follow step 4's lookup only through another writer. `parsed` is
+/// the value as step 2 parsed it (`check_value`); one that is not the
+/// field's is `failed`, `internal`, before anything is called.
+fn call(writer: &mut Writer, id: &str, edit: &FieldEdit, parsed: Parsed<'_>) -> Result<bool, Stop> {
     let value = edit.value.as_str();
     let what = format!("editing the {}", edit.field);
-    let result = match upstream_call(edit.field) {
-        UpstreamCall::Field(field) => guard(&what, || {
+    let result = match (upstream_call(edit.field), parsed) {
+        (UpstreamCall::Field(field), Parsed::AsGiven) => guard(&what, || {
             writer.set_field_with_undo(id, field, value).map(wrote)
         }),
-        UpstreamCall::Rating => {
-            let stars = stars(value)?;
+        (UpstreamCall::Rating, Parsed::Stars(stars)) => {
             guard(&what, || writer.set_rating_with_undo(id, stars).map(wrote))
         }
-        UpstreamCall::Color => {
-            let colour = colour(value)?;
+        (UpstreamCall::Color, Parsed::Colour(colour)) => {
             guard(&what, || writer.set_color_with_undo(id, colour).map(wrote))
         }
-        UpstreamCall::Comment => {
+        (UpstreamCall::Comment, Parsed::AsGiven) => {
             guard(&what, || writer.set_comment_with_undo(id, value).map(wrote))
         }
-        UpstreamCall::AnalysisLock => {
-            let Some(on) = lock else {
-                return Err(fail(
-                    ErrorKind::Internal,
-                    "the analysis lock's flag was not parsed before the call",
-                    false,
-                ));
-            };
+        (UpstreamCall::AnalysisLock, Parsed::Lock(on)) => {
             guard(&what, || writer.set_analysis_lock(id, on).map(|()| true))
+        }
+        _ => {
+            return Err(fail(
+                ErrorKind::Internal,
+                format!(
+                    "the value of {} was not parsed for its call before the call",
+                    edit.field
+                ),
+                false,
+            ));
         }
     };
     match result.map_err(|e| fail_library(&e, true))? {
@@ -554,6 +590,26 @@ struct Written {
     stored_after: StoredColumn,
     /// For an analysis lock edit.
     lock: Option<LockAsked>,
+    /// A mark of every table the field's call is not expected to change
+    /// (`tables_written`), before the call.
+    others: BTreeMap<String, TableMark>,
+}
+
+/// The tables the upstream call of `field` may write: the track's row, the
+/// update counter's, and for a name field the lookup table a new name gets
+/// a row in. A key edit makes no `djmdKey` row. Every other table must be
+/// as it was (the read-back's `tables_moved`).
+fn tables_written(field: EditField) -> &'static [&'static str] {
+    match field {
+        EditField::Artist
+        | EditField::OriginalArtist
+        | EditField::Composer
+        | EditField::Remixer => &["djmdContent", "agentRegistry", "djmdArtist"],
+        EditField::Album => &["djmdContent", "agentRegistry", "djmdAlbum"],
+        EditField::Genre => &["djmdContent", "agentRegistry", "djmdGenre"],
+        EditField::Label => &["djmdContent", "agentRegistry", "djmdLabel"],
+        _ => &["djmdContent", "agentRegistry"],
+    }
 }
 
 /// The track's details and the field as shown, in the writer's session.
@@ -580,15 +636,15 @@ fn read_shown(
 }
 
 /// Steps 3 to 8: everything that writes, and what the writer's session
-/// reads around it. `lock` is the analysis lock's flag as step 2 parsed it
-/// (`None` for every other field).
+/// reads around it. `parsed` is the value as step 2 parsed it.
 fn write(
     master_db: &Path,
     id: &str,
     edit: &FieldEdit,
-    lock: Option<bool>,
+    parsed: Parsed<'_>,
     passphrase: Option<&String>,
 ) -> Result<Written, Stop> {
+    let lock = parsed.lock();
     // Step 3.
     let passphrase = match passphrase {
         Some(p) => p.clone(),
@@ -646,9 +702,11 @@ fn write(
         }),
         None => None,
     };
+    let others = read::table_marks(writer.library(), tables_written(edit.field))
+        .map_err(|e| fail_library(&e, false))?;
 
     // Step 6. From here on the library may have changed.
-    let row_written = call(&mut writer, id, edit, lock)?;
+    let row_written = call(&mut writer, id, edit, parsed)?;
 
     // Step 7.
     let (_, after) = read_shown(&writer, id, edit.field, true)?;
@@ -673,6 +731,7 @@ fn write(
         stored_before,
         stored_after,
         lock: asked,
+        others,
     })
 }
 
@@ -690,8 +749,10 @@ fn show(value: Option<&FieldValue>) -> String {
 /// own after the writer closes), and the library still opens: a fresh
 /// private copy, `quick_check`, the details and the column as the writer's
 /// session left them; the row not written when nothing changed, and for
-/// the analysis lock its own read-back (`lock_read_back`). Gives the
-/// track's local path, whether the map matched, and the sidecar files left.
+/// the analysis lock its own read-back (`lock_read_back`); and no table
+/// but the ones the field's call writes (`tables_written`) moved. Gives
+/// the track's local path, whether the map matched, and the sidecar files
+/// left.
 fn read_back(
     master_db: &Path,
     id: &str,
@@ -753,6 +814,16 @@ fn read_back(
         return Err(broken(format!(
             "the read-back of {id} has another rb_local_usn or updated_at, though the edit \
              changed nothing"
+        )));
+    }
+    let others =
+        read::table_marks(&copy.db, tables_written(field)).map_err(|e| fail_library(&e, true))?;
+    let moved = read::tables_moved(&written.others, &others);
+    if !moved.is_empty() {
+        return Err(broken(format!(
+            "after the edit of {field} another table moved (its row count or its highest \
+             rb_local_usn): {}",
+            moved.join(", ")
         )));
     }
     Ok((details.summary.local_path, details.summary.mapped, left))
@@ -817,8 +888,8 @@ fn run(
 ) -> Result<Edited, Stop> {
     let mut found = check_target(master_db, checks)?;
     check_id(id)?;
-    let lock = check_value(edit)?;
-    let written = write(master_db, id, edit, lock, options.passphrase.as_ref())?;
+    let parsed = check_value(edit)?;
+    let written = write(master_db, id, edit, parsed, options.passphrase.as_ref())?;
     let (local_path, mapped, left) = read_back(master_db, id, edit.field, options, &written)?;
     found.merge(WriteChecks {
         sidecars: left,
@@ -846,7 +917,7 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{fixture_library, LibrarySpec, FIXTURE_PASSPHRASE};
+    use crate::testing::{fixture_library, fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
     use std::fs;
 
     fn granted() -> EditTrackOptions {
@@ -970,24 +1041,119 @@ mod tests {
             assert_eq!(reason, EditRefusalReason::InvalidValue);
             assert!(message.contains("is not an analysis lock"), "{message}");
         }
-        // Checked before the writer opens the copy: only the lock's value.
+        // Checked before the writer opens the copy: the values the SDK
+        // parses, a rating's, a colour's and the lock's, each given on to
+        // the call; every other field's text is upstream's to parse.
         let edit = |field, value: &str| FieldEdit {
             field,
             value: value.into(),
         };
-        assert!(check_value(&edit(EditField::AnalysisLock, "yes")).is_err());
+        let refused = |field, value: &str, says: &str| {
+            let edit = edit(field, value);
+            let Err(Stop::Refused { reason, message }) = check_value(&edit) else {
+                panic!("{field} {value:?} taken");
+            };
+            assert_eq!(reason, EditRefusalReason::InvalidValue, "{field} {value:?}");
+            assert!(message.contains(says), "{field} {value:?}: {message}");
+        };
+        refused(EditField::AnalysisLock, "yes", "is not an analysis lock");
+        refused(
+            EditField::Rating,
+            "abc",
+            "`abc` is not a rating: a whole number of stars, 0 to 5",
+        );
+        refused(EditField::Rating, "", "is not a rating");
+        refused(
+            EditField::Color,
+            "9",
+            "`9` is not a colour: one of the ids 1 to 8",
+        );
         assert_eq!(
             check_value(&edit(EditField::AnalysisLock, " 1 ")).ok(),
-            Some(Some(true))
+            Some(Parsed::Lock(true))
         );
         assert_eq!(
             check_value(&edit(EditField::AnalysisLock, "")).ok(),
-            Some(Some(false))
+            Some(Parsed::Lock(false))
         );
         assert_eq!(
-            check_value(&edit(EditField::Rating, "abc")).ok(),
-            Some(None)
+            check_value(&edit(EditField::Rating, " 4 ")).ok(),
+            Some(Parsed::Stars(4))
         );
+        // Upstream refuses 6 stars, with its own message.
+        assert_eq!(
+            check_value(&edit(EditField::Rating, "6")).ok(),
+            Some(Parsed::Stars(6))
+        );
+        assert_eq!(
+            check_value(&edit(EditField::Color, "")).ok(),
+            Some(Parsed::Colour(Some("0")))
+        );
+        assert_eq!(
+            check_value(&edit(EditField::Color, " 3 ")).ok(),
+            Some(Parsed::Colour(Some("3")))
+        );
+        for field in EditField::ALL {
+            let abc = edit(field, "abc");
+            let parsed = check_value(&abc);
+            match upstream_call(field) {
+                UpstreamCall::Field(_) | UpstreamCall::Comment => {
+                    assert_eq!(parsed.ok(), Some(Parsed::AsGiven), "{field}");
+                }
+                _ => assert!(parsed.is_err(), "{field}"),
+            }
+        }
+    }
+
+    /// A bad rating or colour is refused at step 2: before the writer
+    /// opens the copy, so before the track is looked up (an id no track
+    /// has is still `invalid_value`) and with the copy's bytes as they
+    /// were.
+    #[test]
+    fn a_rating_or_colour_the_sdk_refuses_is_refused_before_the_writer_opens() {
+        let (_dir, master) = library();
+        let before = fs::read(&master).unwrap();
+        for (field, value, says) in [
+            (EditField::Rating, "abc", "is not a rating"),
+            (EditField::Color, "9", "is not a colour"),
+        ] {
+            let edit = FieldEdit {
+                field,
+                value: value.into(),
+            };
+            for id in ["10000", "424242"] {
+                match edit_with(&master, id, &edit, &granted(), &[], &none) {
+                    EditOutcome::Refused(r) => {
+                        assert_eq!(r.reason, EditRefusalReason::InvalidValue, "{field} {id}");
+                        assert!(r.message.contains(says), "{}", r.message);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+        assert_eq!(fs::read(&master).unwrap(), before);
+    }
+
+    /// Each field's call may write its own tables only: the track's row,
+    /// the counter's, and a name field's lookup table.
+    #[test]
+    fn each_field_names_the_tables_its_call_writes() {
+        for field in EditField::ALL {
+            let tables = tables_written(field);
+            assert_eq!(&tables[..2], ["djmdContent", "agentRegistry"], "{field}");
+            let lookup = match field {
+                EditField::Artist
+                | EditField::OriginalArtist
+                | EditField::Composer
+                | EditField::Remixer => Some("djmdArtist"),
+                EditField::Album => Some("djmdAlbum"),
+                EditField::Genre => Some("djmdGenre"),
+                EditField::Label => Some("djmdLabel"),
+                _ => None,
+            };
+            assert_eq!(tables.get(2).copied(), lookup, "{field}");
+            assert!(tables.len() <= 3, "{field}");
+        }
     }
 
     /// Only an id in its own decimal spelling is taken: the library reads
@@ -1138,7 +1304,14 @@ mod tests {
         let options = granted();
         let edit = genre("Injected");
         check_target(&master, &plain()).unwrap();
-        let written = write(&master, "10000", &edit, None, options.passphrase.as_ref()).unwrap();
+        let written = write(
+            &master,
+            "10000",
+            &edit,
+            Parsed::AsGiven,
+            options.passphrase.as_ref(),
+        )
+        .unwrap();
         assert!(written.changed);
 
         let journal = master.with_file_name("master.db-journal");
@@ -1199,6 +1372,63 @@ mod tests {
         assert!(read_back(&master, "10000", edit.field, &options, &written).is_ok());
     }
 
+    /// A row written in another table behind the edit fails the read-back,
+    /// naming the table (`failed`, `internal`, `library_changed: true`);
+    /// one in a table the field's call writes is not this check's.
+    #[test]
+    fn a_row_written_in_another_table_fails_the_read_back() {
+        let (_dir, master) = library();
+        let options = granted();
+        let edit = genre("Injected");
+        check_target(&master, &plain()).unwrap();
+        let written = write(
+            &master,
+            "10000",
+            &edit,
+            Parsed::AsGiven,
+            options.passphrase.as_ref(),
+        )
+        .unwrap();
+        // A new genre: its lookup table is one the call writes.
+        assert!(!written.others.contains_key("djmdGenre"));
+        assert!(written.others.contains_key("djmdArtist"));
+        fixture_sql(
+            &master,
+            "UPDATE djmdGenre SET rb_local_usn = 999999 WHERE ID = \
+             (SELECT MIN(ID) FROM djmdGenre);",
+        )
+        .unwrap();
+        assert!(read_back(&master, "10000", edit.field, &options, &written).is_ok());
+        fixture_sql(
+            &master,
+            "UPDATE djmdArtist SET rb_local_usn = 999999 WHERE ID = \
+             (SELECT MIN(ID) FROM djmdArtist); \
+             DELETE FROM djmdSongMyTag; \
+             INSERT INTO djmdSongMyTag (ID, MyTagID, ContentID, TrackNo, UUID, \
+             rb_local_deleted, created_at, updated_at) VALUES ('behind', '700002', '10001', 1, \
+             'behind', 0, '2026-01-01 00:00:00', '2026-01-01 00:00:00');",
+        )
+        .unwrap();
+        let result = read_back(&master, "10000", edit.field, &options, &written).map(|_| ());
+        let Err(Stop::Failed {
+            error,
+            library_changed,
+        }) = result
+        else {
+            panic!("not a failure: {result:?}");
+        };
+        assert!(library_changed);
+        assert_eq!(error.kind, ErrorKind::Internal);
+        assert!(
+            error.message.contains(
+                "after the edit of genre another table moved (its row count or its highest \
+                 rb_local_usn): djmdArtist, djmdSongMyTag"
+            ),
+            "{}",
+            error.message
+        );
+    }
+
     /// The analysis lock's read-back: a lock not as asked, a bit other than
     /// bit 7 that moved, and a row not written (its `rb_local_usn` not above
     /// the one before) are each `failed`, `internal`, `library_changed:
@@ -1218,7 +1448,7 @@ mod tests {
             &master,
             "10001",
             &edit,
-            Some(true),
+            Parsed::Lock(true),
             options.passphrase.as_ref(),
         )
         .unwrap();
