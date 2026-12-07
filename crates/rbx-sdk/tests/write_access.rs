@@ -1,7 +1,7 @@
 //! The access mode: a read-only write call (a key write, `add_track`,
-//! `edit_track`, `delete_tracks`, `edit_my_tags`) refuses before it looks at
-//! anything. Needs the feature `write` (`docs/access.md`). What a granted
-//! key write does is `tests/key_tag.rs`.
+//! `edit_track`, `delete_tracks`, `edit_my_tags`, `edit_playlist`) refuses
+//! before it looks at anything. Needs the feature `write`
+//! (`docs/access.md`). What a granted key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -17,6 +17,10 @@ use rbx_sdk::{
     KeyWriteOptions, KeyWriteOutcome, PathMap, EDIT_SCHEMA_VERSION, TAGS_SCHEMA_VERSION,
 };
 use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp, MyTagsOutcome};
+use rbx_sdk::{
+    edit_playlist, EditPlaylistOptions, NewPlaylistKind, PlaylistChange, PlaylistOp,
+    PlaylistOutcome, PlaylistRefusalReason,
+};
 
 const MESSAGE: &str = "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
 
@@ -85,6 +89,7 @@ fn the_defaults_are_read_only() {
     assert_eq!(AddTrackOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(EditTrackOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(DeleteTracksOptions::default().access, AccessMode::ReadOnly);
+    assert_eq!(EditPlaylistOptions::default().access, AccessMode::ReadOnly);
 }
 
 /// `add_track` read-only: refused before the target, the local path or the
@@ -340,6 +345,127 @@ fn the_my_tags_refusal_json_matches_the_documented_shape() {
             "message": MESSAGE,
         })
     );
+}
+
+/// `edit_playlist` read-only: refused before the target, the ids, the
+/// names or the options are looked at, whatever they are; nothing changes,
+/// and the library's folder lists as it did. The refusal names the node
+/// (or a create's parent) as given.
+#[test]
+fn a_read_only_playlist_edit_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let before = snapshot(&master);
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing();
+    let shapes = [
+        EditPlaylistOptions::default(),
+        EditPlaylistOptions {
+            passphrase: Some("wrong".into()),
+            override_write_checks: true,
+            ..EditPlaylistOptions::default()
+        },
+    ];
+    let targets = [
+        master.clone(),
+        dir.path().join("missing.db"),
+        dir.path().to_path_buf(),
+        PathBuf::new(),
+    ];
+    let changes = [
+        PlaylistChange::Create {
+            name: "New".into(),
+            parent: None,
+            kind: NewPlaylistKind::Playlist,
+            index: None,
+        },
+        PlaylistChange::Create {
+            name: String::new(),
+            parent: Some("x".into()),
+            kind: NewPlaylistKind::Folder,
+            index: Some(9),
+        },
+        PlaylistChange::Rename {
+            id: "900002".into(),
+            name: "New".into(),
+        },
+        PlaylistChange::Delete {
+            id: "424242".into(),
+        },
+    ];
+    for options in &shapes {
+        for target in &targets {
+            for change in &changes {
+                let PlaylistOutcome::Refused(r) = edit_playlist(target, change, options) else {
+                    panic!("not refused: {} {change:?}", target.display());
+                };
+                assert_eq!(r.reason, PlaylistRefusalReason::ReadOnlyMode);
+                assert_eq!(r.message, MESSAGE);
+                assert_eq!(r.op, change.op());
+                assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+                let (id, parent) = match change {
+                    PlaylistChange::Create { parent, .. } => (None, parent.clone()),
+                    PlaylistChange::Rename { id, .. } | PlaylistChange::Delete { id } => {
+                        (Some(id.clone()), None)
+                    }
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!((r.id, r.parent), (id, parent));
+            }
+        }
+    }
+    assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
+    assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+#[test]
+fn the_playlist_refusal_json_matches_the_documented_shape() {
+    let options = EditPlaylistOptions::default();
+    let out = edit_playlist(
+        Path::new("master.db"),
+        &PlaylistChange::Delete { id: "55".into() },
+        &options,
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "op": "delete",
+            "id": "55",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
+    let out = edit_playlist(
+        Path::new("master.db"),
+        &PlaylistChange::Create {
+            name: "Warm-up".into(),
+            parent: Some("12".into()),
+            kind: NewPlaylistKind::Playlist,
+            index: Some(2),
+        },
+        &options,
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "op": "create",
+            "parent": "12",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
+    assert_eq!(PlaylistOp::Create.to_string(), "create");
 }
 
 #[test]

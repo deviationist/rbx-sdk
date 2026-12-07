@@ -22,6 +22,7 @@ use rbx_sdk::{
     DeleteTracksOptions, EditField, EditTrackOptions, FieldEdit, KeyWriteOptions,
 };
 use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp};
+use rbx_sdk::{edit_playlist, EditPlaylistOptions, NewPlaylistKind, PlaylistChange};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 fn drain(fd: &rustix::fd::OwnedFd) -> Vec<(ReadFlags, String)> {
@@ -147,6 +148,37 @@ fn write_calls_raise_no_event() {
                 for file in &files {
                     let _ = edit_my_tags(file, "10000", &edit, &options);
                 }
+            }
+        }
+    }
+    // A read-only playlist edit, each change, pointed at the folder as a
+    // library and at each file.
+    for options in [
+        EditPlaylistOptions::default(),
+        EditPlaylistOptions {
+            passphrase: Some("wrong".into()),
+            override_write_checks: true,
+            ..EditPlaylistOptions::default()
+        },
+    ] {
+        for change in [
+            PlaylistChange::Create {
+                name: "New".into(),
+                parent: Some("900001".into()),
+                kind: NewPlaylistKind::Folder,
+                index: Some(0),
+            },
+            PlaylistChange::Rename {
+                id: "900002".into(),
+                name: "New".into(),
+            },
+            PlaylistChange::Delete {
+                id: "900001".into(),
+            },
+        ] {
+            let _ = edit_playlist(&dir.path().join("master.db"), &change, &options);
+            for file in &files {
+                let _ = edit_playlist(file, &change, &options);
             }
         }
     }

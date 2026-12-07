@@ -15,8 +15,9 @@
 //! names them, and so does what the guard gives; they refuse nothing by
 //! themselves.
 //!
-//! `add_track` adds its own share-folder checks after it; `edit_track` and
-//! `delete_tracks` write no share folder and take the guard as it is.
+//! `add_track` adds its own share-folder checks after it; `edit_track`,
+//! `delete_tracks` and `edit_playlist` write no share folder and take the
+//! guard as it is.
 
 use std::fs;
 use std::path::{Path, PathBuf};

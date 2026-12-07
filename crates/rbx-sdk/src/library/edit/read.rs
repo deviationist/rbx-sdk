@@ -2,13 +2,15 @@
 //! (`row_snapshot`, `tables`, `quick_check`), what an add reads before it
 //! writes (live paths, key rows, the stored drives), what an edit reads
 //! before and after its write (one column as stored, the key names, which
-//! `LibraryCopy::key_names` gives too), and what a delete reads before and
-//! after (the raw row, the playlist entries of a track and of a playlist).
-//! A My Tag edit reads a track's `djmdSongMyTag` rows and the update
-//! counter. The copy's queries run on its own
-//! read-only connection; an edit's or a delete's before and after run on
-//! upstream's writer's connection, between its writes. Every query only
-//! selects; nothing here writes.
+//! `LibraryCopy::key_names` gives too), what a delete reads before and
+//! after (the raw row, the playlist entries of a track and of a playlist),
+//! and what a playlist edit reads (the tree's rows, a node's children, a
+//! playlist's entry rows, the entries' marks, the tree as the reads show
+//! it). A My Tag edit reads a track's `djmdSongMyTag` rows and the update
+//! counter. The copy's queries run on its own read-only connection; an
+//! edit's or a delete's before and after run on upstream's writer's
+//! connection, between its writes. Every query only selects; nothing here
+//! writes.
 
 use super::model::{FieldValue, RowSnapshot, TableDump};
 use super::names::{KeyRow, LibraryKeys};
@@ -347,6 +349,236 @@ pub(crate) fn entries_of_playlist(
         4
     )?;
     Ok(playlist_entries(found))
+}
+
+/// One `djmdPlaylist` row as stored, live or not: what a playlist edit
+/// reads around upstream's call and compares in its read-back. Every
+/// column as text, NULL as `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeRow {
+    /// `rb_local_deleted = 0`, as upstream's writer asks it.
+    pub live: bool,
+    pub seq: Option<String>,
+    pub name: Option<String>,
+    /// SQLite's type of `Name` (`text`, `null`, `blob`, ...).
+    pub name_type: Option<String>,
+    pub attribute: Option<String>,
+    pub parent: Option<String>,
+    /// SQLite's type of `ParentID` (`text`, `null`, `blob`, ...).
+    pub parent_type: Option<String>,
+    pub deleted: Option<String>,
+    pub usn: Option<String>,
+    pub updated_at: Option<String>,
+    pub image_path: Option<String>,
+    pub smart_list: Option<String>,
+    /// `UUID`, `rb_data_status`, `rb_local_data_status`, `rb_local_synced`,
+    /// `usn`, `created_at`: what no rename, renumbering or delete writes.
+    pub rest: Vec<Option<String>>,
+}
+
+/// Every `djmdPlaylist` row, live or not, by its `ID` as text, on any
+/// connection to the library. A row with no `ID` is left out: neither
+/// upstream's writer nor the library reads can address it.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn tree_rows(
+    lib: &rbl_db::Library,
+) -> Result<std::collections::BTreeMap<String, NodeRow>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT), CAST(rb_local_deleted = 0 AS TEXT), CAST(Seq AS TEXT), \
+                CAST(Name AS TEXT), typeof(Name), CAST(Attribute AS TEXT), \
+                CAST(ParentID AS TEXT), typeof(ParentID), CAST(rb_local_deleted AS TEXT), \
+                CAST(rb_local_usn AS TEXT), CAST(updated_at AS TEXT), CAST(ImagePath AS TEXT), \
+                CAST(SmartList AS TEXT), CAST(UUID AS TEXT), CAST(rb_data_status AS TEXT), \
+                CAST(rb_local_data_status AS TEXT), CAST(rb_local_synced AS TEXT), \
+                CAST(usn AS TEXT), CAST(created_at AS TEXT) \
+         FROM djmdPlaylist",
+        (),
+        19
+    )?;
+    Ok(found
+        .into_iter()
+        .filter_map(|row| {
+            let id = text(&row, 0)?;
+            Some((
+                id,
+                NodeRow {
+                    live: row[1].as_deref() == Some("1"),
+                    seq: text(&row, 2),
+                    name: text(&row, 3),
+                    name_type: text(&row, 4),
+                    attribute: text(&row, 5),
+                    parent: text(&row, 6),
+                    parent_type: text(&row, 7),
+                    deleted: text(&row, 8),
+                    usn: text(&row, 9),
+                    updated_at: text(&row, 10),
+                    image_path: text(&row, 11),
+                    smart_list: text(&row, 12),
+                    rest: row[13..].to_vec(),
+                },
+            ))
+        })
+        .collect())
+}
+
+/// One `djmdSongPlaylist` row as stored, live or not: what a playlist
+/// delete reads before and after it tombstones the row. Every column as
+/// text, NULL as `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EntryRow {
+    /// `rb_local_deleted = 0`, as upstream's writer asks it.
+    pub live: bool,
+    pub playlist_id: Option<String>,
+    pub content_id: Option<String>,
+    pub track_no: Option<String>,
+    pub deleted: Option<String>,
+    pub usn: Option<String>,
+    pub updated_at: Option<String>,
+    /// `UUID`, `rb_data_status`, `rb_local_data_status`, `rb_local_synced`,
+    /// `usn`, `created_at`: what a delete does not write.
+    pub rest: Vec<Option<String>>,
+}
+
+/// Every `djmdSongPlaylist` row of the playlist `playlist_id`, live or
+/// not, by its `ID` as text, on any connection to the library. A row with
+/// no `ID` is left out.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn entry_rows(
+    lib: &rbl_db::Library,
+    playlist_id: &str,
+) -> Result<std::collections::BTreeMap<String, EntryRow>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT), CAST(rb_local_deleted = 0 AS TEXT), CAST(PlaylistID AS TEXT), \
+                CAST(ContentID AS TEXT), CAST(TrackNo AS TEXT), CAST(rb_local_deleted AS TEXT), \
+                CAST(rb_local_usn AS TEXT), CAST(updated_at AS TEXT), CAST(UUID AS TEXT), \
+                CAST(rb_data_status AS TEXT), CAST(rb_local_data_status AS TEXT), \
+                CAST(rb_local_synced AS TEXT), CAST(usn AS TEXT), CAST(created_at AS TEXT) \
+         FROM djmdSongPlaylist WHERE PlaylistID = ?1",
+        [playlist_id],
+        14
+    )?;
+    Ok(found
+        .into_iter()
+        .filter_map(|row| {
+            let id = text(&row, 0)?;
+            Some((
+                id,
+                EntryRow {
+                    live: row[1].as_deref() == Some("1"),
+                    playlist_id: text(&row, 2),
+                    content_id: text(&row, 3),
+                    track_no: text(&row, 4),
+                    deleted: text(&row, 5),
+                    usn: text(&row, 6),
+                    updated_at: text(&row, 7),
+                    rest: row[8..].to_vec(),
+                },
+            ))
+        })
+        .collect())
+}
+
+/// The live children of `parent` (a node's `ID`, or upstream's `root`), on
+/// any connection to the library, in upstream's order: by `Seq`, then by
+/// `ID` (its `children_with_seq` and `move_to`). An `index` of a create
+/// counts in this list.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn children_of(
+    lib: &rbl_db::Library,
+    parent: &str,
+) -> Result<Vec<String>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT) FROM djmdPlaylist \
+         WHERE ParentID = ?1 AND rb_local_deleted = 0 ORDER BY Seq, ID",
+        [parent],
+        1
+    )?;
+    Ok(found.into_iter().filter_map(|row| text(&row, 0)).collect())
+}
+
+/// `djmdSongPlaylist` in three numbers: what a playlist edit that writes no
+/// track entry must leave as they were.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EntryMarks {
+    /// Every row, live or not.
+    pub rows: u64,
+    pub live: u64,
+    /// The highest `rb_local_usn`. Upstream gives each row it writes a USN
+    /// above every one in use, so a row above this was written since.
+    pub top_usn: Option<i64>,
+}
+
+/// [`EntryMarks`] on any connection to the library.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn entry_marks(lib: &rbl_db::Library) -> Result<EntryMarks, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(COUNT(*) AS TEXT), CAST(COALESCE(SUM(rb_local_deleted = 0), 0) AS TEXT), \
+                CAST(MAX(rb_local_usn) AS TEXT) \
+         FROM djmdSongPlaylist",
+        (),
+        3
+    )?;
+    let row = found.first().cloned().unwrap_or_default();
+    let count = |at: usize| {
+        number(row.get(at).and_then(Option::as_ref))
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| LibraryError::Internal("djmdSongPlaylist cannot be counted".into()))
+    };
+    let top_usn = match row.get(2).cloned().flatten() {
+        None => None,
+        Some(text) => Some(number(Some(&text)).ok_or_else(|| {
+            LibraryError::Internal(format!(
+                "djmdSongPlaylist's highest rb_local_usn `{text}` is not a whole number"
+            ))
+        })?),
+    };
+    Ok(EntryMarks {
+        rows: count(0)?,
+        live: count(1)?,
+        top_usn,
+    })
+}
+
+/// The `djmdSongPlaylist` rows whose `rb_local_usn` is above `top_usn`
+/// (every row with one, for `None`), by `ID`: the rows written since
+/// [`entry_marks`] gave it.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn entries_written_since(
+    lib: &rbl_db::Library,
+    top_usn: Option<i64>,
+) -> Result<Vec<String>, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(ID AS TEXT) FROM djmdSongPlaylist \
+         WHERE rb_local_usn IS NOT NULL AND (?1 IS NULL OR rb_local_usn > ?1) ORDER BY ID",
+        [top_usn],
+        1
+    )?;
+    Ok(found.into_iter().filter_map(|row| text(&row, 0)).collect())
+}
+
+/// The playlist tree as the library reads show it (`LibraryCopy::playlists`
+/// without members), on any connection to the library: upstream's index
+/// reads the tree (`rbl_index::reload_playlists`) and the reads' own code
+/// builds it. On the writer's connection it is what the reads would show
+/// of the session's state.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn outline(
+    lib: &rbl_db::Library,
+) -> Result<Vec<crate::library::model::PlaylistNode>, LibraryError> {
+    let lists = crate::library::open::guard("reading the playlist tree", || {
+        rbl_index::reload_playlists(lib, &rbl_index::Library::default())
+    })?
+    .map_err(unreadable)?;
+    let index = rbl_index::Library::default();
+    index.set_playlists(lists);
+    crate::library::open::guard("building the playlist tree", || {
+        crate::library::playlists::build(&index, false, false)
+    })
 }
 
 /// One `djmdContent` column of a live track as stored, and the row's

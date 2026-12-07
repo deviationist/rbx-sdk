@@ -3,8 +3,9 @@
 //!
 //! The types exist with the feature `rekordbox` alone, as the tag write types
 //! do: they are inert, so a consumer can build options and read outcome JSON
-//! without the write API. Only `add_track`, `edit_track`, `edit_my_tags` and
-//! `delete_tracks` need `write`.
+//! without the write API. Only `add_track`, `edit_track`, `edit_my_tags`,
+//! `delete_tracks` and `edit_playlist` need `write` (the playlist types are
+//! under *playlists*).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::AccessMode;
 use crate::error::ErrorInfo;
-use crate::library::model::{MyTagRef, PlaylistRef, WriteChecks};
+use crate::library::model::{MyTagRef, PlaylistKind, PlaylistRef, WriteChecks};
 use crate::options::AnalyzeOptions;
 use crate::path_map::PathMap;
 
@@ -987,6 +988,297 @@ pub struct DeleteFailure {
     pub error: ErrorInfo,
     /// True once upstream's removal has been called: the library copy may
     /// have been changed and should be discarded.
+    pub library_changed: bool,
+}
+
+// ---------------------------------------------------------------- playlists
+
+/// How `edit_playlist` runs. Start from [`Default`] and set what differs.
+#[derive(Clone, Default, PartialEq)]
+pub struct EditPlaylistOptions {
+    /// `ReadOnly` (the default) refuses the call before anything is looked
+    /// at (`docs/access.md`).
+    pub access: AccessMode,
+    /// The database passphrase. `None` is rekordbox's own.
+    pub passphrase: Option<String>,
+    /// Writes even when the write checks find something: the database's
+    /// own SQLite sidecar files beside it (`not_at_rest`), or rekordbox,
+    /// its agent or rbxport running on this machine (`app_running`). What
+    /// they found is then in the outcome's `overridden_checks`. Lifts those
+    /// two refusals and nothing else: read-only mode, `target_unsafe` and
+    /// every other refusal stay. Default `false`. The SDK never asks: the
+    /// caller decides, or asks its user (`docs/library-edits.md`, *The
+    /// target and the write checks*, with what a write with it risks).
+    pub override_write_checks: bool,
+}
+
+/// `Debug` never prints the passphrase.
+impl fmt::Debug for EditPlaylistOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditPlaylistOptions")
+            .field("access", &self.access)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .field("override_write_checks", &self.override_write_checks)
+            .finish()
+    }
+}
+
+/// What a create makes: a playlist that holds tracks, or a folder that
+/// holds playlists and folders. An intelligent playlist is not made here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NewPlaylistKind {
+    Playlist,
+    Folder,
+}
+
+/// One change to the playlist tree, by the ids the library reads give
+/// (`LibraryCopy::playlists`): `edit_playlist`'s input
+/// (`docs/library-edits.md`, *Playlists*). Not `PlaylistEdit`, which is an
+/// upstream type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PlaylistChange {
+    /// Creates a playlist or folder named `name` under `parent` (a folder;
+    /// `None` is the top of the tree), at `index` among the parent's
+    /// children counted from 0 (`None`, or an index past the last, puts it
+    /// last). The name is one upstream's app sends: not empty, no control
+    /// character, no white space at either end.
+    Create {
+        name: String,
+        parent: Option<String>,
+        kind: NewPlaylistKind,
+        index: Option<usize>,
+    },
+    /// Renames a playlist, folder or intelligent playlist (the name as for
+    /// a create). The name it has already writes nothing.
+    Rename { id: String, name: String },
+    /// Deletes a playlist, folder or intelligent playlist, everything under
+    /// it and every track entry of each. The tracks stay in the collection.
+    Delete { id: String },
+}
+
+impl PlaylistChange {
+    /// The operation, as the outcome names it.
+    #[must_use]
+    pub fn op(&self) -> PlaylistOp {
+        match self {
+            Self::Create { .. } => PlaylistOp::Create,
+            Self::Rename { .. } => PlaylistOp::Rename,
+            Self::Delete { .. } => PlaylistOp::Delete,
+        }
+    }
+}
+
+/// The operation of a [`PlaylistChange`]. Stable: it is in the JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PlaylistOp {
+    Create,
+    Rename,
+    Delete,
+}
+
+impl PlaylistOp {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Rename => "rename",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+impl fmt::Display for PlaylistOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What one `edit_playlist` call did. The `status` field tells the three
+/// apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PlaylistOutcome {
+    /// The change is made, read back.
+    Edited(PlaylistEdited),
+    /// Declined before anything was written: the library is unchanged.
+    Refused(PlaylistRefusal),
+    /// Something went wrong; `library_changed` says whether the library copy
+    /// may have been changed.
+    Failed(PlaylistFailure),
+}
+
+/// A node of the playlist tree as the library reads give it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EditedPlaylist {
+    pub id: String,
+    pub name: String,
+    pub kind: PlaylistKind,
+    /// Names from the top of the tree, this one last.
+    pub path: Vec<String>,
+}
+
+/// A node a delete took out of the tree, with what it held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DeletedPlaylist {
+    pub id: String,
+    pub name: String,
+    pub kind: PlaylistKind,
+    /// Names from the top of the tree, this one last.
+    pub path: Vec<String>,
+    /// Its track entries (`djmdSongPlaylist` rows), each taken out with it:
+    /// a track in it twice counts twice. A folder and an intelligent
+    /// playlist hold none. The tracks stay in the collection.
+    pub track_count: usize,
+}
+
+/// A value an `edited` outcome gives before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum PlaylistValue {
+    /// A rename's name, as stored.
+    Name(String),
+}
+
+/// A change made and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PlaylistEdited {
+    pub schema_version: u32,
+    pub op: PlaylistOp,
+    /// The node, as the library reads give it: the one made, the one
+    /// renamed (with its new name), the one deleted (as it was).
+    pub playlist: EditedPlaylist,
+    /// Whether the tree changed: always for a create and a delete; for a
+    /// rename, whether the name differs. A rename to the name the node has
+    /// is not called, so nothing is written (`rows` 0), as upstream's app
+    /// leaves it.
+    pub changed: bool,
+    /// The `djmdPlaylist` and `djmdSongPlaylist` rows written: a create's
+    /// node, and with an index each of its parent's other children (all
+    /// numbered again); a rename's node (none for the name it has); a
+    /// delete's nodes and their track entries.
+    pub rows: usize,
+    /// A create: where the node is among its parent's children, from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    /// A rename: the name before and after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<PlaylistValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<PlaylistValue>,
+    /// A delete: the node and every node under it, in the order of the
+    /// tree, the node first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<Vec<DeletedPlaylist>>,
+    /// What the write checks found and the caller's override let through,
+    /// with what the read-back's listing found. `None` without the
+    /// override, and when they found nothing.
+    pub overridden_checks: Option<WriteChecks>,
+}
+
+/// Why a playlist edit was declined. Stable: it is in the JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PlaylistRefusalReason {
+    /// The caller did not allow writes (`AccessMode::ReadOnly`).
+    ReadOnlyMode,
+    /// The target is not a plain library copy: not there, a symlink, not a
+    /// regular file, more than one hard link, or the installed library.
+    TargetUnsafe,
+    /// The library looks in use: its folder holds the database's own
+    /// SQLite sidecar files (`-wal`, `-shm`, `-journal`).
+    NotAtRest,
+    /// rekordbox, its agent or rbxport is running on this machine and may
+    /// have the library open.
+    AppRunning,
+    /// The id (or a create's parent) is not a number in its own decimal
+    /// spelling, no live node of the tree has it, or the library reads do
+    /// not show it as one node of the tree: the edit could not be read
+    /// back.
+    NotFound,
+    /// A create's parent is a playlist or an intelligent playlist, not a
+    /// folder.
+    WrongKind,
+    /// A name upstream's app never sends (empty, a control character,
+    /// white space at either end); or the tree is damaged where upstream's
+    /// call would not survive it: a delete whose walk of the nodes under it
+    /// would never end, a create at an index under a parent whose parents
+    /// upstream's move cannot walk to the top, a rename of a node whose name
+    /// is not stored as text.
+    InvalidValue,
+}
+
+impl PlaylistRefusalReason {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnlyMode => "read_only_mode",
+            Self::TargetUnsafe => "target_unsafe",
+            Self::NotAtRest => "not_at_rest",
+            Self::AppRunning => "app_running",
+            Self::NotFound => "not_found",
+            Self::WrongKind => "wrong_kind",
+            Self::InvalidValue => "invalid_value",
+        }
+    }
+}
+
+impl fmt::Display for PlaylistRefusalReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A playlist edit declined before anything was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PlaylistRefusal {
+    pub schema_version: u32,
+    pub op: PlaylistOp,
+    /// A rename's or a delete's node, as given; absent for a create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A create's parent, as given; absent for the top of the tree and for
+    /// the other operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub reason: PlaylistRefusalReason,
+    pub message: String,
+}
+
+/// A playlist edit that failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PlaylistFailure {
+    pub schema_version: u32,
+    pub op: PlaylistOp,
+    /// A rename's or a delete's node, as given. For a create, the node it
+    /// made when the copy holds one (a create that failed after making
+    /// it); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A create's parent, as given; absent for the top of the tree and for
+    /// the other operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub error: ErrorInfo,
+    /// True once upstream's call has started: the library copy may have
+    /// been changed (a create at an index may hold its new node, last) and
+    /// should be discarded. Any failure stops a run of edits on the copy,
+    /// either way.
     pub library_changed: bool,
 }
 

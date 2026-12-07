@@ -1,18 +1,21 @@
-//! What `add_track`, `edit_track` and `delete_tracks` rely on in upstream,
-//! pinned: the columns `Writer::import_file` writes, the shape of
+//! What `add_track`, `edit_track`, `edit_my_tags`, `delete_tracks` and
+//! `edit_playlist` rely on in upstream, pinned: the columns `Writer::import_file` writes, the shape of
 //! `analysis_data_path_for`, the columns `set_analysis` changes, the key row
 //! a tag's import makes, the layout `author_with_rekordbox_waves` gives and
 //! what `share_tree_ppth` names; the column each field edit writes, the
 //! skip of a track that already shows the value, the empty values, the key
 //! lookup and the refusals before any write; that `set_analysis_lock`
 //! keeps the other bits and writes the row even when the lock holds; the
-//! rows `delete_tracks`
-//! changes, its renumbering, and what it passes over; the rows
-//! `update_my_tags_with_undo` writes for each operation, its numbering per
-//! tag, that it writes nothing when the set stays, and its refusals before
-//! any write. A change upstream
-//! fails here, loudly, before it reaches an add, an edit or a delete. The
-//! nightly canary runs it with `write` against each candidate. Feature
+//! rows `delete_tracks` changes, its renumbering, and what it passes over;
+//! the rows `update_my_tags_with_undo` writes for each operation, its
+//! numbering per tag, that it writes nothing when the set stays, and its
+//! refusals before any write; for `edit_playlist`, what `create_with_undo`
+//! writes (with an index, two transactions), the child under a playlist it
+//! would write, that `rename_with_undo` always writes and reads the old
+//! name as text first, what `delete_playlist_with_undo` tombstones, and the
+//! refusals before any write. A change upstream fails here, loudly, before
+//! it reaches an add, an edit, a My Tag edit, a delete or a playlist edit.
+//! The nightly canary runs it with `write` against each candidate. Feature
 //! `write`; fixture libraries in temp folders.
 #![cfg(feature = "write")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -1053,4 +1056,443 @@ fn update_my_tags_with_undo_refuses_before_any_write() {
     }
     let (changed, _) = my_tags(&lib, TRACK, &["700010"], Add).unwrap();
     assert_eq!(changed.rows, 1, "a tag of no live category is taken");
+}
+
+// ------------------------------------------------------------ playlists
+//
+// What `edit_playlist` wraps: `create_with_undo`, `rename_with_undo` and
+// `delete_playlist_with_undo`. Each pin below is a behaviour the SDK relies
+// on or guards; an upstream that changes one fails here.
+
+/// One `djmdPlaylist` row by id.
+fn node_row(lib: &Lib, id: &str) -> BTreeMap<String, Option<String>> {
+    rows_by_id(&lib.copy(), "djmdPlaylist").remove(id).unwrap()
+}
+
+/// The live children of `parent`, by `Seq` then `ID`, with their `Seq`.
+fn kids(lib: &Lib, parent: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(i64, String, String)> = rows_by_id(&lib.copy(), "djmdPlaylist")
+        .into_iter()
+        .filter(|(_, r)| {
+            r["ParentID"].as_deref() == Some(parent)
+                && r["rb_local_deleted"].as_deref() == Some("0")
+        })
+        .map(|(id, r)| {
+            let seq = r["Seq"].clone().unwrap();
+            (seq.parse().unwrap(), id, seq)
+        })
+        .collect();
+    out.sort();
+    out.into_iter().map(|(_, id, seq)| (id, seq)).collect()
+}
+
+/// A `djmdPlaylist` row's `rb_local_usn`.
+fn usn_of(row: &BTreeMap<String, Option<String>>) -> i64 {
+    row["rb_local_usn"].as_deref().unwrap().parse().unwrap()
+}
+
+/// `create_with_undo` without an index: one transaction, one new row (a
+/// decimal id with no leading zero, which the library reads can address),
+/// `Seq` one past the parent's highest, no artwork, no rule, the counter at
+/// its USN; nothing else written. With an index: a second transaction,
+/// upstream's move, numbers every child of the parent 0 to n in the new
+/// order and writes each row, also one whose `Seq` stays; each its own USN.
+#[test]
+fn create_with_undo_appends_or_numbers_every_sibling() {
+    use rbl_db::write::{ATTRIBUTE_FOLDER, ATTRIBUTE_PLAYLIST, ROOT};
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdPlaylist", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    let rows = rows_by_id(&lib.copy(), "djmdPlaylist");
+    let usn_before = counter(&lib);
+
+    let mut w = writer(&lib);
+    let (id, creation) = w
+        .create_with_undo("Pinned", "900001", ATTRIBUTE_FOLDER, None)
+        .unwrap();
+    drop(w);
+    assert_eq!(creation.id(), id);
+    assert_eq!(id.parse::<u64>().unwrap().to_string(), id);
+    let now = rows_by_id(&lib.copy(), "djmdPlaylist");
+    let new: Vec<&String> = now.keys().filter(|k| !rows.contains_key(*k)).collect();
+    assert_eq!(new, [&id]);
+    for (k, r) in &rows {
+        assert_eq!(&now[k], r, "{k}");
+    }
+    let made = &now[&id];
+    let v = |c: &str| made[c].as_deref();
+    assert_eq!(
+        (v("Name"), v("ParentID"), v("Attribute"), v("Seq")),
+        (Some("Pinned"), Some("900001"), Some("1"), Some("3"))
+    );
+    assert_eq!((v("ImagePath"), v("SmartList")), (None, None));
+    assert_eq!(v("rb_local_deleted"), Some("0"));
+    assert_eq!(v("created_at"), v("updated_at"));
+    assert!(usn_of(made) > usn_before);
+    assert_eq!(counter(&lib), usn_of(made));
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+
+    // At an index, at the top: every top node numbered 0 to n, written.
+    let rows = rows_by_id(&lib.copy(), "djmdPlaylist");
+    let usn_before = counter(&lib);
+    let mut w = writer(&lib);
+    let (top, _) = w
+        .create_with_undo("First", ROOT, ATTRIBUTE_PLAYLIST, Some(0))
+        .unwrap();
+    drop(w);
+    assert_eq!(
+        kids(&lib, ROOT),
+        [
+            (top.clone(), "0".to_string()),
+            ("900001".into(), "1".into()),
+            ("900004".into(), "2".into()),
+            ("900005".into(), "3".into()),
+            ("900006".into(), "4".into()),
+        ]
+    );
+    let now = rows_by_id(&lib.copy(), "djmdPlaylist");
+    let mut usns = vec![usn_of(&now[&top])];
+    for id in ["900001", "900004", "900005", "900006"] {
+        // Each keeps its Seq (1 to 4) and is written all the same.
+        assert_eq!(
+            moved(&rows[id], &now[id]),
+            ["rb_local_usn", "updated_at"],
+            "{id}"
+        );
+        usns.push(usn_of(&now[id]));
+    }
+    usns.sort_unstable();
+    usns.dedup();
+    assert_eq!(usns.len(), 5, "each row its own USN");
+    assert!(usns[0] > usn_before);
+    assert_eq!(counter(&lib), *usns.last().unwrap());
+    for (k, r) in &rows {
+        if !["900001", "900004", "900005", "900006"].contains(&k.as_str()) {
+            assert_eq!(&now[k], r, "{k}");
+        }
+    }
+    // Past the last: last.
+    let mut w = writer(&lib);
+    let (far, _) = w
+        .create_with_undo("Far", "900001", ATTRIBUTE_PLAYLIST, Some(99))
+        .unwrap();
+    drop(w);
+    assert_eq!(kids(&lib, "900001").last().unwrap().0, far);
+}
+
+/// The hole `edit_playlist` closes (`wrong_kind`): upstream's crate checks
+/// only that the parent is a live node, so it writes a child under a
+/// playlist and under an intelligent playlist, with an index or without.
+/// Upstream's app never sends one (its tree puts a new playlist inside a
+/// folder or beside a playlist). An upstream that refuses it itself shows
+/// up here.
+#[test]
+fn the_crate_writes_a_child_under_a_playlist() {
+    use rbl_db::write::{ATTRIBUTE_FOLDER, ATTRIBUTE_PLAYLIST};
+    let lib = library(&LibrarySpec::default());
+    for (parent, attribute, index) in [
+        ("900002", ATTRIBUTE_PLAYLIST, None),
+        ("900005", ATTRIBUTE_FOLDER, Some(0)),
+        ("900006", ATTRIBUTE_PLAYLIST, None),
+        ("900006", ATTRIBUTE_FOLDER, Some(0)),
+    ] {
+        let mut w = writer(&lib);
+        let (id, _) = w
+            .create_with_undo("Child", parent, attribute, index)
+            .unwrap_or_else(|e| panic!("{parent}: refused: {e}"));
+        drop(w);
+        let row = node_row(&lib, &id);
+        assert_eq!(row["ParentID"].as_deref(), Some(parent));
+        assert_eq!(row["rb_local_deleted"].as_deref(), Some("0"));
+    }
+}
+
+/// A parent that is not a live node is refused, "no playlist or folder
+/// <parent>", inside the transaction before the row is written: every table
+/// as it was, the counter too. The SDK refuses it first (`not_found`) and
+/// tells this one apart by its message if a race lets it through.
+#[test]
+fn create_refuses_a_parent_that_is_not_live_before_it_writes() {
+    use rbl_db::write::ATTRIBUTE_PLAYLIST;
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdPlaylist SET rb_local_deleted = 1 WHERE ID = '900004';",
+    )
+    .unwrap();
+    let before = tables_but(&lib.copy(), &[]);
+    for (parent, index) in [("424242", None), ("900004", Some(0)), (" 900001", None)] {
+        let mut w = writer(&lib);
+        let Err(rbl_db::DbError::WriteRefused(message)) =
+            w.create_with_undo("Child", parent, ATTRIBUTE_PLAYLIST, index)
+        else {
+            panic!("{parent:?} not refused");
+        };
+        drop(w);
+        assert_eq!(message, format!("no playlist or folder {parent}"));
+        assert_eq!(tables_but(&lib.copy(), &[]), before, "{parent:?}");
+    }
+}
+
+/// A create at an index is two transactions: the node, then upstream's move
+/// to the index. The move walks the parent's parents (`is_descendant`) and
+/// fails after the first transaction committed: the create is an error, yet
+/// the node is in the library, last under its parent. It fails at 256 rows
+/// or more from the parent up (255 walk), on parents that loop, on a
+/// `ParentID` that is not text (NULL or a blob: it reads them as text), and
+/// when the update counter overflows between the two (one short of its
+/// maximum before). Why `edit_playlist` refuses an index under such a
+/// parent, its bound being upstream's 256, and names the node a failed
+/// create made (`library_changed: true`). Without an index the same parents
+/// take the node in one transaction.
+#[test]
+fn a_create_at_an_index_is_two_transactions() {
+    use rbl_db::write::ATTRIBUTE_PLAYLIST;
+    use std::fmt::Write as _;
+    let lib = library(&LibrarySpec::default());
+    let stamp = "'2026-01-01 00:00:00.000 +00:00'";
+    let mut sql = String::from("BEGIN;\n");
+    for level in 1..=256_u32 {
+        let parent = if level == 1 {
+            "root".to_string()
+        } else {
+            (600_000 + level - 1).to_string()
+        };
+        writeln!(
+            sql,
+            "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, UUID, \
+             rb_local_deleted, rb_local_usn, created_at, updated_at) VALUES \
+             ('{}', 1, 'L{level}', 1, '{parent}', 'deep-{level}', 0, 1000, {stamp}, {stamp});",
+            600_000 + level
+        )
+        .unwrap();
+    }
+    writeln!(
+        sql,
+        "UPDATE djmdPlaylist SET ParentID = '900004' WHERE ID = '900004';
+         INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, UUID, \
+             rb_local_deleted, rb_local_usn, created_at, updated_at) VALUES \
+             ('700004', 7, 'D', 1, NULL, 'no-parent', 0, 1000, {stamp}, {stamp}), \
+             ('700005', 8, 'E', 1, X'726F6F74', 'blob-parent', 0, 1000, {stamp}, {stamp});
+         COMMIT;"
+    )
+    .unwrap();
+    fixture_sql(&lib.master, &sql).unwrap();
+
+    // 255 rows from the parent up walk; the node goes to its index.
+    let mut w = writer(&lib);
+    let (walked, _) = w
+        .create_with_undo("Walks", "600255", ATTRIBUTE_PLAYLIST, Some(0))
+        .unwrap();
+    drop(w);
+    assert_eq!(kids(&lib, "600255")[0].0, walked);
+
+    // `true`: upstream's own refusal of a walk too deep or looping;
+    // `false`: its read of a `ParentID` that is not text.
+    for (parent, refused) in [
+        ("600256", true),
+        ("900004", true),
+        ("700004", false),
+        ("700005", false),
+    ] {
+        let before: Vec<String> = kids(&lib, parent).into_iter().map(|(id, _)| id).collect();
+        let mut w = writer(&lib);
+        let Err(e) = w.create_with_undo("Partial", parent, ATTRIBUTE_PLAYLIST, Some(0)) else {
+            panic!("{parent}: the move did not fail");
+        };
+        drop(w);
+        let as_said = if refused {
+            matches!(&e, rbl_db::DbError::WriteRefused(m)
+                if m == "cyclic or excessively deep playlist tree")
+        } else {
+            matches!(&e, rbl_db::DbError::Sqlite(e)
+                if e.to_string().contains("Invalid column type"))
+        };
+        assert!(as_said, "{parent}: {e}");
+        let after: Vec<String> = kids(&lib, parent).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(after.len(), before.len() + 1, "{parent}: the node is made");
+        let made = after.last().unwrap();
+        assert!(!before.contains(made), "{parent}: last");
+        assert_eq!(node_row(&lib, made)["Name"].as_deref(), Some("Partial"));
+
+        let mut w = writer(&lib);
+        w.create_with_undo("Whole", parent, ATTRIBUTE_PLAYLIST, None)
+            .unwrap();
+    }
+
+    // The update counter one short of its maximum: the node takes the last
+    // USN, the move overflows.
+    fixture_sql(
+        &lib.master,
+        "UPDATE agentRegistry SET int_1 = 9223372036854775806 \
+         WHERE registry_id = 'localUpdateCount';",
+    )
+    .unwrap();
+    let before: Vec<String> = kids(&lib, "900001").into_iter().map(|(id, _)| id).collect();
+    let mut w = writer(&lib);
+    let Err(rbl_db::DbError::WriteRefused(message)) =
+        w.create_with_undo("Overflow", "900001", ATTRIBUTE_PLAYLIST, Some(0))
+    else {
+        panic!("the move did not overflow");
+    };
+    drop(w);
+    assert_eq!(message, "local update counter overflow");
+    let after: Vec<String> = kids(&lib, "900001").into_iter().map(|(id, _)| id).collect();
+    assert_eq!(after.len(), before.len() + 1, "the node is made");
+    assert_eq!(counter(&lib), i64::MAX);
+}
+
+/// `rename_with_undo`: one transaction that writes `Name`, `rb_local_usn`
+/// and `updated_at` and moves the counter, **also when the name is the
+/// same**. One row. Nothing else on the row or in any other table. A fact
+/// about the crate: `edit_playlist` does not call it for the name a node
+/// has, as upstream's app does not.
+#[test]
+fn rename_with_undo_always_writes_the_row() {
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdPlaylist", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    let rows = rows_by_id(&lib.copy(), "djmdPlaylist");
+    for (name, want) in [
+        ("Loose", &["rb_local_usn", "updated_at"][..]),
+        ("Free", &["Name", "rb_local_usn", "updated_at"]),
+    ] {
+        let before = node_row(&lib, "900005");
+        let counted = counter(&lib);
+        let mut w = writer(&lib);
+        let (changed, _) = w.rename_with_undo("900005", name).unwrap();
+        drop(w);
+        assert_eq!(changed.rows, 1, "{name}");
+        let after = node_row(&lib, "900005");
+        assert_eq!(moved(&before, &after), want, "{name}");
+        assert!(usn_of(&after) > usn_of(&before), "{name}");
+        assert!(usn_of(&after) > counted && counter(&lib) == usn_of(&after));
+    }
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+    let now = rows_by_id(&lib.copy(), "djmdPlaylist");
+    for (k, r) in &rows {
+        if k != "900005" {
+            assert_eq!(&now[k], r, "{k}");
+        }
+    }
+}
+
+/// `rename_with_undo` reads the name it replaces as text first, before it
+/// writes: a node that is not live ("Query returned no rows"), and a name
+/// stored as NULL or as a blob (`Name` has text affinity, so only those are
+/// not text), fail there, not as `WriteRefused`, with nothing written. Why
+/// `edit_playlist` refuses those first.
+#[test]
+fn rename_with_undo_reads_the_old_name_as_text_first() {
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdPlaylist SET Name = NULL WHERE ID = '900005';
+         UPDATE djmdPlaylist SET Name = X'5065616B' WHERE ID = '900003';
+         UPDATE djmdPlaylist SET Name = 7 WHERE ID = '900002';
+         UPDATE djmdPlaylist SET rb_local_deleted = 1 WHERE ID = '900004';",
+    )
+    .unwrap();
+    let rows = rows_by_id(&lib.copy(), "djmdPlaylist");
+    // A number is stored as text: `Name` has text affinity.
+    assert_eq!(rows["900002"]["Name"].as_deref(), Some("7"));
+    let before = tables_but(&lib.copy(), &[]);
+    for id in ["900005", "900003", "900004", "424242"] {
+        let mut w = writer(&lib);
+        match w.rename_with_undo(id, "New") {
+            Err(rbl_db::DbError::Sqlite(e)) => {
+                let text = e.to_string();
+                assert!(
+                    text.contains("Invalid column type") || text.contains("Query returned no rows"),
+                    "{id}: {text}"
+                );
+            }
+            other => panic!("{id}: {other:?}"),
+        }
+        drop(w);
+        assert_eq!(tables_but(&lib.copy(), &[]), before, "{id}");
+    }
+}
+
+/// `delete_playlist_with_undo`: one transaction that tombstones the node,
+/// every live node under it and every live track entry of each
+/// (`rb_local_deleted`, `rb_local_usn`, `updated_at` only): per node, its
+/// entries take one USN together, then the node the next. `rows` counts the
+/// nodes and the entries; `PlaylistDeletion` names them. The siblings keep
+/// their `Seq`, the tracks stay live, nothing else is written.
+#[test]
+fn delete_playlist_with_undo_tombstones_the_subtree_and_its_entries() {
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdPlaylist", "djmdSongPlaylist", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    let rows = rows_by_id(&lib.copy(), "djmdPlaylist");
+    let entries = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    let usn_before = counter(&lib);
+
+    let mut w = writer(&lib);
+    let (changed, deletion) = w.delete_playlist_with_undo("900001").unwrap();
+    drop(w);
+    assert_eq!(changed.rows, 3 + 7);
+    let mut nodes = deletion.playlist_ids.clone();
+    nodes.sort();
+    assert_eq!(nodes, ["900001", "900002", "900003"]);
+    let mut gone = deletion.membership_ids.clone();
+    gone.sort();
+    let mut want: Vec<String> = entries
+        .iter()
+        .filter(|(_, r)| ["900002", "900003"].contains(&r["PlaylistID"].as_deref().unwrap()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    want.sort();
+    assert_eq!(gone, want);
+
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+    let now = rows_by_id(&lib.copy(), "djmdPlaylist");
+    for (k, r) in &rows {
+        let want: &[&str] = if nodes.contains(k) {
+            &["rb_local_deleted", "rb_local_usn", "updated_at"]
+        } else {
+            &[]
+        };
+        assert_eq!(moved(r, &now[k]), want, "{k}");
+    }
+    let entries_now = rows_by_id(&lib.copy(), "djmdSongPlaylist");
+    for (k, r) in &entries {
+        let want: &[&str] = if gone.contains(k) {
+            &["rb_local_deleted", "rb_local_usn", "updated_at"]
+        } else {
+            &[]
+        };
+        assert_eq!(moved(r, &entries_now[k]), want, "{k}");
+    }
+    for node in ["900002", "900003"] {
+        let node_usn = usn_of(&now[node]);
+        let entry_usns: Vec<i64> = entries_now
+            .values()
+            .filter(|r| r["PlaylistID"].as_deref() == Some(node))
+            .map(usn_of)
+            .collect();
+        assert!(entry_usns.iter().all(|&u| u == node_usn - 1), "{node}");
+        assert!(node_usn - 1 > usn_before);
+    }
+    assert_eq!(counter(&lib), changed.usn);
+    assert_eq!(lib.copy().info().tracks, 12);
+}
+
+/// A node that is not live is refused, "no playlist or folder <id>", inside
+/// the transaction before anything is written. The SDK refuses it first
+/// (`not_found`) and tells this one apart by its message.
+#[test]
+fn delete_refuses_a_node_that_is_not_live_before_it_writes() {
+    let lib = library(&LibrarySpec::default());
+    let before = tables_but(&lib.copy(), &[]);
+    for id in ["424242", " 900001", ""] {
+        let mut w = writer(&lib);
+        let Err(rbl_db::DbError::WriteRefused(message)) = w.delete_playlist_with_undo(id) else {
+            panic!("{id:?} not refused");
+        };
+        drop(w);
+        assert_eq!(message, format!("no playlist or folder {id}"));
+        assert_eq!(tables_but(&lib.copy(), &[]), before, "{id:?}");
+    }
 }

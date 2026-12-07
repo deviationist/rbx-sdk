@@ -583,6 +583,147 @@
       "pair_index": null,
       "path": "/local/music/a.wav"
     },
+    "playlist_created": {
+      "changed": true,
+      "index": 1,
+      "op": "create",
+      "overridden_checks": null,
+      "playlist": {
+        "id": "88",
+        "kind": "playlist",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      },
+      "rows": 3,
+      "schema_version": 1,
+      "status": "edited"
+    },
+    "playlist_deleted": {
+      "changed": true,
+      "op": "delete",
+      "overridden_checks": null,
+      "playlist": {
+        "id": "12",
+        "kind": "folder",
+        "name": "Sets",
+        "path": [
+          "Sets"
+        ]
+      },
+      "removed": [
+        {
+          "id": "12",
+          "kind": "folder",
+          "name": "Sets",
+          "path": [
+            "Sets"
+          ],
+          "track_count": 0
+        },
+        {
+          "id": "55",
+          "kind": "playlist",
+          "name": "Warm-up",
+          "path": [
+            "Sets",
+            "Warm-up"
+          ],
+          "track_count": 2
+        },
+        {
+          "id": "57",
+          "kind": "smart",
+          "name": "Fast",
+          "path": [
+            "Sets",
+            "Fast"
+          ],
+          "track_count": 0
+        }
+      ],
+      "rows": 5,
+      "schema_version": 1,
+      "status": "edited"
+    },
+    "playlist_failed_partial_create": {
+      "error": {
+        "kind": "internal",
+        "message": "creating the playlist: upstream refused: local update counter overflow; the copy holds the new node `88`, last under `12`, not at index 0: upstream made it, then failed to move it there (the create is partial)"
+      },
+      "id": "88",
+      "library_changed": true,
+      "op": "create",
+      "parent": "12",
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "playlist_ops": [
+      "create",
+      "rename",
+      "delete"
+    ],
+    "playlist_refusal_reasons": [
+      "read_only_mode",
+      "target_unsafe",
+      "not_at_rest",
+      "app_running",
+      "not_found",
+      "wrong_kind",
+      "invalid_value"
+    ],
+    "playlist_refused_not_found": {
+      "id": "424242",
+      "message": "the playlist or folder `424242` is not a live playlist or folder: no live node has that id",
+      "op": "delete",
+      "reason": "not_found",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "playlist_refused_wrong_kind": {
+      "message": "the parent `55` (`Warm-up`) is a playlist, not a folder: only a folder holds playlists and folders, and upstream's app never puts a node in anything else, though its crate would",
+      "op": "create",
+      "parent": "55",
+      "reason": "wrong_kind",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "playlist_renamed_unchanged": {
+      "after": "Warm-up",
+      "before": "Warm-up",
+      "changed": false,
+      "op": "rename",
+      "overridden_checks": {
+        "apps_running": [
+          "rekordbox_agent"
+        ],
+        "holders": [
+          {
+            "name": "sqlitebrowser",
+            "pid": 4121
+          }
+        ],
+        "holders_error": null,
+        "sidecars": [
+          "master.db-shm",
+          "master.db-wal"
+        ]
+      },
+      "playlist": {
+        "id": "55",
+        "kind": "playlist",
+        "name": "Warm-up",
+        "path": [
+          "Sets",
+          "Warm-up"
+        ]
+      },
+      "rows": 0,
+      "schema_version": 1,
+      "status": "edited"
+    },
     "refusal_reasons": [
       "read_only_mode",
       "target_unsafe",

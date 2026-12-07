@@ -2,11 +2,11 @@
 
 The SDK's library edits, each on a library copy: **adding a track**
 (`add_track`), with its analysis, **editing one field of a track**
-(`edit_track`), **a track's My Tags** (`edit_my_tags`) and **removing
-tracks from the collection** (`delete_tracks`), with the read-only
-read-back that checks them. The plans are `docs/plans/add-track.md`,
-`docs/plans/edit-delete-tracks.md` and `docs/plans/more-edits.md`; the JSON
-shape is `json-shape.md` (*Edits*).
+(`edit_track`), **a track's My Tags** (`edit_my_tags`), **removing tracks
+from the collection** (`delete_tracks`) and **editing the playlist tree**
+(`edit_playlist`), with the read-only read-back that checks them. The plans
+are `docs/plans/add-track.md`, `docs/plans/edit-delete-tracks.md` and
+`docs/plans/more-edits.md`; the JSON shape is `json-shape.md` (*Edits*).
 
 Every edit is proved on test copies only; nothing here installs into a live
 library. Whether rekordbox accepts a track added this way, on another
@@ -14,14 +14,17 @@ machine, at a mapped path, is for the operator's check on the rekordbox
 machine to answer. An edit or a delete is not taken to rekordbox: it rests
 on the write being upstream's own, on the write checks (*The target and
 the write checks*), and on the copy reopening, passing `quick_check` and
-reading back after every write (*Editing a field*, *Deleting tracks*).
+reading back after every write (*Editing a field*, *Deleting tracks*,
+*Playlists*).
 
 ## Access
 
-`add_track`, `edit_track`, `edit_my_tags` and `delete_tracks` exist only
-with the cargo feature `write`, and their options carry `access`
-(`AddTrackOptions.access`, `EditTrackOptions.access` for both edits,
-`DeleteTracksOptions.access`, default `ReadOnly`). Read-only is refused first, before the target, the local path,
+`add_track`, `edit_track`, `edit_my_tags`, `delete_tracks` and
+`edit_playlist` exist only with the cargo feature `write`, and their
+options carry `access` (`AddTrackOptions.access`, `EditTrackOptions.access`
+for both track edits, `DeleteTracksOptions.access`,
+`EditPlaylistOptions.access`, default `ReadOnly`). Read-only is refused
+first, before the target, the local path,
 the track, the ids or anything else is looked at: `refused`, reason
 `read_only_mode`, the message of `access.md`. The options, outcome and
 read-back types need `rekordbox` only, as the tag write types do.
@@ -30,14 +33,15 @@ read-back types need `rekordbox` only, as the tag write types do.
 
 `add_track(master_db, local_path, options)`,
 `edit_track(master_db, id, edit, options)`,
-`edit_my_tags(master_db, id, edit, options)` and
-`delete_tracks(master_db, ids, options)`. `master_db` is a **copy the
+`edit_my_tags(master_db, id, edit, options)`,
+`delete_tracks(master_db, ids, options)` and
+`edit_playlist(master_db, change, options)`. `master_db` is a **copy the
 caller owns**, in a folder of its own. For an add, the library's share
 folder is beside it: `<folder of master_db>/share`, which the caller makes.
 The analysis and artwork files go there, at the share-relative paths the
-library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit or
-a delete writes no share folder and needs none; neither does a My Tag
-edit.
+library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit, a
+My Tag edit, a delete or a playlist edit writes no share folder and needs
+none.
 
 Refused before anything is written, by the guard the edits share
 (`library/edit/target.rs`, which only lists, stats, compares paths and
@@ -862,6 +866,161 @@ temporary copy (the read-back's), under the system's temp directory, and
 removes it when it is done. Several deletes on one copy follow *Several
 edits on one copy*: a `failed` outcome stops the run.
 
+## Playlists
+
+`edit_playlist(master_db, change, options)`: one change to the playlist
+tree of a library copy, through the call upstream's app makes for it
+(`crates/rbl-db/src/write.rs`), read back. The change
+(`PlaylistChange`, `#[non_exhaustive]`) names nodes by the ids the library
+reads give (`LibraryCopy::playlists`):
+
+| Change | Upstream call | What upstream writes |
+|---|---|---|
+| `Create { name, parent, kind, index }` | `Writer::create_with_undo(name, parent, attribute, index)`, as upstream's app's Create Playlist and Create Folder | a new `djmdPlaylist` row: a new decimal id, a new `UUID`, `Seq` one past the parent's highest (0 under a parent with none), `Attribute` 0 (`kind` `Playlist`) or 1 (`Folder`), no artwork, no rule. **With an index, a second transaction**, upstream's move (`move_to`): every live child of the parent numbered 0 to n in the new order, each row written, also one whose `Seq` stays, each with a USN of its own |
+| `Rename { id, name }` | `rename_with_undo(id, name)`, as the app's Rename | the node's `Name`, `rb_local_usn`, `updated_at`. Upstream's crate writes the row also when the name stays (pinned); its app does not call it then, and **neither does the SDK**: a rename to the name the node has writes nothing (`changed: false`, `rows: 0`) |
+| `Delete { id }` | `delete_playlist_with_undo(id)`, as the app's Delete | the node, every live node under it and every live track entry (`djmdSongPlaylist`) of each tombstoned (`rb_local_deleted = 1`, `rb_local_usn`, `updated_at`): per node, its entries share one USN, then the node the next. The siblings keep their `Seq`; the tracks stay in the collection |
+
+`parent: None` is the top of the tree (upstream's `root`). `index` counts
+from 0 among the parent's live children in upstream's order (by `Seq`, then
+by `ID` compared as text); at the top that is the nodes whose parent is
+`root`, though the reads also show at the top a node whose parent is
+missing or deleted. `None`, or an index past the last, puts the node last.
+A name is stored as given, but only one upstream's app sends: not empty
+(its rename takes an empty name as a cancel; its creates use fixed names),
+no control character (C0, NUL to U+001F, or DEL: its name field is one line
+of text), and nothing at either end that its trim takes off (JavaScript's
+white space and line terminators). A sibling's name and a long name are
+taken, as the app takes them. What each returns for Undo is dropped:
+**there is no Undo**, the way back is the copy the caller keeps. Upstream's
+app deletes without asking, since it has Undo; asking first is left to the
+consumer (rb's `--yes`).
+
+Every change upstream's crate would write and its app never sends is
+refused first, and pinned by a test that shows the crate would write it
+(`tests/edit_upstream_pins.rs`), so an upstream that adds its own check
+shows up: **a child under a playlist or an intelligent playlist**
+(`create_with_undo` checks only that the parent is a live node; the app's
+tree puts a new node inside a folder or beside a playlist, never in one),
+and **a name the app never sends** (the crate stores any text). And a
+change upstream's call does not survive in a damaged tree, which rekordbox
+does not make: a delete whose walk of the nodes under it would never end
+(read from upstream's `tombstone_subtree`, which keeps no list of the nodes
+it has seen; a test cannot run a walk that does not end), a create at an
+index whose parents upstream's move cannot walk to the top, and a rename of
+a node whose name is not stored as text (both pinned).
+
+Refused before anything is written:
+
+| Reason | When |
+|---|---|
+| `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
+| `not_at_rest`, `target_unsafe`, `app_running` | *The target and the write checks*; the first and the last not with the override |
+| `not_found` | the id (a rename's or a delete's node, a create's parent) is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy); or no live node has it; or the library reads do not show it as one node of the tree (its parents loop away from the top), so the change could not be read back (both read in the writer's session, before any write). Upstream's own refusal of a node that is not live (`no playlist or folder <id>`, pinned against its source), made inside its transaction before it writes, is this refusal too, with upstream's message, should a race let it through: for a create, only when no new node is found under the parent |
+| `wrong_kind` | a create's parent is a playlist or an intelligent playlist, as the library reads show its kind |
+| `invalid_value` | a create's or a rename's name the app never sends (above; checked with the id, before upstream's writer opens the copy); or the tree is damaged where upstream's call would not survive it: a delete of a node whose walk of the nodes under it comes back to one (a folder that is its own parent: upstream's walk would never end); a create at an index under a parent whose parents, walked as upstream's move walks them (through every row, deleted ones too), loop, reach a row whose `ParentID` is not text (NULL or a blob, which it reads as text), or number 256 rows or more with the parent (it walks at most 255; the bound pinned): the move would fail after the node is made; a rename of a node whose name is not stored as text (NULL, or a blob: upstream reads the name it replaces as text first and fails) |
+
+The steps, in order. The library does not change before step 7; every
+refusal comes before it. From step 7 on, a failure is `failed` with
+`library_changed: true`: discard the copy.
+
+1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
+2. The target and the write checks (*The target and the write checks*).
+3. The id (or the parent): one that is not a number in its own decimal
+   spelling (`900001`, not `0900001`, ` 900001` or `root`) is `refused`,
+   `not_found`. Then a create's or a rename's name the app never sends:
+   `refused`, `invalid_value`. Both before anything is opened for writing.
+4. Upstream's `Writer` on the copy, automatic backups off.
+5. In the writer's own session: every `djmdPlaylist` row as stored, the
+   tree as the library reads would show it (upstream's index reads the
+   tree, the reads' own code builds it), the live track count and
+   `djmdSongPlaylist`'s row count, live count and highest `rb_local_usn`.
+   Then the change's own checks (the refusals above): the node live and
+   shown once; a create's parent a folder, and for an index its parents
+   walkable to the top; a rename's name stored as text; a delete's nodes
+   under it, each once.
+6. Before, in the same session: a create's parent's live children in
+   upstream's order; a rename's name (the name the node has already: no
+   call, nothing written); a delete's live track entry rows of each node.
+7. The upstream call (the table above). Upstream's refusal of the node
+   (pinned) is `refused`, `not_found` (for a create, only when the table
+   holds no new row); any other refusal is `failed`, `internal`, with
+   upstream's message, and any other error is `failed`; both with
+   `library_changed: true`.
+8. The writer is dropped. No sidecar file of the database may remain; with
+   the override, those left are recorded in `overridden_checks` instead
+   (*Read-back*).
+9. **The library still opens**: the copy is reopened and decrypted through
+   a fresh private copy, `quick_check` passes, and the live track count is
+   as it was. Then the change's read-back, against what the writer's
+   session read before:
+   - **create**: one row more, the id upstream gave, live, named as given,
+     under the parent, of the kind asked, with no artwork and no rule; the
+     parent's live children are the ones before with the new node at its
+     index (or last); with an index, each numbered 0 to n and each sibling
+     written (its `rb_local_usn` above the one before) with nothing else
+     changed; every other `djmdPlaylist` row as it was; no track entry
+     written (`djmdSongPlaylist`'s counts and highest USN as they were); the
+     reads show the tree before with the node added, its path the
+     parent's and its name;
+   - **rename**: the node's `Name` as given, its row written with nothing
+     else changed (for the name it had, not called: its row as it was);
+     every other row as it was; no track entry written; the reads show the
+     tree before with the name, and the paths under the node, changed;
+   - **delete**: each node and each of its live track entries tombstoned,
+     written, nothing else on their rows changed (the nodes' `Seq`; the
+     entries' `PlaylistID`, `ContentID` and `TrackNo`, each entry row read
+     again by its `ID`); every other `djmdPlaylist` row as it was; the
+     track entries written are exactly those, and the live entries fewer by
+     as many; upstream's own account (`PlaylistDeletion`, `rows`) names the
+     same nodes and entries; the reads show the tree before less the node
+     and what was under it.
+
+   A mismatch is `failed`, `internal`, `library_changed: true`.
+10. `edited`.
+
+**A create at an index is two upstream transactions**, the node and then
+upstream's move to its place. When the second fails (another program takes
+the library between the two, with the override; the update counter
+overflowing between them), the node is in the copy, last under its parent.
+On any error of upstream's call, and on a panic in it, the SDK looks in the
+same session (the whole `djmdPlaylist` table read again, every row, live or
+not, against step 5's) and answers `failed`, `library_changed: true`, with
+the node in the outcome's `id` and the message saying so: "..., the copy
+holds the new node `<id>`, last under `<parent>`, not at index 2: upstream
+made it, then failed to move it there (the create is partial)". A row made
+and no longer live under the parent (another program deleted the parent
+meanwhile) is named too. Discard the copy. When no new row is found, the
+message says the copy holds none; a create without an index is one
+transaction.
+
+Every upstream call is guarded: a panic in one is `failed` (`internal`),
+with `library_changed` as that step knows it. A panic anywhere else is
+caught too, as `failed` with `library_changed: true`. Nothing unwinds out of
+`edit_playlist`. Several changes on one copy follow *Several edits on one
+copy*: a refusal about a node (`not_found`, `wrong_kind`, `invalid_value`)
+lets the next be tried.
+
+The outcome (`json-shape.md`, *Playlist outcome*) gives the node as the
+library reads give it (`{ id, name, kind, path }`: the node made, the node
+renamed, the node deleted as it was), `changed` (always for a create and a
+delete; for a rename, whether the name differs) and `rows` (0 for a rename
+to the name the node has); a create's
+`index`; a rename's names `before` and `after`; a delete's `removed`, the
+node and every node under it in the order of the tree, each with the track
+entries it held (`track_count`).
+
+### What a playlist edit may change
+
+| Change | May change | Must not change |
+|---|---|---|
+| create | one new `djmdPlaylist` row; with an index, `Seq`, `rb_local_usn` and `updated_at` of the parent's other children; `agentRegistry.localUpdateCount` | every other row and table; the share folder; every audio file |
+| rename | the node's `Name`, `rb_local_usn`, `updated_at`; the counter (nothing for the name the node has) | every other row and table; the share folder; every audio file |
+| delete | `rb_local_deleted`, `rb_local_usn`, `updated_at` of the node, the nodes under it and their live `djmdSongPlaylist` rows; the counter | `djmdContent`; every other node and its entries; every other table; the share folder; every audio file |
+
+Besides the target, a playlist edit writes only the library reads' private
+temporary copy (the read-back's), under the system's temp directory, and
+removes it when it is done.
+
 ## Read-back
 
 Each write's read-back first lists the library's folder through the same
@@ -894,22 +1053,23 @@ Read-only, always through private copies:
 
 ## Write sites
 
-Every write of the edit surface to the target is in five files built only
-with `write`: `library/edit/add.rs` (upstream's `Writer` and the reviewed
-statements above), `library/edit/anlz_write.rs` (the analysis folders and
-files), `library/edit/track_edit.rs` (upstream's `Writer` and its field
-edit calls; no SQL of its own), `library/edit/my_tags.rs` (upstream's
-`Writer` and its My Tag call; no SQL of its own) and
+Every write of the edit surface to the target is in these files, built
+only with `write`: `library/edit/add.rs` (upstream's `Writer` and the
+reviewed statements above), `library/edit/anlz_write.rs` (the analysis
+folders and files), `library/edit/track_edit.rs` (upstream's `Writer` and
+its field edit calls; no SQL of its own), `library/edit/my_tags.rs`
+(upstream's `Writer` and its My Tag call; no SQL of its own),
 `library/edit/delete.rs` (upstream's `Writer` and its removal; no SQL of
-its own). The shared target guard
+its own) and `library/edit/playlist.rs` (upstream's `Writer` and its
+playlist calls; no SQL of its own). The shared target guard
 (`library/edit/target.rs`) is built only with `write` and writes nothing;
 the folder listing it shares with the in-use read (`library/in_use.rs`) is
 built with `rekordbox` and only lists, and the process check
 (`library/apps.rs`, `rekordbox`) only reads the process list.
 The private temporary copies are the library reads' own (`library/open.rs`,
 allowlisted with them). Each site is a `[write]` entry of
-`scripts/write-surface-allowlist.txt`; the check fails if any of the five
-files could be built without the feature (README, *Merge gate*). Upstream's `durable` helpers are not used for the files, so
+`scripts/write-surface-allowlist.txt`; the check fails if any of them
+could be built without the feature (README, *Merge gate*). Upstream's `durable` helpers are not used for the files, so
 the guard sees each write.
 
 ## Test copies

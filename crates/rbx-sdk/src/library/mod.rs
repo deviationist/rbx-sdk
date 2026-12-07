@@ -36,6 +36,7 @@
 //! tracks from the collection (`delete_tracks`), each feature `write`, and
 //! their read-only read-back. The contract is `docs/library-edits.md`.
 //! It also holds the My Tag edit of one track (`edit_my_tags`, feature
+//! `write`) and the playlist tree's edit (`edit_playlist`, feature
 //! `write`).
 
 mod apps;
@@ -65,6 +66,8 @@ pub use copy::LibraryCopy;
 #[cfg(feature = "write")]
 pub use edit::edit_my_tags;
 #[cfg(feature = "write")]
+pub use edit::edit_playlist;
+#[cfg(feature = "write")]
 pub use edit::{add_track, delete_tracks, edit_track};
 pub use edit::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
@@ -73,6 +76,11 @@ pub use edit::{
     EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit,
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     TableDump, WrittenFile,
+};
+pub use edit::{
+    DeletedPlaylist, EditPlaylistOptions, EditedPlaylist, NewPlaylistKind, PlaylistChange,
+    PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
+    PlaylistRefusalReason, PlaylistValue,
 };
 pub use edit::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
 pub use importable::is_importable;

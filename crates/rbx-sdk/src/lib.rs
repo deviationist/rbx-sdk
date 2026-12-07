@@ -28,10 +28,10 @@
 //! comparison uses. It needs no feature.
 //!
 //! The library edits, adding a track to a library copy (`add_track`),
-//! editing one field of a track (`edit_track`) and removing tracks from the
-//! collection (`delete_tracks`), need `write` as well; their options,
-//! outcome and read-back types need `rekordbox` only
-//! (`docs/library-edits.md`).
+//! editing one field of a track (`edit_track`), removing tracks from the
+//! collection (`delete_tracks`) and editing the playlist tree
+//! (`edit_playlist`), need `write` as well; their options, outcome and
+//! read-back types need `rekordbox` only (`docs/library-edits.md`).
 //! So does the My Tag edit of one track (`edit_my_tags`).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -64,6 +64,8 @@ pub use error::{LibraryError, TagError};
 #[cfg(feature = "write")]
 pub use library::edit_my_tags;
 #[cfg(feature = "write")]
+pub use library::edit_playlist;
+#[cfg(feature = "write")]
 pub use library::{add_track, delete_tracks, edit_track};
 #[cfg(feature = "rekordbox")]
 pub use library::{
@@ -82,6 +84,12 @@ pub use library::{
     EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit,
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     WrittenFile,
+};
+#[cfg(feature = "rekordbox")]
+pub use library::{
+    DeletedPlaylist, EditPlaylistOptions, EditedPlaylist, NewPlaylistKind, PlaylistChange,
+    PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
+    PlaylistRefusalReason, PlaylistValue,
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
