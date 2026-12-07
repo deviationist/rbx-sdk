@@ -183,7 +183,9 @@ outcome (`before` and `after` as `1` or `0`, `stored_before` and
 `stored_after` as `Analysed` is stored): additive, so the edit version
 stays 1. `changed` keeps its meaning for every earlier field (upstream
 wrote the row, with a different value); for `analysis_lock`, whose row
-upstream writes either way, it says bit 7 changed.
+upstream writes either way, it says bit 7 changed. The edit surface then
+gained the My Tag edit outcome (`edit_my_tags`, *My Tag edit outcome*) and
+its `op`: new types, so additive, and the edit version stays 1.
 
 ## Tags
 
@@ -496,8 +498,8 @@ Every field is always present.
 
 ## Edits
 
-Feature `rekordbox` for the types; `add_track`, `edit_track` and
-`delete_tracks` themselves need `write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
+Feature `rekordbox` for the types; `add_track`, `edit_track`,
+`edit_my_tags` and `delete_tracks` themselves need `write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
 `library-edits.md`.
 
 ### Add outcome
@@ -608,6 +610,51 @@ that `before` and `after` give as `1` or `0` (`tests/edit_track.rs`).
                          "apps_running": [],
                          "holders": [{ "pid": 4121, "name": "sqlitebrowser" }],
                          "holders_error": null } }
+```
+
+### My Tag edit outcome
+
+One per `edit_my_tags` call; `status` is `edited`, `refused` or `failed`.
+
+| `status` | Fields |
+|---|---|
+| `edited` | below |
+| `refused` | `schema_version`, `id`, `field` (`my_tags`), `op`, `tags` (both as given), `reason`, `message` |
+| `failed` | `schema_version`, `id`, `field`, `op`, `tags`, `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy). Any `failed` stops a run of edits on the copy (`library-edits.md`, *Several edits on one copy*) |
+
+`reason` is one of the edit outcome's: `read_only_mode`, `target_unsafe`,
+`not_at_rest`, `app_running`, `not_found`, `invalid_value` (upstream
+refuses a tag: `no My Tag <id>`). `op` is one of `replace`, `add`,
+`remove` (the Rust enum is `#[non_exhaustive]`).
+
+`edited`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `id` | string | the track, as given |
+| `title` | string | the track's title |
+| `field` | string | always `my_tags` |
+| `op` | string | as given |
+| `tags` | array of strings | the tag ids, as given |
+| `changed` | bool | the track's set of tags changed. `false` when it already was as asked: then upstream wrote nothing (no row, the update counter as it was) |
+| `before`, `after` | array | the track's tags, each once, `{ id, name, category }`: the catalog's in its order, named as the track details' `my_tags` names them, then any id the catalog does not list (a hand-edited library's), in id order, with `name` and `category` empty |
+| `rows` | integer | the `djmdSongMyTag` rows upstream wrote: one per membership taken off (tombstoned) and one per tag put on; `0` when nothing changed |
+| `stored_path` | string | `FolderPath` as stored |
+| `local_path` | string | the library path through the path map, as the library reads give it |
+| `mapped` | bool, absent | whether a pair of the map matched; absent when no map is set, as in the library reads |
+| `overridden_checks` | object or `null` | as in the edit outcome |
+
+```json
+{ "status": "edited", "schema_version": 1, "id": "123456789",
+  "title": "click 120", "field": "my_tags", "op": "add", "tags": ["67"],
+  "changed": true,
+  "before": [{ "id": "71", "name": "Peak", "category": "Situation" }],
+  "after": [{ "id": "71", "name": "Peak", "category": "Situation" },
+            { "id": "67", "name": "Warm-up", "category": "Situation" }],
+  "rows": 1, "stored_path": "/Volumes/Music/set/click 120.aiff",
+  "local_path": "/local/music/set/click 120.aiff", "mapped": true,
+  "overridden_checks": null }
 ```
 
 ### Delete outcome

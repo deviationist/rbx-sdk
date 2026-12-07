@@ -35,6 +35,8 @@
 //! (`add_track`), editing one field of a track (`edit_track`) and removing
 //! tracks from the collection (`delete_tracks`), each feature `write`, and
 //! their read-only read-back. The contract is `docs/library-edits.md`.
+//! It also holds the My Tag edit of one track (`edit_my_tags`, feature
+//! `write`).
 
 mod apps;
 #[cfg(any(test, feature = "test-support"))]
@@ -61,6 +63,8 @@ pub use apps::apps_running;
 pub use check::check_library;
 pub use copy::LibraryCopy;
 #[cfg(feature = "write")]
+pub use edit::edit_my_tags;
+#[cfg(feature = "write")]
 pub use edit::{add_track, delete_tracks, edit_track};
 pub use edit::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
@@ -70,6 +74,7 @@ pub use edit::{
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     TableDump, WrittenFile,
 };
+pub use edit::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
 pub use importable::is_importable;
 pub use in_use::{library_in_use, write_checks};
 pub use model::{

@@ -697,8 +697,8 @@ pid; at rest they are not looked for, even with the file held open.
 
 ## Write checks
 
-What `add_track`, `edit_track` and `delete_tracks` look at before they
-write (`library-edits.md`, *The target and the write checks*), as reads a
+What `add_track`, `edit_track`, `edit_my_tags` and `delete_tracks` look
+at before they write (`library-edits.md`, *The target and the write checks*), as reads a
 caller can make first, to show its user what was found before it asks
 whether to write anyway. Feature `rekordbox`; read only.
 

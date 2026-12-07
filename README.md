@@ -89,7 +89,9 @@ track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
    (`edit_track`, feature `write`). The third removes tracks from the
    collection, rekordbox's Remove from Collection, through upstream's own
    removal (`delete_tracks`, feature `write`): out of every playlist, the
-   files left where they are, no Undo. All three run the write checks
+   files left where they are, no Undo. The fourth replaces, adds to or
+   takes from a track's My Tags, by tag id, through upstream's own call
+   (`edit_my_tags`, feature `write`). All of them run the write checks
    first: they refuse while the database's own SQLite sidecar files are
    beside the copy (`not_at_rest`) or rekordbox, its agent or rbxport runs
    on the machine (`app_running`), naming the programs that have the file
@@ -245,8 +247,9 @@ read a dependency's `.cargo/config.toml`.
   check, the library check (in use, intact, programs running), the write
   checks, the lists for an edit form (key names, colours, importable files)
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`),
-  editing one field of a track (`edit_track`) and removing tracks from the
-  collection (`delete_tracks`): the target and the write checks (the
+  editing one field of a track (`edit_track`), a track's My Tags
+  (`edit_my_tags`) and removing tracks from the collection
+  (`delete_tracks`): the target and the write checks (the
   override, its risks, what the checks cannot see), the stored path, the
   steps,
   keys, duplicates and spelling, the field edits, the removal and what it
