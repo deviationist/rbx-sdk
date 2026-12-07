@@ -1,10 +1,11 @@
 # More edits: My Tags, artwork, BPM, Reload Tag, the analysis lock, cues and playlists
 
-Status: proposed 2026-12-06; three decisions open (*Open decisions*), the
-cut among them. Base branch: `main`. Slug: `more-edits`. The follow-ups of
-`edit-delete-tracks.md` (*Follow-ups*, and the fields its decision 1 left
-out), surveyed together, with a recommended cut for the next development
-cycle (`docs/releasing.md`, *Development cycles*): one SDK release
+Status: proposed 2026-12-06; the operator's decisions recorded 2026-12-07
+(*Decisions recorded*), none left open. Base branch: `main`. Slug:
+`more-edits`. The follow-ups of `edit-delete-tracks.md` (*Follow-ups*, and
+the fields its decision 1 left out), surveyed together, with the cut for
+the next development cycle (`docs/releasing.md`, *Development cycles*): one
+SDK release
 (`0.11.0`) and one rb-cli release (`0.13.0`). The rest is planned as later
 cycles. Builds on `edit-delete-tracks.md` (the edit pattern), `write-checks.md`
 (the two tiers and the override), `add-track.md` (the share folder, the test
@@ -56,7 +57,8 @@ shows it, how each stays safe, and what fits one cycle.
   app's session history; an rb run is one process. The way back is the copy
   the caller keeps.
 - **What only upstream's app does**: the grid editor and its file journal
-  (a typed BPM, decision 2), the "Add My Tag to the Comments" preference,
+  (a typed BPM, left out by decision 2), the "Add My Tag to the Comments"
+  preference,
   the selection loops with their roll back (`each_track`, `roll_back`,
   `src-tauri/src/commands.rs:5068`, `:5098`), the memory-cue policies of
   its cue panel (*Cues*), Convert Memory Cues to Hot Cues, the "Library
@@ -101,7 +103,7 @@ it (`library-undo.md`, *Audit*).
 | Playlist add, remove, reorder | `add_tracks_with_undo` `:2606`, `remove_tracks_with_undo` `:2525`, `reorder_with_undo` `:2913` | `djmdSongPlaylist` | yes | the window's slices of 100 (`commands.rs:4303`) | structured |
 | Artwork | `set_artwork_with_undo` `:5032` → `set_artwork` `:5013` | `ImagePath`; an image copied into `share/PIONEER/Artwork/…` | yes (the path; the file stays) | the selection loop | simple (a path) |
 | Reload Tag | `reload_tags_with_undo` `:5119` | each column the file's tags fill, lookup rows, a cover into the share | yes | the selection loop | structured (an action) |
-| A typed BPM | the app: `grid::set_tempo` (`src-tauri/src/grid.rs:650`); the crate: `set_bpm_metadata` `:3783`, `set_bpm` `:5224`, `save_grid_revision_if_current` `:4711` | `BPM`; with a grid, the analysis files | the app's grid history | **the grid retime is app only** | decision 2 |
+| A typed BPM | the app: `grid::set_tempo` (`src-tauri/src/grid.rs:650`); the crate: `set_bpm_metadata` `:3783`, `set_bpm` `:5224`, `save_grid_revision_if_current` `:4711` | `BPM`; with a grid, the analysis files | the app's grid history | **the grid retime is app only** | left out (decision 2) |
 | Cues and loops | `add_cue` `:3212`, `add_beat_loop` `:3351`, `move_cue` `:3385`, `move_hot_cue` `:3410`, `set_cue_colour` `:3283`, `set_cue_comment` `:3310`, `set_active_loop` `:3523`, `delete_cue` `:3492` | `djmdCue` of one track | yes | the taken-pad refusal, the memory-cue policies (`cues.rs:197`, `:227`) | structured |
 
 ### The analysis lock
@@ -289,7 +291,7 @@ it (`library-undo.md`, *Audit*).
   (`:5224`) retimes the grid into a new analysis folder (new `.DAT`, `.EXT`
   and `.2EX`, `PQT2` dropped, other files copied), takes 20 to 400 BPM, and
   checks neither the lock nor tempo changes; the app does not call it.
-- **Shape**: decision 2.
+- **Shape**: left out (decision 2).
 
 ### Cues and loops
 
@@ -413,9 +415,9 @@ are compared with what the warning showed, as `rb library edit` does today
 
 ---
 
-## Cycle 1 (recommended): the analysis lock, My Tags, playlists
+## Cycle 1: the analysis lock, My Tags, playlists
 
-Decision 1 settles the cut; this section is option (a). Every write in it is
+The cut the operator chose (decision 1). Every write in it is
 a database write through upstream's crate. No new kind of file is written.
 
 ### The analysis lock: a field of `edit_track`
@@ -647,12 +649,12 @@ rb library playlist reorder [OPTIONS] <PLAYLIST> (<TRACK>... | --local-path <PAT
 
 - One SDK call per command. `--at` counts from 1 (rb's own); rb passes
   `N - 1`. An empty `<NAME>` is a usage error (exit 2).
-- **`delete` and `remove` need `--yes`**, as `rb library delete`: rb has no
-  Undo; rekordbox and upstream's app ask before a track leaves a playlist,
-  and a delete takes the nodes under a folder and every membership with
-  them. Without it, exit 2 before anything is opened (`--dry-run` needs
-  none). `--yes --force` still asks the in-use question unless
-  `--no-interaction`.
+- **`delete` and `remove` need `--yes`** (decision 4), as `rb library
+  delete`: rb has no Undo; rekordbox and upstream's app ask before a track
+  leaves a playlist, and a delete takes the nodes under a folder and every
+  membership with them. Without it, exit 2 before anything is opened
+  (`--dry-run` never needs it). `--yes --force` still asks the in-use
+  question unless `--no-interaction`.
 - `--local-path` resolves tracks as `rb library edit` resolves them, before
   anything is written; a path that matches no track or several is reported
   and left out, exit 1.
@@ -956,9 +958,11 @@ that cycle.
 
 ---
 
-## A typed BPM (decision 2)
+## A typed BPM: left out (decision 2)
 
-With option (a), nothing. With option (b), a later small item:
+Not planned: upstream's app types a BPM through its grid editor, which is
+app code. Kept here only as a sketch, should a consumer ever need the BPM
+column alone (option (b) of the decision, not taken):
 `EditField::Bpm`, JSON `bpm`, column `BPM` (hundredths), upstream call
 `set_bpm_metadata(id, bpm_before, analysis_path_before, bpm_x100)`
 (`write.rs:3783`), the before values read in the writer's session (its
@@ -1150,6 +1154,19 @@ S3 and S4 are built.
    in-use refusal, and the copy reopening with `quick_check` and the
    read-back after every write.
 
+## Decisions recorded
+
+### Operator (2026-12-07)
+
+Each as the plan recommended.
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | The cut for this cycle | **(a) The database-only edits**: the analysis lock, My Tags on a track, and the six playlist edits (create, rename, delete, add, remove, reorder), in SDK `0.11.0` and rb `0.13.0`. Artwork and Reload Tag in cycle 2, cues in cycle 3. Not taken: (b) without playlist create, rename and delete; (c) artwork and Reload Tag first. |
+| 2 | A typed BPM | **(a) Left out.** Upstream's app types a BPM through its grid editor (`grid::set_tempo`, `src-tauri/src/grid.rs:650`), with its own file journal and grid history: app code; the crate's field call refuses BPM (`write.rs:3926`). Not taken: (b) the BPM column alone through `set_bpm_metadata` (sketched under *A typed BPM*); (c) the crate's retime, `set_bpm`. |
+| 3 | How rb names a My Tag | **(b) By id, or by `<category>/<name>`**, resolved through the catalog before anything is written; a name that matches no tag, or two, is reported and that edit left out, exit 1; a name with a comma is given by its id. Not taken: (a) ids only; (c) names only. |
+| 4 | `--yes` on `rb library playlist remove` and `delete` | **Required**, as proposed: rb has no Undo, rekordbox and upstream's app ask before a track leaves a playlist, and a delete takes a folder's contents. Without it, exit 2 before anything is opened; `--dry-run` never needs it. As `rb library delete` (`edit-delete-tracks.md`, decision 4). |
+
 ## Chosen in this plan
 
 Not operator decisions; each follows from the rules above, and the operator
@@ -1164,61 +1181,18 @@ may change any before its slice starts.
 | Calls upstream always writes | Called anyway; `changed` says whether the value changed; the read-back expects the row written | Skipping would be a rule upstream does not have |
 | Checks where the crate writes what the app never sends | Refused first: a parent that is not a folder, a target that is not a playlist, a repeated or doubled track in a reorder; in cycle 3 a taken pad | The crate would write a tree, a numbering or a pad rekordbox never makes; the same footing as `color` 0 to 8 |
 | A track not live in an add | The whole call refused, naming the ids | Upstream refuses the whole call (`write.rs:1810`) |
-| Deleting a playlist, or removing tracks from one, in rb | `--yes` required | rb has no Undo; rekordbox asks before a track leaves a playlist; as `rb library delete` (`edit-delete-tracks.md`, decision 4) |
 | The My Tag comment preference | Not taken | The app's preference; upstream's automation leaves the comment |
 | The cue panel's 20 ms and ten-cue rules (cycle 3) | Not taken; the taken-pad refusal is | The pad refusal keeps the library whole; the others are the panel's policy. Revisited when cycle 3 is planned |
 | The artwork image (cycle 2) | A regular file, at most 32 MiB, with a JPEG or PNG signature | Upstream reads any file with that extension whole and files undecodable bytes as given; its own embedded-cover path validates first |
 
 ## Open decisions
 
-### 1. The cut for this cycle
-
-- **(a) The database-only edits: the analysis lock, My Tags on a track, and
-  the six playlist edits** (recommended). Every write is a database write
-  through upstream's crate, in the pattern edit and delete already have; no
-  new kind of file is written, so the safety story is today's, widened.
-  Artwork and Reload Tag follow in cycle 2, cues in cycle 3.
-- (b) The same without playlist create, rename and delete: the lock, My
-  Tags, and add, remove and reorder. Two SDK and one rb write slice fewer;
-  the tree edits join cycle 2.
-- (c) Artwork and Reload Tag first, with the analysis lock: the share-folder
-  writes and their safety story first, while add's share guard is fresh; My
-  Tags and playlists in cycle 2.
-
-### 2. A typed BPM
-
-- **(a) Leave it out** (recommended). Upstream's app types a BPM through its
-  grid editor (`grid::set_tempo`, `src-tauri/src/grid.rs:650`), which
-  retimes the grid through the app's own file journal and grid history: app
-  code. The crate's field call refuses BPM (`write.rs:3926`).
-- (b) The BPM column only, where the app writes no grid: `set_bpm_metadata`
-  (`write.rs:3783`) for a track with no analysis (0, or 40 to 499 BPM) and
-  the zero "beatless" marker on an analysed one; any other BPM on an
-  analysed track refused (`grid_owned`), a locked track refused, as the app
-  refuses both. No analysis file written. A small later item (*A typed BPM*).
-- (c) The crate's retime, `set_bpm` (`write.rs:5224`): not recommended.
-  Upstream's app does not use it; it writes a whole new analysis folder,
-  ignores the analysis lock and tempo changes, and takes 20 to 400 BPM
-  where the app takes 40 to 499.
-
-### 3. How rb names a My Tag
-
-- (a) By id only, as upstream's own automation does (`applescript.md`, *My
-  Tag automation*); `rb library my-tags` lists the ids. Unambiguous; a
-  script looks the id up first.
-- **(b) By id, or by `<category>/<name>`** (recommended), resolved through
-  the catalog before anything is written; a name that matches no tag, or
-  two (upstream keeps duplicates), is reported and that edit left out, exit
-  1. A name with a comma is given by its id, since the value is a
-  comma-separated list.
-- (c) By name only: the shortest to type, but a name two tags share has no
-  way through.
+None: decisions 1 to 4 are taken (*Decisions recorded*).
 
 ## Follow-ups
 
 - Cycle 2 (artwork, Reload Tag) and cycle 3 (cues), as planned above, each
   with its own plan update before it starts.
-- A typed BPM, if decision 2 takes (b).
 - The *Further items*: My Tag catalog edits, playlist move, Sort Items,
   intelligent playlists, playlist artwork, the comment preference.
 - A playlist picker (`fzf`) for `rb library playlist`, and a cue form.
