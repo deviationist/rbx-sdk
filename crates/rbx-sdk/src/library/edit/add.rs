@@ -4,9 +4,10 @@
 //! The steps are `docs/library-edits.md` (*Adding a track*), numbered as
 //! there. The library does not change before step 8, and every refusal is
 //! made before it; from step 8 on a failure is `failed` with
-//! `library_changed: true`. The write checks run twice: with the target
-//! guard at step 2, and again just before upstream's writer opens the copy
-//! at step 7, since the analysis between can take seconds.
+//! `library_changed: true`. The write checks and the share guard run
+//! twice: with the target guard at step 2, and again just before upstream's
+//! writer opens the copy at step 7, since the analysis between can take
+//! seconds.
 //!
 //! The SQL writes here are the reviewed ones of *The stored path* and
 //! *Keys from tags*: one `UPDATE` of `FolderPath`, the key fix by id, and
@@ -34,7 +35,7 @@ use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
 use crate::library::model::{LibraryOptions, RunningApp, WriteChecks};
 use crate::library::open::{self, guard};
-use crate::library::share_check::{share_check, ShareReason};
+use crate::library::share_check::{share_check, ShareProblem, ShareReason};
 use crate::model::{Mode, StepOutcome};
 use crate::path_map::{LibraryPathFor, PathMap};
 use crate::sha256::sha256_hex;
@@ -222,14 +223,17 @@ fn guard_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, St
 /// among them). Gives the share folder and what the checks found.
 fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<(PathBuf, WriteChecks), Stop> {
     let found = guard_target(master_db, checks)?;
-    let share = share_check(master_db).map_err(|p| {
-        let reason = match p.reason {
-            ShareReason::ShareMissing => AddRefusalReason::ShareMissing,
-            ShareReason::TargetUnsafe => AddRefusalReason::TargetUnsafe,
-        };
-        refuse(reason, p.message)
-    })?;
+    let share = share_check(master_db).map_err(share_refusal)?;
     Ok((share, found))
+}
+
+/// The share guard's finding as an add's refusal (steps 2 and 7).
+fn share_refusal(problem: ShareProblem) -> Stop {
+    let reason = match problem.reason {
+        ShareReason::ShareMissing => AddRefusalReason::ShareMissing,
+        ShareReason::TargetUnsafe => AddRefusalReason::TargetUnsafe,
+    };
+    refuse(reason, problem.message)
 }
 
 /// The last name of a `/`-separated path.
@@ -909,6 +913,21 @@ fn write(
     // open the library or start in that time (as upstream checks before
     // every transaction).
     let found = guard_target(master_db, checks)?;
+    // The share guard again too: a link made in the share during the
+    // analysis would take the import's cover, and the read-back does not
+    // look where the cover was filed.
+    let again = share_check(master_db).map_err(share_refusal)?;
+    if again != share {
+        return Err(fail(
+            ErrorKind::Internal,
+            format!(
+                "the share folder is {} at step 7, not {} as at step 2",
+                again.display(),
+                share.display()
+            ),
+            false,
+        ));
+    }
     let mut writer = guard("opening the library copy for writing", || {
         rbl_db::write::Writer::open(location, backups)
     })
@@ -1317,6 +1336,58 @@ mod tests {
         let audio = dir.path().join("a.wav");
         write_wav_16(&audio, 44_100, 1, &click_track(120.0, 8.0, 44_100)).unwrap();
         (dir, master, audio)
+    }
+
+    /// The share guard runs again at step 7, after the write checks: a
+    /// link that appears among `Artwork`'s three-character folders after
+    /// step 2 (here, while step 7's process check is asked, so after the
+    /// first share check and before the second) is refused
+    /// `target_unsafe`, with nothing written and the link's target empty.
+    /// For `USBANLZ` likewise.
+    #[test]
+    fn the_second_check_catches_a_link_made_during_the_analysis() {
+        for folder in ["PIONEER/Artwork", "PIONEER/USBANLZ"] {
+            let (dir, master, audio) = add_fixture();
+            let share = master.with_file_name("share");
+            let outside = dir.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::create_dir_all(share.join(folder)).unwrap();
+            let link = share.join(folder).join("3f2");
+            let options = AddTrackOptions {
+                access: AccessMode::ReadWrite,
+                passphrase: Some(FIXTURE_PASSPHRASE.into()),
+                analysis_files: false,
+                ..AddTrackOptions::default()
+            };
+            let bytes = fs::read(&master).unwrap();
+            let asked = Cell::new(0);
+            let links_later = || {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    std::os::unix::fs::symlink(&outside, &link).unwrap();
+                }
+                Vec::new()
+            };
+            match add_with(&master, &audio, &options, &[], &links_later) {
+                AddOutcome::Refused(r) => {
+                    assert_eq!(r.reason, AddRefusalReason::TargetUnsafe, "{}", r.message);
+                    assert!(
+                        r.message
+                            .starts_with(&format!("{} is not a plain folder", link.display())),
+                        "{}",
+                        r.message
+                    );
+                }
+                other => panic!("{folder}: {other:?}"),
+            }
+            assert_eq!(asked.get(), 2, "{folder}: refused at the second check");
+            assert_eq!(
+                fs::read(&master).unwrap(),
+                bytes,
+                "{folder}: nothing written"
+            );
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{folder}");
+        }
     }
 
     /// The write checks run again just before upstream's writer opens the

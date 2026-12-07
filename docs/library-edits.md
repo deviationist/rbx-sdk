@@ -94,18 +94,22 @@ and the write cannot disagree:
 |---|---|
 | `share_missing` | `<folder of master_db>/share` is not a folder (a symlink is not taken) |
 | `target_unsafe` | `share/PIONEER`, `share/PIONEER/Artwork` or `share/PIONEER/USBANLZ` exists and is not a plain folder (a link, which the import's artwork would be written through, or a file). One that does not exist is made later, under the share |
-| `target_unsafe` | an entry of `share/PIONEER/Artwork` whose name is three hexadecimal characters, in any letter case (`3f2`, `ABC`), is not a plain folder (a link, to anything or to nothing, or a file); or that folder cannot be listed. Upstream files an image (an add's embedded cover) in `PIONEER/Artwork/<b>/<uuid>/`, `<b>` the first three characters of a new UUID it picks inside its call, and makes the folders with a `create_dir_all` that follows a link: the SDK cannot know `<b>` first, so it checks every name upstream could pick. Any case, because on a case-insensitive file system `ABC` is the folder `abc`; a name is compared compatibility-normalised (NFKC) and lower-cased, so a name another file system may take for one of them is checked too. Other names (`misc`, `abcd`) are not looked at |
+| `target_unsafe` | an entry of `share/PIONEER/Artwork` or `share/PIONEER/USBANLZ` whose name is three hexadecimal characters, in any letter case (`3f2`, `ABC`), is not a plain folder (a link, to anything or to nothing, or a file); or such a folder cannot be listed. Upstream files an image (an add's embedded cover) in `PIONEER/Artwork/<b>/<uuid>/`, `<b>` the first three characters of a new UUID it picks inside its call, and makes the folders with a `create_dir_all` that follows a link: the SDK cannot know `<b>` first, so it checks every name upstream could pick. An add's analysis files go in `PIONEER/USBANLZ/<b>/<rest of the row's UUID>/`: the add makes those folders itself and never through a link, but would meet a link only after the import (`failed`, `library_changed: true`), so it is refused first. Any case, because on a case-insensitive file system `ABC` is the folder `abc`; a name is compared with the code points HFS+ ignores removed (as git does, CVE-2014-9390), then compatibility-normalised (NFKC) and lower-cased, so a name another file system may take for one of them is checked too. Other names (`misc`, `abcd`, an exported library's `P001`) are not looked at |
 
 The last row is new in SDK `0.12.0`: an add refuses a copy it took
 before when such an entry is a link or a file. The message names the first
 in name order and how many more there are: "`<share>/PIONEER/Artwork/3f2`
 is not a plain folder (a link or a file): upstream files artwork in a
-folder of that name, and nothing is written through it".
+folder of that name, and nothing is written through it" (for `USBANLZ`,
+"analysis files").
 
-**The add checks again** (steps 1 to 3, the same rules) just before
-upstream's writer opens the copy (its step 7): its analysis (step 6) can
-take seconds after the first check, and a program can open the library or
-start in that time. This follows upstream, which checks before every
+**The add checks again** (steps 1 to 3 and the share guard, the same
+rules) just before upstream's writer opens the copy (its step 7): its
+analysis (step 6) can take seconds after the first check, and a program
+can open the library or start, or a link appear in the share, in that time.
+The add's read-back does not look where the import filed a cover, so the
+second share guard is what keeps a link made during the analysis from
+taking it. This follows upstream, which checks before every
 transaction. An edit and a delete open the writer right after the guard
 and check once.
 
@@ -215,11 +219,12 @@ first (`write_checks` gives what to show).
 - A thread counts as a program: on Linux the process list also has each
   thread under its own name, so a thread named `rbxport` or `rekordbox`
   refuses a write (the safe direction).
-- A link made in the share after the share guard's listing and before
-  upstream's call, by another program on the same copy (which the write
-  checks look for), and a mount point under the share: the guard is a
-  listing of what the share holds when it runs, and does not look for
-  mount points.
+- A link made in the share after the share guard's last listing and
+  before upstream's call (for an add, after step 7's), and a mount point
+  under the share: the guard is a listing of what the share holds when it
+  runs, and does not look for mount points. Nothing else looks for such a
+  link: the write checks look for the database's sidecar files and for
+  rekordbox, its agent and rbxport running, not for what changes the share.
 
 ### A library synced from the machine rekordbox runs on
 
@@ -322,7 +327,8 @@ refusal is made before it. From step 8 on, a failure is `failed` with
    tempo range are the caller's (`AddTrackOptions.analyze`). No grid, a
    failed step, or a decode failure is `failed` with nothing written.
 7. The write checks again, by the same rules (`not_at_rest`,
-   `target_unsafe`, `app_running`): the analysis since step 2 can take
+   `target_unsafe`, `app_running`), then the share guard again
+   (`share_missing`, `target_unsafe`): the analysis since step 2 can take
    seconds. Then upstream's `Writer` on the copy. Upstream's drive
    substitution, as it computes it from where the copy sits on this
    machine, must be none (`drive_substitution`); the stored path and the

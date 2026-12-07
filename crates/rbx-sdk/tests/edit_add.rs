@@ -745,12 +745,12 @@ fn covered_mp3(lib: &Lib, name: &str) -> PathBuf {
     local
 }
 
-/// Links every name upstream can pick for an image's first folder
-/// (`000` to `fff`, lower-case hex) in `artwork` to `outside`.
-fn link_every_artwork_folder(artwork: &Path, outside: &Path) {
-    fs::create_dir_all(artwork).unwrap();
+/// Links every name upstream can pick for a first-level folder
+/// (`000` to `fff`, lower-case hex) in `folder` to `outside`.
+fn link_every_bucket(folder: &Path, outside: &Path) {
+    fs::create_dir_all(folder).unwrap();
     for n in 0..0x1000 {
-        std::os::unix::fs::symlink(outside, artwork.join(format!("{n:03x}"))).unwrap();
+        std::os::unix::fs::symlink(outside, folder.join(format!("{n:03x}"))).unwrap();
     }
 }
 
@@ -766,7 +766,7 @@ fn upstream_files_a_cover_through_a_linked_artwork_folder() {
     let local = covered_mp3(&lib, "through.mp3");
     let outside = lib.root.path().join("outside");
     fs::create_dir(&outside).unwrap();
-    link_every_artwork_folder(&lib.share.join("PIONEER/Artwork"), &outside);
+    link_every_bucket(&lib.share.join("PIONEER/Artwork"), &outside);
     let location = rbl_db::LibraryLocation {
         master_db: lib.master.clone(),
         share_root: lib.share.clone(),
@@ -835,7 +835,7 @@ fn a_linked_artwork_folder_is_refused() {
     }
 
     // Every name upstream could pick, linked.
-    link_every_artwork_folder(&artwork, &outside);
+    link_every_bucket(&artwork, &outside);
     let before = lib.state();
     let r = refused(add_track(&lib.master, &local, &row_only(None)));
     assert_eq!(r.reason, AddRefusalReason::TargetUnsafe, "{}", r.message);
@@ -861,6 +861,34 @@ fn a_linked_artwork_folder_is_refused() {
         "{art}"
     );
     assert!(lib.share.join(art.trim_start_matches('/')).is_file());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+/// The analysis folders likewise: with every name a new row's UUID could
+/// start with linked in `USBANLZ`, an add with analysis is refused
+/// `target_unsafe` before anything is written, not failed after the import
+/// when it comes to make its analysis folder (`library_changed: true`).
+#[test]
+fn a_linked_analysis_folder_is_refused_before_the_import() {
+    let lib = library(&LibrarySpec::default());
+    let local = click_wav(&lib.audio.join("u.wav"), 120.0, 12.0);
+    let outside = lib.root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let usbanlz = lib.share.join("PIONEER/USBANLZ");
+    link_every_bucket(&usbanlz, &outside);
+    let before = lib.state();
+    let r = refused(add_track(&lib.master, &local, &granted(None)));
+    assert_eq!(r.reason, AddRefusalReason::TargetUnsafe, "{}", r.message);
+    assert!(
+        r.message.starts_with(&format!(
+            "{} (and 4095 more) is not a plain folder (a link or a file): upstream files \
+             analysis files in a folder of that name",
+            usbanlz.join("000").display()
+        )),
+        "{}",
+        r.message
+    );
+    assert_eq!(lib.state(), before);
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
 

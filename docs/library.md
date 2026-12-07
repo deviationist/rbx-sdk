@@ -5,8 +5,9 @@ and histories with their tracks, and give one track's details; with a path
 map, also find a track from a local file and check which paths the map
 covers; check a library: whether it is in use and whether its file is
 intact (*Library check*), and what an edit would find before it writes
-(*Write checks*) and finds in its share folder (*Share check*); and give the lists an edit form and a file picker
-offer, which are what the edits accept: the key names, the colours, and
+(*Write checks*) and finds in its share folder (*Share check*); and give
+the lists an edit form and a file picker offer, which are what the edits
+accept: the key names, the colours, and
 whether a file's format is one an add imports, and the My Tag catalog,
 which also names each track's My Tags (*Lists for an edit form*).
 Read only.
@@ -880,25 +881,30 @@ function, so a caller's preview and the write cannot disagree.
 |---|---|
 | `<folder of master_db>/share` is a folder, not a link | `share_missing` |
 | `share/PIONEER`, `share/PIONEER/Artwork` and `share/PIONEER/USBANLZ`, where they exist, are plain folders (not a link, not a file) | `target_unsafe` |
-| every entry of `share/PIONEER/Artwork` whose name is three hexadecimal characters, in any letter case, is a plain folder (not a link, to anything or to nothing, and not a file); a folder that cannot be listed is refused too | `target_unsafe` |
+| every entry of `share/PIONEER/Artwork` and of `share/PIONEER/USBANLZ` whose name is three hexadecimal characters, in any letter case, is a plain folder (not a link, to anything or to nothing, and not a file); such a folder that cannot be listed is refused too | `target_unsafe` |
 
 - **Why the three-character names**: upstream files an image in
   `PIONEER/Artwork/<b>/<uuid>/`, `<b>` the first three characters of a new
   UUID it picks inside its call (lower-case hex), and makes the folders
   with a `create_dir_all` that follows a link. The name is not known before
-  the call, so every name upstream could pick is checked. A name is
-  compared compatibility-normalised (NFKC) and lower-cased: on a
-  case-insensitive file system `ABC` is the folder `abc`. Other names
-  (`misc`, `abcd`) are not looked at.
+  the call, so every name upstream could pick is checked. An add's analysis
+  files go in `PIONEER/USBANLZ/<b>/<rest of the row's UUID>/`, so a link
+  there is refused before the import rather than met after it. A name is
+  compared with the code points HFS+ ignores removed (U+200C to U+200F,
+  U+202A to U+202E, U+206A to U+206F, U+FEFF, the list git uses since
+  CVE-2014-9390), then compatibility-normalised (NFKC) and lower-cased: on
+  a case-insensitive file system `ABC` is the folder `abc`. Other names
+  (`misc`, `abcd`, an exported library's `P001`) are not looked at.
 - `ShareReason::as_str()` (and `Display`) gives the edits' refusal names,
   `share_missing` and `target_unsafe`; `ShareProblem`'s `Display` is its
   message, which names the path (for the three-character entries the first
-  in name order, and how many more there are).
+  in name order, and how many more there are). Both have serde: the JSON
+  is `json-shape.md` (*Share check*).
 - **Lists and stats only.** The share's folders are stat'ed and `Artwork`
-  is listed, nothing followed, opened or made; a folder that is not there
-  is made later by the write. It says nothing of the target (the write
-  calls' target guard does) and opens no database: `master_db` need not
-  exist.
+  and `USBANLZ` are listed, nothing followed, opened or made; a folder
+  that is not there is made later by the write. It says nothing of the
+  target (the write calls' target guard does) and opens no database:
+  `master_db` need not exist.
 - The answer is the share at the moment of the call. A link made after it,
   by another program on the same copy, is not seen, and a mount point under
   the share is not looked for.

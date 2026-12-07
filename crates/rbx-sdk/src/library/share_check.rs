@@ -15,6 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use super::in_use::folder_of;
@@ -23,13 +24,19 @@ use super::in_use::folder_of;
 /// be a plain folder.
 const PLAIN_FOLDERS: [&str; 3] = ["PIONEER", "PIONEER/Artwork", "PIONEER/USBANLZ"];
 
-/// The folder upstream files artwork in, each image in
-/// `<three hexadecimal characters>/<uuid>/` under it.
-const ARTWORK: &str = "PIONEER/Artwork";
+/// The folders whose first level upstream names by the first three
+/// characters of a UUID, and what it files there: artwork in
+/// `PIONEER/Artwork/<b>/<uuid>/` (a new UUID, picked inside its call), the
+/// analysis files in `PIONEER/USBANLZ/<b>/<rest of the row's UUID>/`.
+const BUCKETED: [(&str, &str); 2] = [
+    ("PIONEER/Artwork", "artwork"),
+    ("PIONEER/USBANLZ", "analysis files"),
+];
 
 /// Why a share folder is not one a write goes into. Stable: its names are
 /// the edits' refusal reasons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ShareReason {
     /// `<folder of master_db>/share` is not a folder (or is a link to one).
@@ -57,7 +64,10 @@ impl fmt::Display for ShareReason {
 }
 
 /// What [`share_check`] found: the reason and a message naming the path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// In JSON `{ "reason": "target_unsafe", "message": "..." }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub struct ShareProblem {
     pub reason: ShareReason,
     pub message: String,
@@ -83,9 +93,10 @@ fn unsafe_at(message: String) -> ShareProblem {
 /// link (`share_missing`); `share/PIONEER`, `share/PIONEER/Artwork` and
 /// `share/PIONEER/USBANLZ`, where they exist, are plain folders, not a
 /// link and not a file (`target_unsafe`); and every entry of
-/// `share/PIONEER/Artwork` whose name is three hexadecimal characters, in
-/// any letter case, is a plain folder (`target_unsafe`; an `Artwork` folder
-/// that cannot be listed is refused too). Gives the share folder.
+/// `share/PIONEER/Artwork` and of `share/PIONEER/USBANLZ` whose name is
+/// three hexadecimal characters, in any letter case, is a plain folder
+/// (`target_unsafe`; such a folder that cannot be listed is refused too).
+/// Gives the share folder.
 ///
 /// Why the last check: upstream files an image (an add's embedded cover,
 /// and the artwork and Reload Tag writes) in
@@ -94,9 +105,15 @@ fn unsafe_at(message: String) -> ShareProblem {
 /// `create_dir_all` that follows a link. The name cannot be known before
 /// the call, so every name upstream could pick is checked; in any letter
 /// case, since on a case-insensitive file system `ABC` is the folder `abc`.
-/// A name is compared compatibility-normalised (NFKC) and lower-cased, so a
-/// name that another file system may take for one of upstream's is checked
-/// too. Other names (`misc`, `abcd`) are not looked at.
+/// An add's analysis files go in `PIONEER/USBANLZ/<b>/...`, `<b>` the first
+/// three characters of the new row's UUID: the add makes those folders
+/// itself, never through a link, but would find a link only after the
+/// import; checked here, it is refused before anything is written. A name
+/// is compared as a file system may compare it: the code points HFS+
+/// ignores removed, then compatibility-normalised (NFKC) and lower-cased,
+/// so a name another file system may take for one of upstream's is checked
+/// too. Other names (`misc`, `abcd`, an exported library's `P001`) are not
+/// looked at.
 ///
 /// **Lists and stats only.** Nothing is opened for reading or writing,
 /// nothing is followed, and nothing is made: a folder that does not exist
@@ -123,7 +140,9 @@ pub fn share_check(master_db: &Path) -> Result<PathBuf, ShareProblem> {
     for name in PLAIN_FOLDERS {
         plain_folder(&share.join(name))?;
     }
-    artwork_folders(&share.join(ARTWORK))?;
+    for (name, what) in BUCKETED {
+        bucket_folders(&share.join(name), what)?;
+    }
     Ok(share)
 }
 
@@ -141,13 +160,13 @@ fn plain_folder(at: &Path) -> Result<(), ShareProblem> {
     }
 }
 
-/// Every entry of the `Artwork` folder whose name upstream could pick for
-/// an image's first folder is a plain folder. Refuses naming the first in
-/// name order, and how many more there are.
-fn artwork_folders(artwork: &Path) -> Result<(), ShareProblem> {
+/// Every entry of `folder` whose name upstream could pick for its first
+/// level (`what` is filed there) is a plain folder. Refuses naming the
+/// first in name order, and how many more there are.
+fn bucket_folders(folder: &Path, what: &str) -> Result<(), ShareProblem> {
     let cannot_list =
-        |e: &io::Error| unsafe_at(format!("{} cannot be listed: {e}", artwork.display()));
-    let entries = match fs::read_dir(artwork) {
+        |e: &io::Error| unsafe_at(format!("{} cannot be listed: {e}", folder.display()));
+    let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         // Made later, under the share, by the write.
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -156,7 +175,7 @@ fn artwork_folders(artwork: &Path) -> Result<(), ShareProblem> {
     let mut not_plain = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| cannot_list(&e))?;
-        if !is_artwork_folder_name(&entry.file_name()) {
+        if !is_bucket_name(&entry.file_name()) {
             continue;
         }
         // The type as the listing gives it (`lstat` where it gives none):
@@ -178,7 +197,7 @@ fn artwork_folders(artwork: &Path) -> Result<(), ShareProblem> {
                 n => format!(" (and {n} more)"),
             };
             Err(unsafe_at(format!(
-                "{}{more} is not a plain folder (a link or a file): upstream files artwork \
+                "{}{more} is not a plain folder (a link or a file): upstream files {what} \
                  in a folder of that name, and nothing is written through it",
                 first.display()
             )))
@@ -186,16 +205,28 @@ fn artwork_folders(artwork: &Path) -> Result<(), ShareProblem> {
     }
 }
 
-/// A name upstream could pick for an image's first folder, as a file
-/// system may compare it: three hexadecimal characters once
-/// compatibility-normalised (NFKC) and lower-cased (`3f2`, `ABC`). A name
-/// that is not UTF-8 is none.
-fn is_artwork_folder_name(name: &std::ffi::OsStr) -> bool {
+/// A name upstream could pick for a folder's first level, as a file system
+/// may compare it: three hexadecimal characters (`3f2`, `ABC`) once the
+/// code points HFS+ ignores are removed ([`hfs_ignored`]) and the rest is
+/// compatibility-normalised (NFKC) and lower-cased. A name that is not
+/// UTF-8 is none.
+fn is_bucket_name(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {
         return false;
     };
-    let compared = name.nfkc().collect::<String>().to_lowercase();
+    let kept: String = name.chars().filter(|&c| !hfs_ignored(c)).collect();
+    let compared = kept.nfkc().collect::<String>().to_lowercase();
     compared.len() == 3 && compared.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The code points HFS+ leaves out when it compares names, so that
+/// `a<U+200C>bc` is the folder `abc` there: the list git skips for the same
+/// reason (CVE-2014-9390, `utf8.c`, `next_hfs_char`).
+fn hfs_ignored(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'
+    )
 }
 
 #[cfg(test)]
@@ -218,13 +249,32 @@ mod tests {
             // may take for `abc` and `aff`.
             "\u{ff21}\u{ff22}\u{ff23}",
             "a\u{fb00}",
+            // With code points HFS+ ignores: `abc` there.
+            "a\u{200c}bc",
+            "\u{feff}3f2",
+            "AB\u{202e}C\u{206f}",
+            "a\u{200d}\u{200e}\u{200f}b\u{202a}c",
         ] {
-            assert!(is_artwork_folder_name(OsStr::new(name)), "{name}");
+            assert!(is_bucket_name(OsStr::new(name)), "{name}");
         }
         for name in [
-            "", "ab", "abcd", "misc", "abg", "a c", ".ab", "ab.", "0x1", "-12", "abc ", "\u{e9}ab",
+            "",
+            "ab",
+            "abcd",
+            "misc",
+            "abg",
+            "a c",
+            ".ab",
+            "ab.",
+            "0x1",
+            "-12",
+            "abc ",
+            "\u{e9}ab",
+            "P001",
+            "a\u{200c}bcd",
+            "\u{200b}abc",
         ] {
-            assert!(!is_artwork_folder_name(OsStr::new(name)), "{name}");
+            assert!(!is_bucket_name(OsStr::new(name)), "{name}");
         }
     }
 
@@ -232,12 +282,33 @@ mod tests {
     #[test]
     fn a_name_that_is_not_utf8_is_none() {
         use std::os::unix::ffi::OsStrExt;
-        assert!(!is_artwork_folder_name(OsStr::from_bytes(b"a\xffc")));
+        assert!(!is_bucket_name(OsStr::from_bytes(b"a\xffc")));
     }
 
     #[test]
     fn the_reasons_have_their_refusal_names() {
+        for reason in [ShareReason::ShareMissing, ShareReason::TargetUnsafe] {
+            assert_eq!(
+                serde_json::to_value(reason).unwrap(),
+                serde_json::Value::String(reason.as_str().into())
+            );
+            assert_eq!(reason.to_string(), reason.as_str());
+        }
         assert_eq!(ShareReason::ShareMissing.as_str(), "share_missing");
-        assert_eq!(ShareReason::TargetUnsafe.to_string(), "target_unsafe");
+        assert_eq!(ShareReason::TargetUnsafe.as_str(), "target_unsafe");
+    }
+
+    #[test]
+    fn the_problem_in_json() {
+        let problem = unsafe_at("x is not a plain folder".into());
+        let json = serde_json::to_value(&problem).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "reason": "target_unsafe", "message": "x is not a plain folder" })
+        );
+        assert_eq!(
+            serde_json::from_value::<ShareProblem>(json).unwrap(),
+            problem
+        );
     }
 }

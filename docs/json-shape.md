@@ -503,6 +503,21 @@ Every field is always present.
                      "message": "not found: cannot run /usr/sbin/lsof: No such file or directory (os error 2)" } }
 ```
 
+### Share check
+
+`share_check`'s problem, `ShareProblem` (`library.md`, *Share check*).
+Both fields are always present.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `reason` | string | `share_missing` or `target_unsafe`, the edits' refusal names; more may come (`ShareReason` is `#[non_exhaustive]`) |
+| `message` | string | what was found, naming the path |
+
+```json
+{ "reason": "target_unsafe",
+  "message": "/srv/copy/share/PIONEER/Artwork/3f2 is not a plain folder (a link or a file): upstream files artwork in a folder of that name, and nothing is written through it" }
+```
+
 ## Edits
 
 Feature `rekordbox` for the types; `add_track`, `edit_track`,

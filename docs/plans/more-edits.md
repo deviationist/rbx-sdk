@@ -845,10 +845,21 @@ pub struct ShareProblem { pub reason: ShareReason, pub message: String }   // sh
   artwork clear, and a reload of a track that has artwork, write no file and
   need no share folder.
 - **What it cannot see**: a link made in the share after the listing and
-  before upstream's call, by another program on the same copy (which the
-  write checks look for). An artwork set's or a reload cover's read-back
-  then finds the new folder outside the share's canonical path and fails.
-  A mount point under the share is not looked for, as for an add today.
+  before upstream's call, by another program on the same copy (the write
+  checks look for the database's sidecar files and the programs running,
+  not for what changes the share). An artwork set's or a reload cover's
+  read-back then finds the new folder outside the share's canonical path
+  and fails; an add's read-back does not look where its cover went, so an
+  add runs the guard again at step 7, with its second write checks (S7's
+  review), which leaves only the moment between that listing and the
+  import. A mount point under the share is not looked for, as for an add
+  today.
+- **`USBANLZ` too** (S7's review): the same rule for
+  `share/PIONEER/USBANLZ`'s three-character entries, where an add's
+  analysis files go (`<b>/<rest of the row's UUID>/`), so a link there is
+  refused before the import instead of failing the add after it. Names
+  are compared with the code points HFS+ ignores removed, then NFKC and
+  lower-cased.
 - **The add's contract changes** by one `target_unsafe` case:
   `library-edits.md` (*The target and the write checks*) says so, and rb's
   add preview calls `share_check` instead of its own copy (R5).
@@ -1442,9 +1453,12 @@ copy of a real library as well as on the fixture bases:
    leaves files no row names: reported (`share_changed`, `share_files`),
    not removed; discard the copy.
 2. **The share guard is a listing.** It sees what the share holds when it
-   runs; a link made between the listing and upstream's call is caught only
-   by the read-back, after the write. The write checks (sidecar files,
-   programs running) are what keep another program off the copy.
+   runs; a link made between the listing and upstream's call is caught by
+   an artwork set's or a reload cover's read-back, after the write. An
+   add's read-back does not look where its cover went: the add lists again
+   at step 7, just before the import, which narrows that window but does
+   not close it. The write checks (sidecar files, programs running) do not
+   look for such a link.
 3. **Reload Tag reads the stored path**, not the path map: on a machine
    where the library's paths are another machine's it is refused for every
    track (decision 5).
