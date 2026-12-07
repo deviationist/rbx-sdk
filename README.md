@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.10.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.11.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -47,6 +47,16 @@ unless the caller overrides them (`override_write_checks`), with the programs
 holding the file named where the system lets the SDK see them; the reads give
 lists for an edit form (`key_names`, `colors`, `is_importable`) and each
 track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
+Since `0.11.0` the writes cover more edits, each in the same pattern (the
+write checks, a reopen and `quick_check`, refusals told apart by upstream's
+own messages): the analysis lock as an `edit_track` field (`analysis_lock`),
+a track's My Tags (`edit_my_tags`: replace, add or remove, by id), and the
+playlist tree and its members (`edit_playlist`: create, rename and delete a
+playlist or folder; add, remove and reorder its tracks), each refusing first
+what upstream's crate would write but its app never sends. The reads give the
+My Tag catalog (`my_tags`), a track's My Tags in its details and its live My
+Tag ids (`track_my_tag_ids`), and every write's read-back also checks that no
+other table moved (`docs/library-edits.md`, `docs/library.md`).
 
 ## Scope, in order
 
