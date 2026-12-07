@@ -92,11 +92,10 @@ track's `color_id` (`docs/library-edits.md`, `docs/library.md`).
    files left where they are, no Undo. All three run the write checks
    first: they refuse while the database's own SQLite sidecar files are
    beside the copy (`not_at_rest`) or rekordbox, its agent or rbxport runs
-   on the machine (`app_running`),
-   naming the programs that have the file open, unless the caller
-   overrides them (`override_write_checks`, recorded in the outcome's
-   `overridden_checks`); the override lifts nothing else, and the SDK
-   never asks. Nothing else in the folder refuses a write, so pass a
+   on the machine (`app_running`), naming the programs that have the file
+   open, unless the caller overrides them (`override_write_checks`,
+   recorded in the outcome's `overridden_checks`); the override lifts
+   nothing else, and the SDK never asks. Nothing else in the folder refuses a write, so pass a
    copy, never a live library folder. After every write the copy is
    reopened, passes `quick_check` and reads back. The edit and the
    removal are proved on test copies too: the dev tool's `edit` and

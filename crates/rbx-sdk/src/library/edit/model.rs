@@ -571,9 +571,10 @@ pub struct Edited {
     pub value: String,
     /// The `djmdContent` column written.
     pub column: String,
-    /// Whether the value changed. False when the track already showed the
-    /// value. For every field but `analysis_lock` the row is then not
-    /// written: its `rb_local_usn` and `updated_at` are as they were, as
+    /// Whether upstream wrote a different value into the column; for
+    /// `analysis_lock`, whether bit 7 changed. False when the track already
+    /// showed the value. For every field but `analysis_lock` the row is then
+    /// not written: its `rb_local_usn` and `updated_at` are as they were, as
     /// rekordbox leaves a track that already shows it. The analysis lock's
     /// row is written either way (upstream's call always writes it), so
     /// its `rb_local_usn` moves also when this is false.
@@ -623,7 +624,8 @@ pub enum EditRefusalReason {
     /// Upstream refuses the value (its pinned messages), or the SDK cannot
     /// pick the call for it (a rating that is not a number, a colour that
     /// is not empty, 0 or 1 to 8, an analysis lock that is not 1, 0 or
-    /// empty).
+    /// empty), or a lock edit of a track whose `Analysed` upstream's call
+    /// would change beyond the lock (not NULL or a whole number 0 to 255).
     InvalidValue,
 }
 

@@ -177,9 +177,10 @@ field that a summary written before it reads as 0. The library version
 stays 1. The edit surface then gained the field `analysis_lock`, a new
 value of the `#[non_exhaustive]` `field`, with its outcome (`before` and
 `after` as `1` or `0`, `stored_before` and `stored_after` as `Analysed` is
-stored): additive, so the edit version stays 1. `changed` now reads "the
-value changed", which for every earlier field is what it said before
-("upstream wrote the row").
+stored): additive, so the edit version stays 1. `changed` keeps its
+meaning for every earlier field (upstream wrote the row, with a different
+value); for `analysis_lock`, whose row upstream writes either way, it says
+bit 7 changed.
 
 ## Tags
 
@@ -573,7 +574,7 @@ that `before` and `after` give as `1` or `0` (`tests/edit_track.rs`).
 | `title` | string | the track's title before the edit (a title edit's new one is `after`) |
 | `field`, `value` | string | as given |
 | `column` | string | the `djmdContent` column written (`GenreID`, `Rating`, ...) |
-| `changed` | bool | the value changed; `false` when the track already showed it. Then, for every field but `analysis_lock`, its row, `rb_local_usn` and `updated_at` are as they were; upstream writes the analysis lock's row either way (`library-edits.md`, *Editing a field*) |
+| `changed` | bool | upstream wrote a different value into the column; for `analysis_lock`, bit 7 changed. `false` when the track already showed the value: then, for every field but `analysis_lock`, its row, `rb_local_usn` and `updated_at` are as they were; upstream writes the analysis lock's row either way (`library-edits.md`, *Editing a field*) |
 | `before`, `after` | string, integer or `null` | the field as the track details show it: a name, a number, the colour's name in this library, text, the analysis lock as `1` or `0`; `null` for none (an empty reference, a year or track number of 0, no key, no colour) |
 | `stored_before`, `stored_after` | string, integer or `null` | the column as stored: a reference's or the key's row id and the colour id as text, numbers as integers, `null` for NULL |
 | `stored_path` | string | `FolderPath` as stored |

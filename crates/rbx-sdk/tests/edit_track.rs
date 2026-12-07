@@ -1479,3 +1479,79 @@ fn the_write_checks_hold_for_the_analysis_lock() {
             .locked
     );
 }
+
+/// `Analysed` must be NULL or a whole number 0 to 255 for a lock edit:
+/// upstream's call keeps only bits 0 to 6 of the stored value and sets or
+/// clears bit 7, so a value above 255, a negative one, a real, text or a
+/// blob would change beyond the lock (256 unlocked would read as not
+/// analysed). Each is refused `invalid_value`, naming the stored value, with
+/// the copy's bytes as they were, to lock and to unlock. 255 is the edge
+/// that is taken.
+#[test]
+fn an_analysed_upstream_would_change_beyond_the_lock_is_refused() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    for (stored, shown) in [
+        ("256", "as 256:"),
+        ("-128", "as -128:"),
+        ("384", "as 384:"),
+        ("105.5", "as `105.5`:"),
+        ("'abc'", "as `abc`:"),
+        ("X'01'", "as `\u{1}`:"),
+    ] {
+        fixture_sql(
+            &lib.master,
+            &format!("UPDATE djmdContent SET Analysed = {stored} WHERE ID = '{TRACK}';"),
+        )
+        .unwrap();
+        let before = lib.state();
+        for value in ["1", "0"] {
+            let r = edit_refused(edit_track(
+                &lib.master,
+                TRACK,
+                &set(EditField::AnalysisLock, value),
+                &options,
+            ));
+            assert_eq!(
+                r.reason,
+                EditRefusalReason::InvalidValue,
+                "{stored} {value}: {}",
+                r.message
+            );
+            assert!(
+                r.message
+                    .starts_with(&format!("the track {TRACK} stores Analysed {shown}")),
+                "{stored}: {}",
+                r.message
+            );
+            assert!(
+                r.message.contains("keeps only its bits 0 to 6"),
+                "{}",
+                r.message
+            );
+            assert_eq!(lib.state(), before, "{stored} {value}: nothing written");
+        }
+    }
+
+    fixture_sql(
+        &lib.master,
+        &format!("UPDATE djmdContent SET Analysed = 255 WHERE ID = '{TRACK}';"),
+    )
+    .unwrap();
+    let e = edited(edit_track(
+        &lib.master,
+        TRACK,
+        &set(EditField::AnalysisLock, "0"),
+        &options,
+    ));
+    assert!(e.changed);
+    assert_eq!((e.stored_before, e.stored_after), (int(255), int(127)));
+    assert!(
+        !still_opens(&lib)
+            .track(TRACK)
+            .unwrap()
+            .summary
+            .analysis
+            .locked
+    );
+}

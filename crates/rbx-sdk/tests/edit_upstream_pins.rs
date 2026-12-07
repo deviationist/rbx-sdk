@@ -604,7 +604,8 @@ fn the_refusals_come_before_any_write() {
 
 /// `set_analysis_lock`, the call an analysis lock edit makes: one
 /// transaction that sets or clears bit 7 of `Analysed` and keeps bits 0 to
-/// 6 (105 locks to 233 and unlocks to 105; NULL is 0), and that writes the
+/// 6 and nothing above them (105 locks to 233 and unlocks to 105; NULL is 0;
+/// 256 unlocks to 0), and that writes the
 /// row's `rb_local_usn` and `updated_at` and moves the counter **also when
 /// the bit already holds the value**. It returns no edit, so the SDK tells
 /// `changed` from the bit before and after, and its read-back expects the
@@ -648,6 +649,33 @@ fn set_analysis_lock_keeps_the_other_bits_and_always_writes_the_row() {
     writer(&lib).set_analysis_lock("10002", true).unwrap();
     assert_eq!(row(&lib, "10002")["Analysed"].as_deref(), Some("128"));
     assert_eq!(tables_but(&lib.copy(), &skip), others);
+
+    // Only bits 0 to 6 of the stored value are kept (`& 127`): a value
+    // above 255 or negative loses its high bits, a real its fraction, text
+    // and a blob read as 0. Why `edit_track` refuses a lock edit on any
+    // `Analysed` but NULL or 0 to 255: an upstream that keeps the high bits
+    // fails here.
+    for (stored, on, after) in [
+        ("256", false, "0"),
+        ("384", true, "128"),
+        ("-128", false, "0"),
+        ("-1", true, "255"),
+        ("105.5", true, "233"),
+        ("'abc'", true, "128"),
+        ("X'01'", false, "0"),
+    ] {
+        fixture_sql(
+            &lib.master,
+            &format!("UPDATE djmdContent SET Analysed = {stored} WHERE ID = '10004';"),
+        )
+        .unwrap();
+        writer(&lib).set_analysis_lock("10004", on).unwrap();
+        assert_eq!(
+            row(&lib, "10004")["Analysed"].as_deref(),
+            Some(after),
+            "{stored} {on}"
+        );
+    }
 
     let all = tables_but(&lib.copy(), &[]);
     for id in ["424242", " 10001", ""] {

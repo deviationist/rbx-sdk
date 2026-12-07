@@ -240,12 +240,12 @@ fn check_id(id: &str) -> Result<(), Stop> {
 
 /// Step 2's last check: a value the SDK parses to pick the call, when that
 /// needs no library, refused before upstream's writer opens the copy. Only
-/// the analysis lock's flag is checked here.
-fn check_value(edit: &FieldEdit) -> Result<(), Stop> {
+/// the analysis lock's flag is parsed here; it is given on to the call.
+fn check_value(edit: &FieldEdit) -> Result<Option<bool>, Stop> {
     if edit.field == EditField::AnalysisLock {
-        lock(&edit.value)?;
+        return lock(&edit.value).map(Some);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The upstream call a field goes through.
@@ -331,6 +331,29 @@ fn lock(value: &str) -> Result<bool, Stop> {
     }
 }
 
+/// Step 5, for the analysis lock: `Analysed` as stored, which upstream's
+/// call can lock or unlock without changing anything else. Its SQL keeps
+/// only bits 0 to 6 of the stored value (`& 127`) and sets or clears bit 7,
+/// so only NULL (read as 0) or a whole number 0 to 255 comes out as it went
+/// in but for bit 7. Any other value (above 255, negative, a real, text, a
+/// blob) would lose bits, a fraction or its type: refused, `invalid_value`,
+/// before the call. Gives the value as a number.
+fn lockable(id: &str, stored: &StoredColumn) -> Result<i64, Stop> {
+    match &stored.value {
+        None => Ok(0),
+        Some(FieldValue::Integer(n)) if (0..=255).contains(n) => Ok(*n),
+        other => Err(refuse(
+            EditRefusalReason::InvalidValue,
+            format!(
+                "the track {id} stores Analysed as {}: upstream's analysis lock call keeps only \
+                 its bits 0 to 6 and sets or clears bit 7, so it would change more than the \
+                 lock; only NULL or a whole number 0 to 255 can be locked or unlocked",
+                show(other.as_ref())
+            ),
+        )),
+    }
+}
+
 /// Whether upstream's refusal `message`, from `field`'s call, is its
 /// refusal of the value: the pinned messages, each only for the fields
 /// whose call gives it. Upstream makes these before it writes anything.
@@ -359,8 +382,9 @@ fn wrote((_, track_edit): (Changed, TrackEdit)) -> bool {
 /// update counter's), so it is `failed`, `internal`, with
 /// `library_changed: true`. The lock's own refusal ("Track no longer
 /// exists", made inside its transaction before the commit) is one of them:
-/// it can follow step 4's lookup only through another writer.
-fn call(writer: &mut Writer, id: &str, edit: &FieldEdit) -> Result<bool, Stop> {
+/// it can follow step 4's lookup only through another writer. `lock` is the
+/// analysis lock's flag as step 2 parsed it.
+fn call(writer: &mut Writer, id: &str, edit: &FieldEdit, lock: Option<bool>) -> Result<bool, Stop> {
     let value = edit.value.as_str();
     let what = format!("editing the {}", edit.field);
     let result = match upstream_call(edit.field) {
@@ -379,7 +403,13 @@ fn call(writer: &mut Writer, id: &str, edit: &FieldEdit) -> Result<bool, Stop> {
             guard(&what, || writer.set_comment_with_undo(id, value).map(wrote))
         }
         UpstreamCall::AnalysisLock => {
-            let on = lock(value)?;
+            let Some(on) = lock else {
+                return Err(fail(
+                    ErrorKind::Internal,
+                    "the analysis lock's flag was not parsed before the call",
+                    false,
+                ));
+            };
             guard(&what, || writer.set_analysis_lock(id, on).map(|()| true))
         }
     };
@@ -504,8 +534,8 @@ fn shown_in_session(
 }
 
 /// What an analysis lock edit's read-back checks beyond the others': the
-/// flag asked for, and `Analysed` as the library reads read it before the
-/// call.
+/// flag asked for, and `Analysed` before the call (NULL or 0 to 255, as
+/// `lockable` takes it; the library reads read it alike).
 #[derive(Debug, Clone, Copy)]
 struct LockAsked {
     on: bool,
@@ -550,11 +580,13 @@ fn read_shown(
 }
 
 /// Steps 3 to 8: everything that writes, and what the writer's session
-/// reads around it.
+/// reads around it. `lock` is the analysis lock's flag as step 2 parsed it
+/// (`None` for every other field).
 fn write(
     master_db: &Path,
     id: &str,
     edit: &FieldEdit,
+    lock: Option<bool>,
     passphrase: Option<&String>,
 ) -> Result<Written, Stop> {
     // Step 3.
@@ -607,18 +639,16 @@ fn write(
     .unwrap_or_default();
     let stored_before = read::stored_column(writer.library(), id, edit.field.column())
         .map_err(|e| fail_library(&e, false))?;
-    let asked = if edit.field == EditField::AnalysisLock {
-        Some(LockAsked {
-            on: lock(&edit.value)?,
-            analysed_before: read::analysed(writer.library(), id)
-                .map_err(|e| fail_library(&e, false))?,
-        })
-    } else {
-        None
+    let asked = match lock {
+        Some(on) => Some(LockAsked {
+            on,
+            analysed_before: lockable(id, &stored_before)?,
+        }),
+        None => None,
     };
 
     // Step 6. From here on the library may have changed.
-    let row_written = call(&mut writer, id, edit)?;
+    let row_written = call(&mut writer, id, edit, lock)?;
 
     // Step 7.
     let (_, after) = read_shown(&writer, id, edit.field, true)?;
@@ -734,9 +764,9 @@ fn usn(column: &StoredColumn) -> Option<i64> {
 }
 
 /// The analysis lock's read-back, on the reopened copy: bit 7 of `Analysed`
-/// as asked, bits 0 to 6 as they were (upstream keeps them), and the row
-/// written, its `rb_local_usn` above the one before, also when the lock
-/// did not change (upstream writes the row either way).
+/// as asked, every other bit as it was, and the row written, its
+/// `rb_local_usn` above the one before, also when the lock did not change
+/// (upstream writes the row either way).
 fn lock_read_back(
     copy: &LibraryCopy,
     id: &str,
@@ -753,10 +783,10 @@ fn lock_read_back(
             if asked.on { "on" } else { "off" },
         )));
     }
-    let others = ANALYSIS_LOCK - 1;
-    if analysed & others != asked.analysed_before & others {
+    if analysed & !ANALYSIS_LOCK != asked.analysed_before & !ANALYSIS_LOCK {
         return Err(broken(format!(
-            "the read-back of {id} has Analysed {analysed}, from {}: bits 0 to 6 moved",
+            "the read-back of {id} has Analysed {analysed}, from {}: a bit other than bit 7 \
+             moved",
             asked.analysed_before
         )));
     }
@@ -787,8 +817,8 @@ fn run(
 ) -> Result<Edited, Stop> {
     let mut found = check_target(master_db, checks)?;
     check_id(id)?;
-    check_value(edit)?;
-    let written = write(master_db, id, edit, options.passphrase.as_ref())?;
+    let lock = check_value(edit)?;
+    let written = write(master_db, id, edit, lock, options.passphrase.as_ref())?;
     let (local_path, mapped, left) = read_back(master_db, id, edit.field, options, &written)?;
     found.merge(WriteChecks {
         sidecars: left,
@@ -946,8 +976,18 @@ mod tests {
             value: value.into(),
         };
         assert!(check_value(&edit(EditField::AnalysisLock, "yes")).is_err());
-        assert!(check_value(&edit(EditField::AnalysisLock, "1")).is_ok());
-        assert!(check_value(&edit(EditField::Rating, "abc")).is_ok());
+        assert_eq!(
+            check_value(&edit(EditField::AnalysisLock, " 1 ")).ok(),
+            Some(Some(true))
+        );
+        assert_eq!(
+            check_value(&edit(EditField::AnalysisLock, "")).ok(),
+            Some(Some(false))
+        );
+        assert_eq!(
+            check_value(&edit(EditField::Rating, "abc")).ok(),
+            Some(None)
+        );
     }
 
     /// Only an id in its own decimal spelling is taken: the library reads
@@ -1098,7 +1138,7 @@ mod tests {
         let options = granted();
         let edit = genre("Injected");
         check_target(&master, &plain()).unwrap();
-        let written = write(&master, "10000", &edit, options.passphrase.as_ref()).unwrap();
+        let written = write(&master, "10000", &edit, None, options.passphrase.as_ref()).unwrap();
         assert!(written.changed);
 
         let journal = master.with_file_name("master.db-journal");
@@ -1159,10 +1199,12 @@ mod tests {
         assert!(read_back(&master, "10000", edit.field, &options, &written).is_ok());
     }
 
-    /// The analysis lock's read-back: a lock not as asked, bits 0 to 6 that
-    /// moved, and a row not written (its `rb_local_usn` not above the one
-    /// before) are each `failed`, `internal`, `library_changed: true`. The
-    /// fixture track 10001 stores `Analysed` 105, unlocked.
+    /// The analysis lock's read-back: a lock not as asked, a bit other than
+    /// bit 7 that moved, and a row not written (its `rb_local_usn` not above
+    /// the one before) are each `failed`, `internal`, `library_changed:
+    /// true`. A row whose `rb_local_usn` was NULL before is written when it
+    /// has one after. The fixture track 10001 stores `Analysed` 105,
+    /// unlocked.
     #[test]
     fn the_lock_read_back_checks_the_bit_the_other_bits_and_the_row() {
         let (_dir, master) = library();
@@ -1172,7 +1214,14 @@ mod tests {
             value: "1".into(),
         };
         check_target(&master, &plain()).unwrap();
-        let written = write(&master, "10001", &edit, options.passphrase.as_ref()).unwrap();
+        let written = write(
+            &master,
+            "10001",
+            &edit,
+            Some(true),
+            options.passphrase.as_ref(),
+        )
+        .unwrap();
         assert!(written.changed);
         assert_eq!(written.before, Some(FieldValue::Integer(0)));
         assert_eq!(written.after, Some(FieldValue::Integer(1)));
@@ -1211,7 +1260,18 @@ mod tests {
                 }),
                 ..written.clone()
             },
-            "bits 0 to 6 moved",
+            "a bit other than bit 7 moved",
+        );
+        // 105 + 256: bit 8 is checked too, not only bits 0 to 6.
+        fails(
+            &Written {
+                lock: Some(LockAsked {
+                    analysed_before: 361,
+                    ..asked
+                }),
+                ..written.clone()
+            },
+            "a bit other than bit 7 moved",
         );
         fails(
             &Written {
@@ -1220,6 +1280,50 @@ mod tests {
             },
             "upstream writes the row on every analysis lock edit",
         );
+        let no_usn_before = Written {
+            stored_before: StoredColumn {
+                rb_local_usn: None,
+                ..written.stored_before.clone()
+            },
+            ..written.clone()
+        };
+        assert!(read_back(&master, "10001", edit.field, &options, &no_usn_before).is_ok());
+    }
+
+    /// Only NULL (read as 0) or a whole number 0 to 255 can be locked:
+    /// anything else is `invalid_value`, naming the stored value.
+    #[test]
+    fn only_null_or_a_byte_can_be_locked() {
+        let stored = |value| StoredColumn {
+            value,
+            rb_local_usn: Some("7".into()),
+            updated_at: None,
+        };
+        assert_eq!(lockable("1", &stored(None)).ok(), Some(0));
+        for n in [0, 1, 105, 128, 233, 255] {
+            assert_eq!(
+                lockable("1", &stored(Some(FieldValue::Integer(n)))).ok(),
+                Some(n)
+            );
+        }
+        for (value, shown) in [
+            (FieldValue::Integer(256), "as 256:"),
+            (FieldValue::Integer(-128), "as -128:"),
+            (FieldValue::Integer(384), "as 384:"),
+            (FieldValue::Text("105.5".into()), "as `105.5`:"),
+            (FieldValue::Text("105".into()), "as `105`:"),
+        ] {
+            let Err(Stop::Refused { reason, message }) = lockable("10001", &stored(Some(value)))
+            else {
+                panic!("{shown} taken");
+            };
+            assert_eq!(reason, EditRefusalReason::InvalidValue);
+            assert!(
+                message.starts_with(&format!("the track 10001 stores Analysed {shown}")),
+                "{message}"
+            );
+            assert!(message.contains("keeps only its bits 0 to 6"), "{message}");
+        }
     }
 
     /// A process check that panics fails the edit closed, with or without
