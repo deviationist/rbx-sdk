@@ -174,7 +174,10 @@ reason `app_running`; `not_at_rest` keeps its name and narrows with the
 listing. The edit version stays 1. The library surface then gained
 `color_id` on the track summary, and so on the track details: an additive
 field that a summary written before it reads as 0. The library version
-stays 1.
+stays 1. It then gained the My Tag catalog (`LibraryCopy::my_tags`: the
+My Tag category and the My Tag, new types) and `my_tags` on the track
+details (an additive field that details written before it read as an empty
+list). The library version stays 1.
 
 ## Tags
 
@@ -275,20 +278,23 @@ are in `library.md`.
 | track page | `total` (before offset and limit), `tracks` (track summaries) |
 | track summary | `schema_version`, `id`, `position` (the list's `#` column), `title`, `artist`, `album`, `genre`, `label`, `key`, `bpm`, `bpm_x100`, `duration_sec`, `rating`, `color` (name), `color_id` (an integer, 0 to 8: the id of the colour `color` names, the value an edit of `color` takes; 0 for none), `date_added`, `file_type` (a tag `format`), `file_size`, `file_name` (as stored), `library_path` (as the library resolves it on this machine), `local_path` (`library_path` through the path map), `mapped` (boolean, **absent** unless a path map is set: whether a pair matched `library_path`; also absent for a track whose library path is empty), `analysis` |
 | `analysis` | `analyzed`, `locked`, `has_analysis_file` (booleans) |
-| track details | every summary field, flattened in, then `album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`, `mix_name`, `comment`, `message`, `year`, `release_date`, `track_number`, `disc_number`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `play_count`, `date_created`, `cues`, `playlists` |
+| track details | every summary field, flattened in, then `album_artist`, `original_artist`, `composer`, `remixer`, `lyricist`, `mix_name`, `comment`, `message`, `year`, `release_date`, `track_number`, `disc_number`, `bitrate_kbps`, `sample_rate`, `bit_depth`, `play_count`, `date_created`, `cues`, `playlists`, `my_tags` (My Tag references, in the catalog's order; `[]` for none) |
 | `cues` | `hot_cues`, `hot_letters` (`ABD`), `memory_cues`, `loops`, `active_loop` |
 | playlist reference | `id`, `name`, `path` (names from the root) |
+| My Tag reference | `id` (the tag's, as stored), `name` (the tag's), `category` (its category's name) |
 | playlist node | `schema_version`, `id`, `parent_id` (`null` at the root), `name`, `kind` (`folder` \| `playlist` \| `smart`), `path` (names from the root, this one last), `position` (among its siblings), `track_count` (a folder: descendants, once each; a smart playlist: what its rule admits now), `track_ids` (**absent** unless asked for; in list order) |
 | track outcome | `status` `found` (the track details) or `failed` (`schema_version`, `id`, `error`) |
 | colour choice | `id` (an integer, 0 to 8: 0 is No Color), `name` (the colour's name as a track's `color` gives it; `null` for 0). `LibraryCopy::colors` gives a list of them, 0 first |
+| My Tag category | `schema_version`, `id` (as stored), `name` (as stored; `""` for none), `tags` (My Tags, in their order; `[]` for none). `LibraryCopy::my_tags` gives a list of them, in their order |
+| My Tag | `id` (as stored: what names the tag), `name` (as stored; `""` for none). Two tags can share a name, also in one category |
 
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
 absent, with two exceptions: `track_ids` (there only when asked for) and
 `mapped` (there only when a path map is set, and the track has a path).
 `mapped` is absent rather than `null` so that output without a path map
-has the keys SDK `0.2.0` wrote, plus `color_id` (added since). Both are
-optional fields, so the version stays 1. Smart-playlist members depend on
-today's date.
+has the keys SDK `0.2.0` wrote, plus `color_id` and, on the details,
+`my_tags` (added since). Both are optional fields, so the version stays 1.
+Smart-playlist members depend on today's date.
 
 ```json
 { "status": "found", "schema_version": 1, "id": "10000", "position": 1,
@@ -299,11 +305,20 @@ today's date.
   "analysis": { "analyzed": true, "locked": false, "has_analysis_file": true },
   "cues": { "hot_cues": 3, "hot_letters": "ABD", "memory_cues": 1, "loops": 1,
             "active_loop": true },
-  "playlists": [{ "id": "900002", "name": "Warm-up", "path": ["Sets", "Warm-up"] }] }
+  "playlists": [{ "id": "900002", "name": "Warm-up", "path": ["Sets", "Warm-up"] }],
+  "my_tags": [{ "id": "71", "name": "Peak", "category": "Situation" }] }
 ```
 
 (Abridged: a real outcome carries every field in the table. Read without a
 path map, the same track has no `mapped` key.)
+
+The My Tag catalog, one category with two tags of one name:
+
+```json
+[{ "schema_version": 1, "id": "1", "name": "Situation",
+   "tags": [{ "id": "71", "name": "Peak" }, { "id": "67", "name": "Warm-up" },
+            { "id": "72", "name": "Peak" }] }]
+```
 
 ### Lookup by local path
 

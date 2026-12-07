@@ -23,7 +23,8 @@
 //! For an edit form and a file picker it gives the lists the edits accept:
 //! the library's key names (`LibraryCopy::key_names`) and colours
 //! (`LibraryCopy::colors`), and whether `add_track` imports a file's format
-//! (`is_importable`).
+//! (`is_importable`). And the My Tag catalog (`LibraryCopy::my_tags`), which
+//! also names the tags each track's details carry (`TrackDetails::my_tags`).
 //!
 //! Feature `rekordbox`. The JSON shape is `docs/json-shape.md` (*Library*),
 //! the rules are `docs/library.md`. The module tree and the re-exports below
@@ -47,6 +48,7 @@ mod importable;
 mod in_use;
 mod lookup;
 mod model;
+mod my_tags;
 mod open;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use open::{detect_installed, refuse_installed};
@@ -73,8 +75,8 @@ pub use in_use::{library_in_use, write_checks};
 pub use model::{
     AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck,
     LibraryInfo, LibraryOptions, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome,
-    LookupFailure, PairReport, PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode,
-    PlaylistRef, RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath,
-    TrackSummary, UnmappedPrefix, WriteChecks,
+    LookupFailure, MyTag, MyTagCategory, MyTagRef, PairReport, PathCheckOptions, PathReport,
+    PathState, PlaylistKind, PlaylistNode, PlaylistRef, RunningApp, SharedLocalPath, TrackDetails,
+    TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix, WriteChecks,
 };
 pub use query::{SearchField, SortKey, TrackQuery, TrackSource};

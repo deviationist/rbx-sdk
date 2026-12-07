@@ -151,6 +151,13 @@ pub struct TrackDetails {
     pub date_created: Option<String>,
     pub cues: CueSummary,
     pub playlists: Vec<PlaylistRef>,
+    /// The track's My Tags, each once, in the order of the My Tag catalog
+    /// ([`LibraryCopy::my_tags`](super::LibraryCopy::my_tags)): by category,
+    /// then by tag. A tag the catalog does not list (deleted, or a row that
+    /// is not a tag under a live category) is left out. Empty for a track
+    /// with none. JSON written before the field existed reads it as empty.
+    #[serde(default)]
+    pub my_tags: Vec<MyTagRef>,
 }
 
 /// A track's cues, counted.
@@ -188,6 +195,42 @@ pub struct ColorChoice {
     /// ([`TrackSummary::color`]): the library's own, else rekordbox's stock
     /// one. `None` for 0, as a track with no colour shows none.
     pub name: Option<String>,
+}
+
+/// One category of the library's My Tag catalog
+/// ([`LibraryCopy::my_tags`](super::LibraryCopy::my_tags)), with its tags in
+/// their order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MyTagCategory {
+    pub schema_version: u32,
+    /// The category's `djmdMyTag.ID`, as stored.
+    pub id: String,
+    /// As stored; empty when the row has none. Two categories can share a
+    /// name (rekordbox names each unused one `Empty Category`).
+    pub name: String,
+    pub tags: Vec<MyTag>,
+}
+
+/// One tag of a My Tag category.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MyTag {
+    /// The tag's `djmdMyTag.ID`, as stored: what names it. Two tags can
+    /// share a name, also in one category; their ids tell them apart.
+    pub id: String,
+    /// As stored; empty when the row has none.
+    pub name: String,
+}
+
+/// A My Tag a track carries ([`TrackDetails::my_tags`]): the tag's id and
+/// name, and the name of its category, as the catalog gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MyTagRef {
+    pub id: String,
+    pub name: String,
+    pub category: String,
 }
 
 /// What a playlist-tree node is.

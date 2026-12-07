@@ -379,10 +379,19 @@ fn predates_color_id(base: &LibraryBaseline) -> bool {
         .any(|d| d.summary.color_id == 0 && d.summary.color.is_some())
 }
 
+/// Whether the baseline may have been written before the SDK gave a
+/// track's `my_tags`: no track of it has a My Tag. A file without the key
+/// reads every track's as empty, and nothing tells it from a baseline of a
+/// library with no tagged track.
+fn may_predate_my_tags(base: &LibraryBaseline) -> bool {
+    base.tracks.values().all(|d| d.my_tags.is_empty())
+}
+
 /// Everything that differs between the baseline and a fresh read. `info.source`
 /// and `info.provenance` are what produced the read, not what it says, so they
 /// are not compared. Nor is a track's `mapped`, nor its `color_id` against a
-/// baseline written before it (see `tracks` below).
+/// baseline written before it, nor its `my_tags` against a baseline with no
+/// My Tag (see `tracks` below).
 pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     let mut out = Vec::new();
     // Everything in `info` but what produced the read (`source`, `provenance`),
@@ -417,7 +426,12 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
     // both sides: such a file reads it as 0, which would report every
     // coloured track as CHANGED. The colour is then still compared, as
     // `color`.
+    // `my_tags` is compared too, but not against a baseline in which no
+    // track has a My Tag (`may_predate_my_tags`): a file written before the
+    // field reads every track's as empty, which would report every tagged
+    // track as CHANGED, and nothing tells it from a library with none.
     let without_color_id = predates_color_id(base);
+    let without_my_tags = may_predate_my_tags(base);
     let tracks = |m: &BTreeMap<String, TrackDetails>| -> BTreeMap<String, (String, Value)> {
         m.iter()
             .map(|(id, d)| {
@@ -426,6 +440,9 @@ pub fn diff(base: &LibraryBaseline, now: &Capture) -> Vec<FileChange> {
                     o.remove("mapped");
                     if without_color_id {
                         o.remove("color_id");
+                    }
+                    if without_my_tags {
+                        o.remove("my_tags");
                     }
                 }
                 (id.clone(), (d.summary.title.clone(), v))
@@ -896,6 +913,65 @@ mod tests {
                 ("track b (b)", "track.color"),
                 ("track b (b)", "track.color_id")
             ]
+        );
+    }
+
+    /// The library `day` reads with track b tagged Peak.
+    fn tagged() -> Capture {
+        let mut now = day(&[]);
+        now.tracks.get_mut("b").unwrap().my_tags = vec![rbx_sdk::MyTagRef {
+            id: "71".into(),
+            name: "Peak".into(),
+            category: "Situation".into(),
+        }];
+        now
+    }
+
+    /// A baseline written before `my_tags` reads every track's as empty;
+    /// the same library read now has its tags. That is no change, and a
+    /// change beside it still is.
+    #[test]
+    fn my_tags_are_not_compared_against_a_baseline_with_none() {
+        // The baseline comes from JSON without the key, as an old file does.
+        let mut value =
+            serde_json::to_value(document(tagged(), src(), &PathMap::default())).unwrap();
+        for d in value["tracks"].as_object_mut().unwrap().values_mut() {
+            d.as_object_mut().unwrap().remove("my_tags").unwrap();
+        }
+        let base: LibraryBaseline = serde_json::from_value(value).unwrap();
+        assert!(may_predate_my_tags(&base));
+        assert!(
+            diff(&base, &tagged()).is_empty(),
+            "{:?}",
+            diff(&base, &tagged())
+        );
+        let mut retimed = tagged();
+        retimed.tracks.get_mut("b").unwrap().summary.bpm_x100 = Some(12_900);
+        assert_eq!(
+            fields(&diff(&base, &retimed)),
+            [("track b (b)", "track.bpm_x100")]
+        );
+    }
+
+    /// A baseline with a tagged track is compared on `my_tags`: a tag lost,
+    /// gained or named otherwise is a change.
+    #[test]
+    fn my_tags_are_compared_against_a_baseline_with_a_tag() {
+        let base = document(tagged(), src(), &PathMap::default());
+        assert!(!may_predate_my_tags(&base));
+        assert!(diff(&base, &tagged()).is_empty());
+
+        let mut untagged = tagged();
+        untagged.tracks.get_mut("b").unwrap().my_tags.clear();
+        assert_eq!(
+            fields(&diff(&base, &untagged)),
+            [("track b (b)", "track.my_tags")]
+        );
+        let mut renamed = tagged();
+        renamed.tracks.get_mut("b").unwrap().my_tags[0].name = "Warm-up".into();
+        assert_eq!(
+            fields(&diff(&base, &renamed)),
+            [("track b (b)", "track.my_tags")]
         );
     }
 
