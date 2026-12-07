@@ -1,9 +1,10 @@
 //! `edit_track` on fixture libraries: every field written and read back,
-//! the same value again, each empty value, lookup rows, keys, the refusals
-//! (each leaving the copy's bytes as they were), the target guards and the
-//! library in use, the path map, and what an edit may change. After every
-//! write the copy is reopened and `quick_check` passes. Feature `write`;
-//! every library is generated in a temp folder.
+//! the same value again, each empty value, lookup rows, keys, the analysis
+//! lock (written again when it holds), the refusals (each leaving the copy's
+//! bytes as they were), the target guards and the library in use, the path
+//! map, and what an edit may change. After every write the copy is reopened
+//! and `quick_check` passes. Feature `write`; every library is generated in
+//! a temp folder.
 #![cfg(feature = "write")]
 #![allow(
     clippy::unwrap_used,
@@ -21,10 +22,10 @@ use edit_common::{
     edit_granted, edit_refused, edit_track, edited, library, lookup_id, rows_by_id, set,
     tables_but, Lib,
 };
-use rbx_sdk::testing::{fixture_sql, LibrarySpec};
+use rbx_sdk::testing::{fixture_sql, with_apps_running, LibrarySpec};
 use rbx_sdk::{
-    EditField, EditRefusalReason, FieldValue, LibraryCopy, TrackQuery, TrackSummary,
-    EDIT_SCHEMA_VERSION,
+    EditField, EditRefusalReason, EditTrackOptions, FieldValue, LibraryCopy, RunningApp,
+    TrackQuery, TrackSummary, EDIT_SCHEMA_VERSION,
 };
 
 /// "Deep Current": Alpha, Dawn, House, Lab One, 8A, one star, Pink, track 2,
@@ -78,6 +79,33 @@ fn details_json(copy: &LibraryCopy) -> serde_json::Map<String, serde_json::Value
         serde_json::Value::Object(map) => map,
         other => panic!("the details are not an object: {other}"),
     }
+}
+
+/// What the details show for `field`: the key of its name, or for the
+/// analysis lock `analysis.locked`, as the edit gives it (`1` or `0`).
+fn detail(
+    details: &serde_json::Map<String, serde_json::Value>,
+    field: EditField,
+) -> Option<serde_json::Value> {
+    if field == EditField::AnalysisLock {
+        let locked = details.get("analysis")?.get("locked")?.as_bool()?;
+        return Some(serde_json::Value::from(i64::from(locked)));
+    }
+    details.get(field.as_str()).cloned()
+}
+
+/// A row's `rb_local_usn`, as a number.
+fn usn(row: &BTreeMap<String, Option<String>>) -> i64 {
+    row["rb_local_usn"].as_deref().unwrap().parse().unwrap()
+}
+
+/// `agentRegistry.localUpdateCount`.
+fn counter(copy: &LibraryCopy) -> i64 {
+    rows_by_id_any(copy, "agentRegistry", "registry_id")["localUpdateCount"]["int_1"]
+        .as_deref()
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 fn live_rows(copy: &LibraryCopy, table: &str) -> usize {
@@ -170,6 +198,8 @@ fn every_field_is_written_and_read_back() {
             text("A comment"),
             text("A comment"),
         ),
+        // `Analysed` 105: bit 7 set, the other bits kept.
+        (EditField::AnalysisLock, "1", int(0), int(1), int(233)),
         // Last: every outcome above names the title before the edit.
         (
             EditField::Title,
@@ -196,15 +226,16 @@ fn every_field_is_written_and_read_back() {
         let copy = still_opens(&lib);
         let now = row(&copy, TRACK);
         // The field's name is a key of the track details, holding what
-        // `before` and `after` show (`docs/json-shape.md`, *Edit outcome*).
+        // `before` and `after` show; the analysis lock's is
+        // `analysis.locked` (`docs/json-shape.md`, *Edit outcome*).
         assert_eq!(
-            details_before.get(field.as_str()),
-            Some(&serde_json::to_value(&e.before).unwrap()),
+            detail(&details_before, field),
+            Some(serde_json::to_value(&e.before).unwrap()),
             "{field}: details before"
         );
         assert_eq!(
-            details_json(&copy).get(field.as_str()),
-            Some(&serde_json::to_value(&e.after).unwrap()),
+            detail(&details_json(&copy), field),
+            Some(serde_json::to_value(&e.after).unwrap()),
             "{field}: details after"
         );
         assert_eq!(e.schema_version, EDIT_SCHEMA_VERSION);
@@ -262,10 +293,13 @@ fn every_field_is_written_and_read_back() {
     assert_eq!(details.summary.rating, 4);
     assert_eq!(details.year, Some(1999));
     assert_eq!(details.composer.as_deref(), Some("Composer X"));
+    assert!(details.summary.analysis.locked);
 }
 
 /// The value the track already shows: `changed: false`, and the library's
 /// tables, the row's `rb_local_usn` and `updated_at` included, as they were.
+/// Not the analysis lock, which upstream writes either way
+/// (`the_analysis_lock_is_set_and_cleared_and_always_written`).
 #[test]
 fn the_same_value_again_writes_nothing() {
     let lib = library(&LibrarySpec::default());
@@ -458,7 +492,7 @@ fn refusals_change_nothing() {
     let lib = library(&LibrarySpec::default());
     let options = edit_granted(None);
     let before = lib.state();
-    let cases: [(&str, EditField, &str, EditRefusalReason, &str); 16] = [
+    let cases: [(&str, EditField, &str, EditRefusalReason, &str); 19] = [
         (
             TRACK,
             EditField::Year,
@@ -535,6 +569,28 @@ fn refusals_change_nothing() {
             "00",
             EditRefusalReason::InvalidValue,
             "is not a colour",
+        ),
+        (
+            TRACK,
+            EditField::AnalysisLock,
+            "2",
+            EditRefusalReason::InvalidValue,
+            "`2` is not an analysis lock: 1 locks, 0 or empty unlocks",
+        ),
+        (
+            TRACK,
+            EditField::AnalysisLock,
+            "yes",
+            EditRefusalReason::InvalidValue,
+            "is not an analysis lock",
+        ),
+        // The lock's value is checked before the writer looks the id up.
+        (
+            "424242",
+            EditField::AnalysisLock,
+            "true",
+            EditRefusalReason::InvalidValue,
+            "is not an analysis lock",
         ),
         (
             "424242",
@@ -1124,6 +1180,7 @@ fn only_what_an_edit_may_change_changes() {
         (EditField::Key, "Gm", None),
         (EditField::Rating, "5", None),
         (EditField::Comment, "words", None),
+        (EditField::AnalysisLock, "1", None),
     ] {
         let start = lib.copy();
         let content = rows_by_id(&start, "djmdContent");
@@ -1234,4 +1291,191 @@ fn rekordbox_files_and_other_sidecar_files_do_not_refuse() {
             "{name}"
         );
     }
+}
+
+/// The analysis lock (`analysis_lock`): bit 7 of `Analysed`, set and cleared
+/// on a track whose other bits are set (105: kept), shown as the reads'
+/// `analysis.locked` (1 or 0) and stored as `Analysed`. The value it
+/// already has is `changed: false`, and the row is still written: its
+/// `rb_local_usn` moves and the counter with it, as upstream writes it
+/// either way. Nothing else changes: the other rows and tables, the row's
+/// other columns.
+#[test]
+fn the_analysis_lock_is_set_and_cleared_and_always_written() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    assert_eq!(row(&lib.copy(), TRACK)["Analysed"].as_deref(), Some("105"));
+    let skip = ["djmdContent", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    for (value, changed, before, after, stored) in [
+        ("1", true, 0, 1, 233),
+        (" 1 ", false, 1, 1, 233),
+        ("0", true, 1, 0, 105),
+        ("", false, 0, 0, 105),
+        (" 0 ", false, 0, 0, 105),
+    ] {
+        let start = lib.copy();
+        let content = rows_by_id(&start, "djmdContent");
+        let prior = content[TRACK].clone();
+        let counted = counter(&start);
+        let e = edited(edit_track(
+            &lib.master,
+            TRACK,
+            &set(EditField::AnalysisLock, value),
+            &options,
+        ));
+        assert_eq!(e.changed, changed, "{value:?}");
+        assert_eq!(e.field, EditField::AnalysisLock);
+        assert_eq!(e.column, "Analysed");
+        assert_eq!(e.value, value);
+        assert_eq!(e.before, int(before), "{value:?}");
+        assert_eq!(e.after, int(after), "{value:?}");
+        assert_eq!(
+            e.stored_before,
+            int(prior["Analysed"].as_deref().unwrap().parse().unwrap())
+        );
+        assert_eq!(e.stored_after, int(stored), "{value:?}");
+
+        let copy = still_opens(&lib);
+        let analysis = copy.track(TRACK).unwrap().summary.analysis;
+        assert_eq!(analysis.locked, after == 1, "{value:?}");
+        assert!(analysis.analyzed, "{value:?}");
+        let now = row(&copy, TRACK);
+        assert_eq!(now["Analysed"], Some(stored.to_string()), "{value:?}");
+        // Written every time: a new USN on the row, the counter at it.
+        assert!(usn(&now) > usn(&prior), "{value:?}: the row is written");
+        assert!(counter(&copy) > counted, "{value:?}");
+        assert_eq!(counter(&copy), usn(&now), "{value:?}");
+        // Only `Analysed` (when the lock changed) and the bookkeeping moved
+        // on the row (`updated_at` keeps its text within one clock tick).
+        let moved: Vec<&str> = now
+            .iter()
+            .filter(|(c, v)| prior[c.as_str()] != **v && c.as_str() != "updated_at")
+            .map(|(c, _)| c.as_str())
+            .collect();
+        let want: &[&str] = if changed {
+            &["Analysed", "rb_local_usn"]
+        } else {
+            &["rb_local_usn"]
+        };
+        assert_eq!(moved, want, "{value:?}");
+        for (id, r) in rows_by_id(&copy, "djmdContent") {
+            if id != TRACK {
+                assert_eq!(r, content[&id], "{value:?}: row {id}");
+            }
+        }
+        assert_eq!(tables_but(&copy, &skip), others, "{value:?}");
+    }
+}
+
+/// A track already locked (`Analysed` 128) asked to lock is `changed:
+/// false`, written again; a stored NULL is no lock (0): unlocking it stores
+/// 0, written, `changed: false`, and locking it stores 128.
+#[test]
+fn a_held_lock_and_a_null_analysed() {
+    let lib = library(&LibrarySpec::default());
+    let options = edit_granted(None);
+    let locked = "10003";
+    let prior = row(&lib.copy(), locked);
+    assert_eq!(prior["Analysed"].as_deref(), Some("128"));
+    let e = edited(edit_track(
+        &lib.master,
+        locked,
+        &set(EditField::AnalysisLock, "1"),
+        &options,
+    ));
+    assert!(!e.changed);
+    assert_eq!((e.before, e.after), (int(1), int(1)));
+    assert_eq!((e.stored_before, e.stored_after), (int(128), int(128)));
+    assert!(usn(&row(&still_opens(&lib), locked)) > usn(&prior));
+
+    let nulled = "10002";
+    fixture_sql(
+        &lib.master,
+        &format!("UPDATE djmdContent SET Analysed = NULL WHERE ID = '{nulled}';"),
+    )
+    .unwrap();
+    let prior = row(&lib.copy(), nulled);
+    assert_eq!(prior["Analysed"], None);
+    let e = edited(edit_track(
+        &lib.master,
+        nulled,
+        &set(EditField::AnalysisLock, "0"),
+        &options,
+    ));
+    assert!(!e.changed);
+    assert_eq!((e.before, e.after), (int(0), int(0)));
+    assert_eq!((e.stored_before, e.stored_after), (None, int(0)));
+    let copy = still_opens(&lib);
+    assert!(usn(&row(&copy, nulled)) > usn(&prior));
+    assert!(!copy.track(nulled).unwrap().summary.analysis.locked);
+    let e = edited(edit_track(
+        &lib.master,
+        nulled,
+        &set(EditField::AnalysisLock, "1"),
+        &options,
+    ));
+    assert!(e.changed);
+    assert_eq!(e.stored_after, int(128));
+    let analysis = still_opens(&lib).track(nulled).unwrap().summary.analysis;
+    assert!(analysis.locked);
+}
+
+/// The write checks hold for the analysis lock as for every field: the
+/// database's sidecar files beside the copy (`not_at_rest`) and a program
+/// running (`app_running`) refuse it with nothing written; with the
+/// override it is written and read back, and what the checks found is in
+/// `overridden_checks`.
+#[test]
+fn the_write_checks_hold_for_the_analysis_lock() {
+    let lib = library(&LibrarySpec::default());
+    let lock = set(EditField::AnalysisLock, "1");
+    let sidecars = ["master.db-shm", "master.db-wal"];
+    let agent = [RunningApp::RekordboxAgent];
+    for name in sidecars {
+        fs::write(lib.folder().join(name), b"").unwrap();
+    }
+    let before = lib.state();
+    let r = edit_refused(edit_track(&lib.master, TRACK, &lock, &edit_granted(None)));
+    assert_eq!(r.reason, EditRefusalReason::NotAtRest, "{}", r.message);
+    let r = edit_refused(with_apps_running(&agent, || {
+        rbx_sdk::edit_track(&lib.master, TRACK, &lock, &edit_granted(None))
+    }));
+    assert_eq!(r.reason, EditRefusalReason::NotAtRest, "{}", r.message);
+    assert_eq!(lib.state(), before, "nothing written");
+    for name in sidecars {
+        fs::remove_file(lib.folder().join(name)).unwrap();
+    }
+    let before = lib.state();
+    let r = edit_refused(with_apps_running(&agent, || {
+        rbx_sdk::edit_track(&lib.master, TRACK, &lock, &edit_granted(None))
+    }));
+    assert_eq!(r.reason, EditRefusalReason::AppRunning, "{}", r.message);
+    assert_eq!(lib.state(), before, "nothing written");
+
+    for name in sidecars {
+        fs::write(lib.folder().join(name), b"").unwrap();
+    }
+    let overriding = EditTrackOptions {
+        override_write_checks: true,
+        ..edit_granted(None)
+    };
+    let e = edited(with_apps_running(&agent, || {
+        rbx_sdk::edit_track(&lib.master, TRACK, &lock, &overriding)
+    }));
+    assert!(e.changed);
+    let found = e.overridden_checks.expect("the checks found something");
+    assert_eq!(found.sidecars, sidecars);
+    assert_eq!(found.apps_running, agent);
+    for name in sidecars {
+        fs::remove_file(lib.folder().join(name)).unwrap();
+    }
+    assert!(
+        still_opens(&lib)
+            .track(TRACK)
+            .unwrap()
+            .summary
+            .analysis
+            .locked
+    );
 }

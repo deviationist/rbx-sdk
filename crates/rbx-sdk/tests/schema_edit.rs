@@ -175,6 +175,23 @@ fn edited_unchanged() -> Edited {
     }
 }
 
+/// The analysis lock asked for on a track that already has it: the lock as
+/// `analysis.locked` shows it (1), `Analysed` as stored, `changed: false`,
+/// though upstream wrote the row again.
+fn edited_analysis_lock() -> Edited {
+    Edited {
+        field: EditField::AnalysisLock,
+        value: "1".into(),
+        column: "Analysed".into(),
+        changed: false,
+        before: Some(FieldValue::Integer(1)),
+        after: Some(FieldValue::Integer(1)),
+        stored_before: Some(FieldValue::Integer(233)),
+        stored_after: Some(FieldValue::Integer(233)),
+        ..edited_unchanged()
+    }
+}
+
 /// A key cleared: `null` shown and stored.
 fn edited_cleared() -> Edited {
     Edited {
@@ -309,6 +326,10 @@ fn built() -> Value {
         ("edited_mapped", EditOutcome::Edited(edited_mapped())),
         ("edited_unchanged", EditOutcome::Edited(edited_unchanged())),
         ("edited_cleared", EditOutcome::Edited(edited_cleared())),
+        (
+            "edited_analysis_lock",
+            EditOutcome::Edited(edited_analysis_lock()),
+        ),
         (
             "edited_overridden",
             EditOutcome::Edited(edited_overridden()),
@@ -614,9 +635,9 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 5 add outcomes, the row snapshot, the summary, 7 edit outcomes and 4
+    // 5 add outcomes, the row snapshot, the summary, 8 edit outcomes and 4
     // delete outcomes.
-    assert_eq!(found, 18);
+    assert_eq!(found, 19);
 }
 
 /// A field name that is not an edit field parses to nothing; `mapped`

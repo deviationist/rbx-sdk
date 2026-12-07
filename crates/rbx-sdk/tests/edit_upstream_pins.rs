@@ -4,7 +4,9 @@
 //! a tag's import makes, the layout `author_with_rekordbox_waves` gives and
 //! what `share_tree_ppth` names; the column each field edit writes, the
 //! skip of a track that already shows the value, the empty values, the key
-//! lookup and the refusals before any write; the rows `delete_tracks`
+//! lookup and the refusals before any write; that `set_analysis_lock`
+//! keeps the other bits and writes the row even when the lock holds; the
+//! rows `delete_tracks`
 //! changes, its renumbering, and what it passes over. A change upstream
 //! fails here, loudly, before it reaches an add, an edit or a delete. The
 //! nightly canary runs it with `write` against each candidate. Feature
@@ -22,7 +24,7 @@ use edit_common::{
 };
 use rbl_db::write::{TrackEdit, TrackField};
 use rbx_sdk::testing::id3_raw::{mp3_with_tag, Tag};
-use rbx_sdk::testing::{LibrarySpec, FIXTURE_PASSPHRASE};
+use rbx_sdk::testing::{fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::EditField;
 
 fn writer(lib: &Lib) -> rbl_db::write::Writer {
@@ -598,6 +600,64 @@ fn the_refusals_come_before_any_write() {
     assert!(!w.has_track("424242").unwrap());
     assert!(!w.has_track(" 10001").unwrap());
     assert!(!w.has_track("").unwrap());
+}
+
+/// `set_analysis_lock`, the call an analysis lock edit makes: one
+/// transaction that sets or clears bit 7 of `Analysed` and keeps bits 0 to
+/// 6 (105 locks to 233 and unlocks to 105; NULL is 0), and that writes the
+/// row's `rb_local_usn` and `updated_at` and moves the counter **also when
+/// the bit already holds the value**. It returns no edit, so the SDK tells
+/// `changed` from the bit before and after, and its read-back expects the
+/// row written. A track that is not live is refused, "Track no longer
+/// exists", with nothing written (the refusal is inside the transaction,
+/// before its commit).
+#[test]
+fn set_analysis_lock_keeps_the_other_bits_and_always_writes_the_row() {
+    let lib = library(&LibrarySpec::default());
+    let skip = ["djmdContent", "agentRegistry"];
+    let others = tables_but(&lib.copy(), &skip);
+    let usn = |r: &BTreeMap<String, Option<String>>| -> i64 {
+        r["rb_local_usn"].as_deref().unwrap().parse().unwrap()
+    };
+    assert_eq!(row(&lib, TRACK)["Analysed"].as_deref(), Some("105"));
+    for (on, analysed) in [(true, "233"), (true, "233"), (false, "105"), (false, "105")] {
+        let before = row(&lib, TRACK);
+        let counted = counter(&lib);
+        writer(&lib).set_analysis_lock(TRACK, on).unwrap();
+        let after = row(&lib, TRACK);
+        assert_eq!(after["Analysed"].as_deref(), Some(analysed), "{on}");
+        assert!(usn(&after) > usn(&before), "{on}: the row is written");
+        assert!(counter(&lib) > counted, "{on}");
+        assert_eq!(counter(&lib), usn(&after), "{on}");
+        let mut columns = moved(&before, &after);
+        columns.retain(|c| c != "updated_at");
+        let want: &[&str] = if before["Analysed"] == after["Analysed"] {
+            &["rb_local_usn"]
+        } else {
+            &["Analysed", "rb_local_usn"]
+        };
+        assert_eq!(columns, want, "{on}");
+    }
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdContent SET Analysed = NULL WHERE ID = '10002';",
+    )
+    .unwrap();
+    writer(&lib).set_analysis_lock("10002", false).unwrap();
+    assert_eq!(row(&lib, "10002")["Analysed"].as_deref(), Some("0"));
+    writer(&lib).set_analysis_lock("10002", true).unwrap();
+    assert_eq!(row(&lib, "10002")["Analysed"].as_deref(), Some("128"));
+    assert_eq!(tables_but(&lib.copy(), &skip), others);
+
+    let all = tables_but(&lib.copy(), &[]);
+    for id in ["424242", " 10001", ""] {
+        let Err(rbl_db::DbError::WriteRefused(message)) = writer(&lib).set_analysis_lock(id, true)
+        else {
+            panic!("{id:?} not refused");
+        };
+        assert_eq!(message, "Track no longer exists", "{id:?}");
+        assert_eq!(tables_but(&lib.copy(), &[]), all, "{id:?}");
+    }
 }
 
 /// `agentRegistry.localUpdateCount`.

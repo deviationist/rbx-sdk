@@ -9,14 +9,17 @@
 //! (`messages_are_upstreams`); any other refusal is a failure.
 //!
 //! Every write is upstream's: `Writer::set_field_with_undo`,
-//! `set_rating_with_undo`, `set_color_with_undo` or `set_comment_with_undo`.
-//! The edit each returns is read for whether it is empty, then dropped: no
-//! Undo is kept. The SDK writes no SQL of its own here.
+//! `set_rating_with_undo`, `set_color_with_undo`, `set_comment_with_undo` or
+//! `set_analysis_lock`. The edit each `*_with_undo` call returns is read for
+//! whether it is empty, then dropped: no Undo is kept. `set_analysis_lock`
+//! returns no edit and writes the row whether or not the lock changes, so
+//! the lock's `changed` is its bit before and after. The SDK writes no SQL of
+//! its own here.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rbl_db::write::{TrackField, Writer};
+use rbl_db::write::{Changed, TrackEdit, TrackField, Writer};
 
 use super::model::{
     EditFailure, EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited,
@@ -30,7 +33,7 @@ use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
 use crate::library::model::{LibraryOptions, RunningApp, TrackDetails, WriteChecks};
 use crate::library::open::{self, guard};
-use crate::library::tracks::{color_id_stored, color_shown};
+use crate::library::tracks::{color_id_stored, color_shown, ANALYSIS_LOCK};
 use crate::version::EDIT_SCHEMA_VERSION;
 
 // Upstream's refusals of a value (`crates/rbl-db/src/write.rs`), the only
@@ -118,7 +121,9 @@ fn broken(message: impl Into<String>) -> Stop {
 /// (`not_found`, `invalid_value`): the file's bytes, not its content
 /// (`docs/library-edits.md`, *What a write with the override risks*). A
 /// track that already shows the value is not written (`changed: false`), as
-/// rekordbox leaves it. See `docs/library-edits.md`, *Editing a field*.
+/// rekordbox leaves it, but for the analysis lock: upstream writes its row
+/// either way, so `changed: false` there says the lock stayed, and the row's
+/// `rb_local_usn` moved. See `docs/library-edits.md`, *Editing a field*.
 #[must_use]
 pub fn edit_track(
     master_db: &Path,
@@ -233,6 +238,16 @@ fn check_id(id: &str) -> Result<(), Stop> {
     ))
 }
 
+/// Step 2's last check: a value the SDK parses to pick the call, when that
+/// needs no library, refused before upstream's writer opens the copy. Only
+/// the analysis lock's flag is checked here.
+fn check_value(edit: &FieldEdit) -> Result<(), Stop> {
+    if edit.field == EditField::AnalysisLock {
+        lock(&edit.value)?;
+    }
+    Ok(())
+}
+
 /// The upstream call a field goes through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UpstreamCall {
@@ -244,6 +259,8 @@ enum UpstreamCall {
     Color,
     /// `set_comment_with_undo`.
     Comment,
+    /// `set_analysis_lock`.
+    AnalysisLock,
 }
 
 /// The call upstream's app makes for `field`.
@@ -266,6 +283,7 @@ fn upstream_call(field: EditField) -> UpstreamCall {
         EditField::Rating => return UpstreamCall::Rating,
         EditField::Color => return UpstreamCall::Color,
         EditField::Comment => return UpstreamCall::Comment,
+        EditField::AnalysisLock => return UpstreamCall::AnalysisLock,
     })
 }
 
@@ -299,6 +317,20 @@ fn colour(value: &str) -> Result<Option<&str>, Stop> {
     }
 }
 
+/// The analysis lock's flag, for `set_analysis_lock`: `1` locks, `0` or
+/// empty unlocks (trimmed). Upstream's call takes a flag, so the SDK picks
+/// it, as it parses a rating; anything else is refused.
+fn lock(value: &str) -> Result<bool, Stop> {
+    match value.trim() {
+        "1" => Ok(true),
+        "" | "0" => Ok(false),
+        _ => Err(refuse(
+            EditRefusalReason::InvalidValue,
+            format!("`{value}` is not an analysis lock: 1 locks, 0 or empty unlocks"),
+        )),
+    }
+}
+
 /// Whether upstream's refusal `message`, from `field`'s call, is its
 /// refusal of the value: the pinned messages, each only for the fields
 /// whose call gives it. Upstream makes these before it writes anything.
@@ -313,28 +345,46 @@ fn refuses_the_value(field: EditField, message: &str) -> bool {
     }
 }
 
+/// Whether a `*_with_undo` call wrote the row: the edit it returned is not
+/// empty.
+#[allow(clippy::needless_pass_by_value)] // takes the call's result as it is
+fn wrote((_, track_edit): (Changed, TrackEdit)) -> bool {
+    !track_edit.is_empty()
+}
+
 /// Step 6: the upstream call. Gives whether upstream wrote the row (the
-/// edit it returned is not empty). Its refusal of the value (the pinned
-/// messages) is `invalid_value`, with its message. Any other refusal may
-/// come from inside its transaction (the update counter's), so it is
-/// `failed`, `internal`, with `library_changed: true`.
+/// edit it returned is not empty; `set_analysis_lock` always writes it).
+/// Its refusal of the value (the pinned messages) is `invalid_value`, with
+/// its message. Any other refusal may come from inside its transaction (the
+/// update counter's), so it is `failed`, `internal`, with
+/// `library_changed: true`. The lock's own refusal ("Track no longer
+/// exists", made inside its transaction before the commit) is one of them:
+/// it can follow step 4's lookup only through another writer.
 fn call(writer: &mut Writer, id: &str, edit: &FieldEdit) -> Result<bool, Stop> {
     let value = edit.value.as_str();
     let what = format!("editing the {}", edit.field);
     let result = match upstream_call(edit.field) {
-        UpstreamCall::Field(field) => guard(&what, || writer.set_field_with_undo(id, field, value)),
+        UpstreamCall::Field(field) => guard(&what, || {
+            writer.set_field_with_undo(id, field, value).map(wrote)
+        }),
         UpstreamCall::Rating => {
             let stars = stars(value)?;
-            guard(&what, || writer.set_rating_with_undo(id, stars))
+            guard(&what, || writer.set_rating_with_undo(id, stars).map(wrote))
         }
         UpstreamCall::Color => {
             let colour = colour(value)?;
-            guard(&what, || writer.set_color_with_undo(id, colour))
+            guard(&what, || writer.set_color_with_undo(id, colour).map(wrote))
         }
-        UpstreamCall::Comment => guard(&what, || writer.set_comment_with_undo(id, value)),
+        UpstreamCall::Comment => {
+            guard(&what, || writer.set_comment_with_undo(id, value).map(wrote))
+        }
+        UpstreamCall::AnalysisLock => {
+            let on = lock(value)?;
+            guard(&what, || writer.set_analysis_lock(id, on).map(|()| true))
+        }
     };
     match result.map_err(|e| fail_library(&e, true))? {
-        Ok((_, track_edit)) => Ok(!track_edit.is_empty()),
+        Ok(row_written) => Ok(row_written),
         Err(rbl_db::DbError::WriteRefused(message)) if refuses_the_value(edit.field, &message) => {
             let message = if edit.field == EditField::Key {
                 with_key_names(writer.library(), message)
@@ -395,15 +445,23 @@ fn shown(field: EditField, d: &TrackDetails) -> Option<FieldValue> {
         EditField::Rating => Some(FieldValue::Integer(i64::from(d.summary.rating))),
         EditField::Color => text(&d.summary.color),
         EditField::Comment => text(&d.comment),
+        EditField::AnalysisLock => Some(lock_shown(d.summary.analysis.locked)),
     }
+}
+
+/// The analysis lock as an outcome gives it: `analysis.locked` as `1` or
+/// `0`.
+fn lock_shown(locked: bool) -> FieldValue {
+    FieldValue::Integer(i64::from(locked))
 }
 
 /// The field as the SDK's track details would show it, from upstream's own
 /// details in the writer's session (the details are upstream's for these
 /// fields; the colour's stored id is read and named as the library reads
-/// do).
+/// do, and the analysis lock is read from `Analysed` as they read it).
 fn shown_in_session(
     lib: &rbl_db::Library,
+    id: &str,
     field: EditField,
     d: &rbl_db::details::TrackDetails,
 ) -> Result<Option<FieldValue>, LibraryError> {
@@ -441,7 +499,17 @@ fn shown_in_session(
             color_shown(&index, color_id_stored(&d.color)).map(FieldValue::Text)
         }
         EditField::Comment => some_text(&d.comment),
+        EditField::AnalysisLock => Some(lock_shown(read::analysed(lib, id)? & ANALYSIS_LOCK != 0)),
     })
+}
+
+/// What an analysis lock edit's read-back checks beyond the others': the
+/// flag asked for, and `Analysed` as the library reads read it before the
+/// call.
+#[derive(Debug, Clone, Copy)]
+struct LockAsked {
+    on: bool,
+    analysed_before: i64,
 }
 
 /// What the writer's session read around upstream's call.
@@ -454,6 +522,8 @@ struct Written {
     after: Option<FieldValue>,
     stored_before: StoredColumn,
     stored_after: StoredColumn,
+    /// For an analysis lock edit.
+    lock: Option<LockAsked>,
 }
 
 /// The track's details and the field as shown, in the writer's session.
@@ -474,7 +544,7 @@ fn read_shown(
                 library_changed,
             )
         })?;
-    let shown = shown_in_session(writer.library(), field, &details)
+    let shown = shown_in_session(writer.library(), id, field, &details)
         .map_err(|e| fail_library(&e, library_changed))?;
     Ok((details, shown))
 }
@@ -537,14 +607,30 @@ fn write(
     .unwrap_or_default();
     let stored_before = read::stored_column(writer.library(), id, edit.field.column())
         .map_err(|e| fail_library(&e, false))?;
+    let asked = if edit.field == EditField::AnalysisLock {
+        Some(LockAsked {
+            on: lock(&edit.value)?,
+            analysed_before: read::analysed(writer.library(), id)
+                .map_err(|e| fail_library(&e, false))?,
+        })
+    } else {
+        None
+    };
 
     // Step 6. From here on the library may have changed.
-    let changed = call(&mut writer, id, edit)?;
+    let row_written = call(&mut writer, id, edit)?;
 
     // Step 7.
     let (_, after) = read_shown(&writer, id, edit.field, true)?;
     let stored_after = read::stored_column(writer.library(), id, edit.field.column())
         .map_err(|e| fail_library(&e, true))?;
+    // Upstream's lock call writes the row either way and returns no edit:
+    // whether the lock changed is the lock before and after.
+    let changed = if asked.is_some() {
+        before != after
+    } else {
+        row_written
+    };
 
     // Step 8 (its check is the read-back's first).
     drop(writer);
@@ -556,6 +642,7 @@ fn write(
         after,
         stored_before,
         stored_after,
+        lock: asked,
     })
 }
 
@@ -572,8 +659,9 @@ fn show(value: Option<&FieldValue>) -> String {
 /// those left are recorded instead: a program that holds the file keeps its
 /// own after the writer closes), and the library still opens: a fresh
 /// private copy, `quick_check`, the details and the column as the writer's
-/// session left them. Gives the track's local path, whether the map
-/// matched, and the sidecar files left.
+/// session left them; the row not written when nothing changed, and for
+/// the analysis lock its own read-back (`lock_read_back`). Gives the
+/// track's local path, whether the map matched, and the sidecar files left.
 fn read_back(
     master_db: &Path,
     id: &str,
@@ -626,7 +714,9 @@ fn read_back(
             show(written.stored_after.value.as_ref())
         )));
     }
-    if !written.changed
+    if let Some(asked) = written.lock {
+        lock_read_back(&copy, id, asked, &written.stored_before, &stored)?;
+    } else if !written.changed
         && (stored.rb_local_usn != written.stored_before.rb_local_usn
             || stored.updated_at != written.stored_before.updated_at)
     {
@@ -636,6 +726,55 @@ fn read_back(
         )));
     }
     Ok((details.summary.local_path, details.summary.mapped, left))
+}
+
+/// A row's `rb_local_usn` as a number.
+fn usn(column: &StoredColumn) -> Option<i64> {
+    column.rb_local_usn.as_deref()?.trim().parse().ok()
+}
+
+/// The analysis lock's read-back, on the reopened copy: bit 7 of `Analysed`
+/// as asked, bits 0 to 6 as they were (upstream keeps them), and the row
+/// written, its `rb_local_usn` above the one before, also when the lock
+/// did not change (upstream writes the row either way).
+fn lock_read_back(
+    copy: &LibraryCopy,
+    id: &str,
+    asked: LockAsked,
+    before: &StoredColumn,
+    now: &StoredColumn,
+) -> Result<(), Stop> {
+    let analysed = read::analysed(&copy.db, id).map_err(|e| fail_library(&e, true))?;
+    let on = analysed & ANALYSIS_LOCK != 0;
+    if on != asked.on {
+        return Err(broken(format!(
+            "the read-back of {id} has the analysis lock {}, not {}",
+            if on { "on" } else { "off" },
+            if asked.on { "on" } else { "off" },
+        )));
+    }
+    let others = ANALYSIS_LOCK - 1;
+    if analysed & others != asked.analysed_before & others {
+        return Err(broken(format!(
+            "the read-back of {id} has Analysed {analysed}, from {}: bits 0 to 6 moved",
+            asked.analysed_before
+        )));
+    }
+    match (usn(before), usn(now)) {
+        (Some(was), Some(is)) if is > was => Ok(()),
+        (None, Some(_)) => Ok(()),
+        _ => Err(broken(format!(
+            "the read-back of {id} has rb_local_usn {}, not above {}: upstream writes the row \
+             on every analysis lock edit",
+            show_text(now.rb_local_usn.as_deref()),
+            show_text(before.rb_local_usn.as_deref()),
+        ))),
+    }
+}
+
+/// A stored text in a mismatch message.
+fn show_text(text: Option<&str>) -> String {
+    text.map_or_else(|| "NULL".to_string(), |t| format!("`{t}`"))
 }
 
 /// The whole edit, steps 2 to 10.
@@ -648,6 +787,7 @@ fn run(
 ) -> Result<Edited, Stop> {
     let mut found = check_target(master_db, checks)?;
     check_id(id)?;
+    check_value(edit)?;
     let written = write(master_db, id, edit, options.passphrase.as_ref())?;
     let (local_path, mapped, left) = read_back(master_db, id, edit.field, options, &written)?;
     found.merge(WriteChecks {
@@ -734,8 +874,8 @@ mod tests {
         assert_eq!(f.value, "Techno");
     }
 
-    /// Every field but rating, colour and comment goes through
-    /// `set_field_with_undo`, and to the upstream field of its name.
+    /// Every field but rating, colour, comment and the analysis lock goes
+    /// through `set_field_with_undo`, and to the upstream field of its name.
     #[test]
     fn each_field_picks_its_upstream_call() {
         for field in EditField::ALL {
@@ -743,6 +883,7 @@ mod tests {
                 EditField::Rating => UpstreamCall::Rating,
                 EditField::Color => UpstreamCall::Color,
                 EditField::Comment => UpstreamCall::Comment,
+                EditField::AnalysisLock => UpstreamCall::AnalysisLock,
                 _ => {
                     let wire = match field {
                         EditField::TrackNumber => "trackNumber",
@@ -786,6 +927,27 @@ mod tests {
                 })
             ));
         }
+        // The analysis lock: 1 locks, 0 or empty unlocks, trimmed.
+        assert_eq!(lock("1").ok(), Some(true));
+        assert_eq!(lock(" 1 ").ok(), Some(true));
+        for off in ["0", " 0", "", "  "] {
+            assert_eq!(lock(off).ok(), Some(false), "{off:?}");
+        }
+        for bad in ["2", "yes", "true", "on", "01", "1.0", "-1", "locked"] {
+            let Err(Stop::Refused { reason, message }) = lock(bad) else {
+                panic!("{bad:?} taken");
+            };
+            assert_eq!(reason, EditRefusalReason::InvalidValue);
+            assert!(message.contains("is not an analysis lock"), "{message}");
+        }
+        // Checked before the writer opens the copy: only the lock's value.
+        let edit = |field, value: &str| FieldEdit {
+            field,
+            value: value.into(),
+        };
+        assert!(check_value(&edit(EditField::AnalysisLock, "yes")).is_err());
+        assert!(check_value(&edit(EditField::AnalysisLock, "1")).is_ok());
+        assert!(check_value(&edit(EditField::Rating, "abc")).is_ok());
     }
 
     /// Only an id in its own decimal spelling is taken: the library reads
@@ -845,6 +1007,10 @@ mod tests {
                 EditField::Artist,
                 "djmdArtist.ArtistID is not a writable reference",
             ),
+            // The lock's own refusal can follow the lookup only through
+            // another writer: a failure, not the value's.
+            (EditField::AnalysisLock, "Track no longer exists"),
+            (EditField::AnalysisLock, "6 is not a rating between 0 and 5"),
         ];
         for (field, message) in other {
             assert!(!refuses_the_value(field, message), "{field}: {message}");
@@ -991,6 +1157,69 @@ mod tests {
             Some("Injected")
         );
         assert!(read_back(&master, "10000", edit.field, &options, &written).is_ok());
+    }
+
+    /// The analysis lock's read-back: a lock not as asked, bits 0 to 6 that
+    /// moved, and a row not written (its `rb_local_usn` not above the one
+    /// before) are each `failed`, `internal`, `library_changed: true`. The
+    /// fixture track 10001 stores `Analysed` 105, unlocked.
+    #[test]
+    fn the_lock_read_back_checks_the_bit_the_other_bits_and_the_row() {
+        let (_dir, master) = library();
+        let options = granted();
+        let edit = FieldEdit {
+            field: EditField::AnalysisLock,
+            value: "1".into(),
+        };
+        check_target(&master, &plain()).unwrap();
+        let written = write(&master, "10001", &edit, options.passphrase.as_ref()).unwrap();
+        assert!(written.changed);
+        assert_eq!(written.before, Some(FieldValue::Integer(0)));
+        assert_eq!(written.after, Some(FieldValue::Integer(1)));
+        assert_eq!(written.stored_before.value, Some(FieldValue::Integer(105)));
+        assert_eq!(written.stored_after.value, Some(FieldValue::Integer(233)));
+        let asked = written.lock.unwrap();
+        assert!(asked.on);
+        assert_eq!(asked.analysed_before, 105);
+        assert!(read_back(&master, "10001", edit.field, &options, &written).is_ok());
+
+        let fails = |claimed: &Written, says: &str| {
+            let result = read_back(&master, "10001", edit.field, &options, claimed).map(|_| ());
+            let Err(Stop::Failed {
+                error,
+                library_changed,
+            }) = result
+            else {
+                panic!("not a failure: {result:?}");
+            };
+            assert!(library_changed);
+            assert_eq!(error.kind, ErrorKind::Internal);
+            assert!(error.message.contains(says), "{}", error.message);
+        };
+        fails(
+            &Written {
+                lock: Some(LockAsked { on: false, ..asked }),
+                ..written.clone()
+            },
+            "has the analysis lock on, not off",
+        );
+        fails(
+            &Written {
+                lock: Some(LockAsked {
+                    analysed_before: 1,
+                    ..asked
+                }),
+                ..written.clone()
+            },
+            "bits 0 to 6 moved",
+        );
+        fails(
+            &Written {
+                stored_before: written.stored_after.clone(),
+                ..written.clone()
+            },
+            "upstream writes the row on every analysis lock edit",
+        );
     }
 
     /// A process check that panics fails the edit closed, with or without

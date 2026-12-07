@@ -961,7 +961,9 @@ value (a locked track included) counts as analysed; `has_analysis_file` is a
 non-empty `AnalysisDataPath`. Upstream's index keeps only "non-zero", so the
 SDK reads the raw column itself, once, at open, to see the lock bit. Other
 bits of the value are not interpreted (upstream's own notes say they are not
-all understood).
+all understood). The edit field `analysis_lock` sets and clears the lock bit
+through upstream's own call, keeping the others (`library-edits.md`,
+*Editing a field*).
 
 ## Smart playlists
 

@@ -191,6 +191,9 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
         set(EditField::Key, "Gm"),
         set(EditField::Rating, "5"),
         set(EditField::Rating, "5"),
+        set(EditField::AnalysisLock, "1"),
+        set(EditField::AnalysisLock, "1"),
+        set(EditField::AnalysisLock, "0"),
     ] {
         let e = edited(edit_track(&lib.master, "10001", &edit, &options));
         assert_eq!(e.local_path, audio.to_string_lossy());
@@ -208,8 +211,9 @@ fn a_library_in_use_is_never_opened_and_a_granted_edit_writes_only_its_target() 
             .filter(|(_, at, _)| untouched.contains(at))
             .collect();
         assert!(opened.is_empty(), "{edit:?}: touched: {opened:?}");
-        // The control: a changed edit wrote the library.
-        if e.changed {
+        // The control: a changed edit wrote the library, and so did every
+        // analysis lock edit (upstream writes its row either way).
+        if e.changed || e.field == EditField::AnalysisLock {
             assert!(
                 events
                     .iter()

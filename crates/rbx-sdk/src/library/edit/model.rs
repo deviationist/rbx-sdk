@@ -405,9 +405,9 @@ impl fmt::Debug for EditTrackOptions {
 }
 
 /// A field of a track that `edit_track` writes: the plain fields of
-/// upstream's information panel (`docs/library-edits.md`, *Editing a
-/// field*). The name is `snake_case`, in the JSON and on a command line
-/// ([`EditField::parse`], `Display`).
+/// upstream's information panel, and the analysis lock
+/// (`docs/library-edits.md`, *Editing a field*). The name is `snake_case`,
+/// in the JSON and on a command line ([`EditField::parse`], `Display`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -430,11 +430,15 @@ pub enum EditField {
     Rating,
     Color,
     Comment,
+    /// The analysis lock: bit 7 of `Analysed`, which the library reads show
+    /// as `analysis.locked`. `1` locks, `0` or empty unlocks. Upstream
+    /// writes the row even when the lock already holds the value.
+    AnalysisLock,
 }
 
 impl EditField {
     /// Every field, in declaration order.
-    pub const ALL: [EditField; 17] = [
+    pub const ALL: [EditField; 18] = [
         Self::Title,
         Self::Artist,
         Self::Album,
@@ -452,6 +456,7 @@ impl EditField {
         Self::Rating,
         Self::Color,
         Self::Comment,
+        Self::AnalysisLock,
     ];
 
     /// The `snake_case` name.
@@ -475,6 +480,7 @@ impl EditField {
             Self::Rating => "rating",
             Self::Color => "color",
             Self::Comment => "comment",
+            Self::AnalysisLock => "analysis_lock",
         }
     }
 
@@ -506,6 +512,7 @@ impl EditField {
             Self::Rating => "Rating",
             Self::Color => "ColorID",
             Self::Comment => "Commnt",
+            Self::AnalysisLock => "Analysed",
         }
     }
 }
@@ -564,12 +571,16 @@ pub struct Edited {
     pub value: String,
     /// The `djmdContent` column written.
     pub column: String,
-    /// Whether upstream wrote the row. False when the track already showed
-    /// the value: its row, `rb_local_usn` and `updated_at` are as they
-    /// were, as rekordbox leaves a track that already shows it.
+    /// Whether the value changed. False when the track already showed the
+    /// value. For every field but `analysis_lock` the row is then not
+    /// written: its `rb_local_usn` and `updated_at` are as they were, as
+    /// rekordbox leaves a track that already shows it. The analysis lock's
+    /// row is written either way (upstream's call always writes it), so
+    /// its `rb_local_usn` moves also when this is false.
     pub changed: bool,
     /// The field as the track's details show it (`LibraryCopy::track`): a
     /// name, a number, the colour's name in this library, text, or `None`.
+    /// The analysis lock is `analysis.locked` as `1` or `0`.
     pub before: Option<FieldValue>,
     pub after: Option<FieldValue>,
     /// The column as stored: text, an integer, or `None` for NULL.
@@ -611,7 +622,8 @@ pub enum EditRefusalReason {
     NotFound,
     /// Upstream refuses the value (its pinned messages), or the SDK cannot
     /// pick the call for it (a rating that is not a number, a colour that
-    /// is not empty, 0 or 1 to 8).
+    /// is not empty, 0 or 1 to 8, an analysis lock that is not 1, 0 or
+    /// empty).
     InvalidValue,
 }
 
