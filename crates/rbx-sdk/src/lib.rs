@@ -11,10 +11,11 @@
 //! checks (`write_checks`) say what a library edit would find before it
 //! writes: the database's own SQLite sidecar files, and rekordbox, its agent
 //! or rbxport running (`apps_running`), and, when either finds something,
-//! the programs that have the file open (`holders`). For an edit
-//! form and a file picker it lists what the edits accept: the key names and
-//! colours of a library copy, and whether an add imports a file's format
-//! (`is_importable`).
+//! the programs that have the file open (`holders`); the share check
+//! (`share_check`) checks a copy's share folder as a write into it does.
+//! For an edit form and a file picker it lists what the edits accept: the
+//! key names and colours of a library copy, and whether an add imports a
+//! file's format (`is_importable`).
 //! Everything that can write sits behind a second feature, `write` (off by
 //! default, not implied by `rekordbox`), and every write call also needs
 //! [`AccessMode::ReadWrite`] in its options: see `docs/access.md`.
@@ -76,6 +77,8 @@ pub use library::{
     SharedLocalPath, SortKey, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackQuery,
     TrackSource, TrackSummary, UnmappedPrefix, WriteChecks,
 };
+#[cfg(feature = "rekordbox")]
+pub use library::{share_check, ShareProblem, ShareReason};
 #[cfg(feature = "rekordbox")]
 pub use library::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,

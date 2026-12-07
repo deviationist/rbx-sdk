@@ -82,7 +82,10 @@ other table moved (`docs/library-edits.md`, `docs/library.md`).
    the database's sidecar files, and rekordbox, its agent or rbxport
    running, `apps_running`; when either finds something, the programs of
    this user on this machine that have the file open, with their pids,
-   `holders`, from `/proc` on Linux and `lsof` on macOS). And the lists
+   `holders`, from `/proc` on Linux and `lsof` on macOS), and the share
+   check, what a write into a copy's share folder finds there
+   (`share_check`: the share folder, and every folder upstream writes
+   through a plain folder). And the lists
    an edit form and a file picker offer, each the edits' own rule: the
    library's key names (`LibraryCopy::key_names`) and colours
    (`LibraryCopy::colors`), its My Tag catalog (`LibraryCopy::my_tags`)
