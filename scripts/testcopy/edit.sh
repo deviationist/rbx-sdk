@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The edit acceptance set: edit the tracks add.sh added (and a fixture base's
-# first track) with the tool's `edit`, one step at a time, and check each
-# step whole.
+# first track) with the tool's `edit` (the fields, the analysis lock) and
+# `my-tags` (a track's My Tags), one step at a time, and check each step
+# whole.
 #   edit.sh --work <dir> --tool <rbx-addtrack> [--passphrase-file <file>]
 # Once per working copy, after a passing add.sh; it must be marked ready with
 # its recorded SHA-256. Before each step, library/ is copied to
@@ -14,7 +15,10 @@
 # beside the copy must give not_at_rest and leave the SHA-256 unchanged; the
 # script removes the file, however the run ends. The key steps write the
 # edited key into the track's own file under audio/ with the tool's
-# write-key, as rb does, and read it back. Writes
+# write-key, as rb does, and read it back. The My Tag steps take their tag
+# ids from the library's catalog (the tool's `my-tags --list`); a library
+# with fewer than two tags gets only the refusals of an unknown tag and a
+# category's id. Writes
 # reports/edit-report.json and reports/edit-report.txt; exit 1 on any
 # mismatch. A working copy of a fixture base needs no --passphrase-file.
 # docs/library-edits.md, *Test copies*.
@@ -85,7 +89,8 @@ tool() { tc_tool "$TOOL" "$@"; }
 
 tc_log "the library's keys, and the edit set"
 tool keys --db "$DB" "${pass_args[@]}" --json >"$R/edit-keys.json" || tc_die 1 "keys failed"
-tc_py edit-plan "$R/accept-report.json" "$R/edit-keys.json" "$base_json" "$A" "$R/edit-plan.json"
+tool my-tags --db "$DB" --list "${pass_args[@]}" --json >"$R/edit-my-tags.json" || tc_die 1 "my-tags --list failed"
+tc_py edit-plan "$R/accept-report.json" "$R/edit-keys.json" "$R/edit-my-tags.json" "$base_json" "$A" "$R/edit-plan.json"
 tc_py audio-sums "$A" "$R/edit-audio-before.json"
 map="$(tc_py field "$R/edit-plan.json" library_prefix)=$A"
 # The id the set takes as unknown must not be a track here.
@@ -110,8 +115,16 @@ while IFS=$'\t' read -r -u 3 i name kind id; do
   snapshot "$snap"
   tc_py audio-sums "$LIB/share" "$R/edit-$i-share-before.json"
   mapfile -t edits < <(tc_py edit-args "$R/edit-plan.json" "$i")
-  sets=()
-  for e in "${edits[@]}"; do sets+=(--set "$e"); done
+  if [ "$kind" = my_tags ]; then
+    # One call: the operation, then the tag ids (none is a call too).
+    call=(my-tags --db "$DB" --id "$id" --op "${edits[0]}" --path-map "$map" "${pass_args[@]}" --json -- "${edits[@]:1}")
+    made=1
+  else
+    call=(edit --db "$DB" --id "$id")
+    for e in "${edits[@]}"; do call+=(--set "$e"); done
+    call+=(--path-map "$map" "${pass_args[@]}" --json)
+    made=${#edits[@]}
+  fi
   before=$(tc_marker_get "$M" master_sha256)
   tc_marker_set "$M" state editing
   if [ "$kind" = in_use ]; then
@@ -120,7 +133,7 @@ while IFS=$'\t' read -r -u 3 i name kind id; do
     : >"$JOURNAL"
   fi
   rc=0
-  tool edit --db "$DB" --id "$id" "${sets[@]}" --path-map "$map" "${pass_args[@]}" --json >"$R/edit-$i.json" || rc=$?
+  tool "${call[@]}" >"$R/edit-$i.json" || rc=$?
   if [ "$kind" = in_use ]; then
     rm -f -- "$JOURNAL"
     tc_keep_on_exit
@@ -132,7 +145,7 @@ while IFS=$'\t' read -r -u 3 i name kind id; do
     0)
       tc_marker_set "$M" master_sha256 "$after"
       edits_done=$(tc_marker_count "$M" edits) || exit
-      tc_marker_set "$M" edits "$((edits_done + ${#edits[@]}))"
+      tc_marker_set "$M" edits "$((edits_done + made))"
       tc_marker_set "$M" state ready
       ;;
     1)
