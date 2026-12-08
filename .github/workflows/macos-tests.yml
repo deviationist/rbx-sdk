@@ -44,6 +44,11 @@ jobs:
         --test library_check
         --test edit_track
         --test edit_delete
+        --test library_share_check
+        --test library_artwork
+        --test edit_add
+        --test edit_artwork
+        --test edit_reload
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

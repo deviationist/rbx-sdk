@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.11.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.12.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -57,6 +57,12 @@ what upstream's crate would write but its app never sends. The reads give the
 My Tag catalog (`my_tags`), a track's My Tags in its details and its live My
 Tag ids (`track_my_tag_ids`), and every write's read-back also checks that no
 other table moved (`docs/library-edits.md`, `docs/library.md`).
+Since `0.12.0` an edit can set or clear a track's artwork (`artwork`: the
+image is checked first, then filed by upstream as a private copy of exactly
+the bytes checked, with the share folder guarded and every file read back),
+and `reload_tags` reloads a track's tags from its own file, which is only
+ever read; one share guard (`share_check`) now covers every write into the
+share folder, the add's included (`docs/library-edits.md`, `docs/library.md`).
 
 ## Scope, in order
 
