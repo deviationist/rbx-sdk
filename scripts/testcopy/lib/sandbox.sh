@@ -26,6 +26,9 @@ TC_MADE=()
 TC_DONE=0
 # Files removed whenever the script exits, however it exits (tc_drop_on_exit).
 TC_DROP=()
+# Processes a script started in the background, stopped whenever it exits
+# (tc_stop_on_exit).
+TC_STOP=()
 
 # Every write right setpriv's Landlock knows.
 TC_RIGHTS=write-file,remove-file,remove-dir,make-reg,make-dir,make-sym,make-char,make-block,make-sock,make-fifo,refer,truncate
@@ -286,12 +289,25 @@ tc_drop_on_exit() { TC_DROP+=("$1"); }
 # tc_keep_on_exit: forget the files tc_drop_on_exit named.
 tc_keep_on_exit() { TC_DROP=(); }
 
-# On any exit, remove the files tc_drop_on_exit named. On a failed run, also
+# tc_stop_on_exit <pid>: stops (SIGTERM, then waits for) a process the
+# script started in the background when the script exits, however it exits,
+# until tc_stopped. For reload.sh's inotify watch.
+tc_stop_on_exit() { TC_STOP+=("$1"); }
+
+# tc_stopped: forget the processes tc_stop_on_exit named.
+tc_stopped() { TC_STOP=(); }
+
+# On any exit, stop the processes tc_stop_on_exit named and remove the files
+# tc_drop_on_exit named. On a failed run, also
 # remove only what it made, newest first: files with rm, folders with rmdir
 # (a folder something else wrote into stays), and a tree made with
 # tc_mkdir_tree whole.
 _tc_on_exit() {
   local rc=$? i item
+  for item in "${TC_STOP[@]}"; do
+    kill -TERM "$item" 2>/dev/null
+    wait "$item" 2>/dev/null
+  done
   for item in "${TC_DROP[@]}"; do rm -f -- "$item"; done
   [ "$rc" -ne 0 ] && [ "$TC_DONE" -eq 0 ] || return 0
   for ((i = ${#TC_MADE[@]} - 1; i >= 0; i--)); do
@@ -384,7 +400,7 @@ tc_marker_get() { # <file> <key>
 }
 
 # tc_marker_count <file> <key>: a count in the marker (adds, edits,
-# deletes, playlists, artworks); a working copy made before the key existed has none, which is 0.
+# deletes, playlists, artworks, reloads); a working copy made before the key existed has none, which is 0.
 # Exits 1 on a value that is not a whole number.
 tc_marker_count() {
   local v

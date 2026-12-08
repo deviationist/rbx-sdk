@@ -85,7 +85,8 @@ if cmd == "quick-check":
 if cmd == "keys":
     keys = [{"pitch": p, "minor": m, "rows": 0, "classic": "Am", "camelot": "8A", "name": "Am",
              "holding": None, "analysed": None} for p in range(12) for m in (True, False)]
-    rows = [{"id": "1", "name": "Am", "tracks": 1}, {"id": "2", "name": "Cm", "tracks": 1}] if on("key_rows") else []
+    rows = [{"id": "1", "name": "Am", "tracks": 1, "classic": "Am", "camelot": "8A"},
+            {"id": "2", "name": "Cm", "tracks": 1, "classic": "Cm", "camelot": "5A"}] if on("key_rows") else []
     print(json.dumps({"notation": "classic", "rows": rows, "keys": keys}))
     sys.exit(0)
 # With ctl/edit_answers, diff says identical and readback finds every id,
@@ -126,7 +127,7 @@ if cmd == "share-check":
 # changes master.db. Otherwise a -journal beside the copy is refused
 # (not_at_rest), and anything else is answered without a write: edited
 # unchanged, or every id not found.
-if cmd in ("edit", "delete", "my-tags", "playlist"):
+if cmd in ("edit", "delete", "my-tags", "playlist", "reload-tags"):
     mode = open(os.path.join(ctl, "write_mode")).read().strip() if on("write_mode") else "honest"
     in_use = os.path.exists(db + "-journal") and mode != "ignore_journal"
     if os.path.exists(db + "-journal") and on("kill_in_use"):
@@ -143,6 +144,14 @@ if cmd in ("edit", "delete", "my-tags", "playlist"):
             f.write(b"x")
     ids = [a for a in args[args.index("--") + 1:]] if "--" in args else []
     refused = {"status": "refused", "reason": "not_at_rest", "message": "stub"}
+    if cmd == "reload-tags":
+        # A reload the stub cannot make: every track's file is out of reach.
+        if in_use or mode == "refuse_and_change":
+            print(json.dumps({"outcome": dict(refused, id=flag("--id"))}))
+            sys.exit(1)
+        print(json.dumps({"outcome": {"status": "refused", "id": flag("--id"), "reason": "file_unreachable",
+                                      "message": "stub: /nowhere is not a file here", "file": "/nowhere"}}))
+        sys.exit(1)
     if cmd == "my-tags":
         asked = {"id": flag("--id"), "field": "my_tags", "op": flag("--op"), "tags": ids}
         if in_use or mode == "refuse_and_change":
@@ -188,6 +197,14 @@ if cmd == "add":
     if mode == "refuse_and_change":
         with open(db, "ab") as f:
             f.write(b"x")
+    if mode == "add":
+        # Added with no path map: stored as its local path.
+        with open(db, "ab") as f:
+            f.write(b"a")
+        n = sum(1 for line in open(log) if line.strip() == "add")
+        print(json.dumps({"outcomes": [{"status": "added", "id": str(800000 + n), "local_path": local,
+                                        "stored_path": local}]}))
+        sys.exit(0)
     print(json.dumps({"outcomes": [{"status": "refused", "local_path": local,
                       "reason": "unreadable", "message": "stub", "ids": []}]}))
     sys.exit(1)
@@ -1086,6 +1103,7 @@ case_tc_new_work_makes_the_images() {
   tc_work
   local I="$W/images"
   eq "$(marker artworks)" 0 "no artwork edits yet"
+  eq "$(marker reloads)" 0 "no reloads yet"
   eq "$(stat -c %a "$I")" 700 "images/ is 0700"
   eq "$(head -c 8 "$I/wide.png" | od -An -tx1 | tr -d ' \n')" 89504e470d0a1a0a "a PNG"
   eq "$(head -c 3 "$I/small.jpg" | od -An -tx1 | tr -d ' \n')" ffd8ff "a JPEG"
@@ -1319,14 +1337,208 @@ case_tc_check_artwork_catches_what_an_artwork_set_may_not_change() {
   done
 }
 
+# tc_reload_ready: a working copy with a passing add report, key rows in the
+# stub's library, and the stub adding what it is given.
+tc_reload_ready() {
+  tc_accepted
+  echo add >"$TC/ctl/add_mode"
+}
+
+# tc_no_watcher: no inotify watch of W's left running.
+tc_no_watcher() {
+  eq "$(pgrep -fc "tc\.py watch $W/")" 0 "no watch left running ($1)"
+}
+
+case_tc_reload_runs_its_steps_with_snapshots_and_marks() {
+  tc_world
+  tc_reload_ready
+  tcrun reload.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 2 "no ids is a usage error"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001 x-1
+  eq "$RC" 2 "an id that is not a number is a usage error"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001 10001
+  eq "$RC" 2 "an id given twice is a usage error"
+  eq "$(marker state)" ready "a usage error marks nothing"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001 10002
+  # The stub reloads nothing: every step that would write is a mismatch,
+  # and the run goes on to the end.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "in-use: ok" "the in-use case is refused and checked first"
+  has "$OUT" "unreachable-10002: ok" "each id given is refused file_unreachable"
+  has "$OUT" "unknown" "every step runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker adds)" 2 "the two reload files added"
+  eq "$(marker reloads)" 0 "nothing reloaded, none counted"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  eq "$(cd "$W/audio/reload" && ls)" $'rbx key.aiff\nrbx reload.aiff' "the two files in audio/reload/"
+  eq "$(head -c 4 "$W/audio/reload/rbx reload.aiff")" FORM "an AIFF"
+  has "$(cat "$W/reports/reload-manifest.json")" '"other": "8A"' "the key track spells Am the other way"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'reload-*' | wc -l)" 8 "one snapshot per step"
+  eq "$(tc_py_field "$W/reports/reload-watch.json" events)" "[]" "the watch saw no write"
+  tc_no_watcher "after a run"
+  local calls
+  calls=$(cat "$TCR/stub-calls.log")
+  has "$calls" "^add --db .* --row-only --json -- $W/audio/reload/rbx reload.aiff\$" "added with no path map"
+  has "$calls" "^edit --db .* --id 800001 --set title=rbx-reload edited title --set artist=rbx-reload Edited Artist --set genre=rbx-reload Edited Genre " "the edits before a reload"
+  has "$calls" "^edit --db .* --id 800001 --set artwork= " "the clear before a reload"
+  has "$calls" "^reload-tags --db .* --id 800002 --path-map /Volumes/T=$W/audio --json\$" "the key track, the map for the messages"
+  has "$calls" "^reload-tags --db .* --id 999999999 " "an id no track has"
+  if [ -f "$W/reports/reload-report.json" ] && [ -f "$W/reports/reload-report.txt" ]; then pass; else fail "the report is written"; fi
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the reload acceptance" "it says why"
+  # No key the reload set can spell two ways: stopped before any step.
+  tcrun new-work.sh --base b1 --label k
+  W=$(tail -n1 <<<"$OUT")
+  rm "$TC/ctl/key_rows"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a library with no key row stops the run"; has "$OUT" "holds no key by a name" "it says why"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'reload-*' | wc -l)" 0 "before any step"
+  tc_no_watcher "a run stopped before its watch"
+}
+
+tc_py_field() { python3 -I -B "$TCS/lib/tc.py" field "$1" "$2"; }
+
+case_tc_reload_in_use_not_refused_or_a_refusal_that_writes() {
+  tc_world
+  tc_reload_ready
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" reloading "the working copy stays marked reloading"
+  tc_no_watcher "a run stopped by a check"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a working copy marked reloading is refused"; has "$OUT" "marked 'reloading'" "it says why"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "and artwork.sh refuses it too"; has "$OUT" "marked 'reloading'" "named"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "a refused reload changed library/master.db" "it says why"
+  eq "$(marker state)" reloading "and leaves reloading"
+  # An add that does not add: stopped, marked adding.
+  tcrun new-work.sh --base b1 --label a
+  W=$(tail -n1 <<<"$OUT")
+  rm "$TC/ctl/add_mode"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a reload file not added stops the run"; has "$OUT" "did not add it" "it says why"
+  eq "$(marker state)" adding "and leaves adding"
+  # Stopped by a signal during the in-use case: the file and the watch go.
+  tcrun new-work.sh --base b1 --label s
+  W=$(tail -n1 <<<"$OUT")
+  echo add >"$TC/ctl/add_mode"
+  : >"$TC/ctl/kill_in_use"
+  tcrun reload.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/kill_in_use"
+  eq "$RC" 143 "reload.sh stopped by a signal during its in-use case"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed on the way out"; fi
+  tc_no_watcher "a run stopped by a signal"
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder is gone"
+}
+
+# tc_checker_reload <dir> [mutation]: the reports of one reload step (the
+# reload track after its title was edited), as reload.sh leaves them.
+tc_checker_reload() {
+  python3 -I -B - "$@" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+mutation = sys.argv[2] if len(sys.argv) > 2 else ""
+os.makedirs(d, exist_ok=True)
+def w(name, value):
+    with open(os.path.join(d, name), "w") as f:
+        json.dump(value, f)
+def table(name, **parts):
+    t = {"name": name, "columns_added": [], "columns_removed": [], "rows_added": [], "rows_removed": [], "rows_changed": []}
+    t.update(parts)
+    return t
+moved = {"db": "2", "against": "1"}
+counter = table("agentRegistry", rows_changed=[{"key": "localUpdateCount", "columns": {"int_1": moved, "updated_at": moved}}])
+tags = {"title": "rbx reload track", "artist": "A", "album": "B", "genre": "G", "comment": "c", "key": "Am"}
+track = {"name": "reload", "id": "80", "file": "/w/audio/reload/rbx reload.aiff", "tags": tags, "cover": None,
+         "cover_size": None}
+step = {"index": 0, "name": "after-edits", "kind": "reload", "id": "80", "track": "reload", "about": "a reload",
+        "expect": {"status": "reloaded", "changed": True, "cover": "kept", "new_rows": [], "columns": ["Title"]}}
+o = {"status": "reloaded", "id": "80", "file": track["file"], "stored_path": track["file"], "changed": True,
+     "columns_written": 6, "changes": [{"column": "Title", "before": "edited", "after": "rbx reload track"}],
+     "new_rows": [], "cover": "kept", "artwork_files": []}
+content = table("djmdContent", rows_changed=[{"key": "80", "row": {}, "columns": {
+    "Title": {"db": "rbx reload track", "against": "edited"}, "rb_local_usn": moved, "updated_at": moved}}])
+diff = {"identical": False, "tables_only_in_db": [], "tables_only_in_against": [], "analysis": [],
+        "tables": [counter, content], "artwork": {"added": [], "removed": [], "changed": []}}
+details = dict(tags)
+facts = {"size": 10, "mtime_ns": 1, "ctime_ns": 1, "inode": 7, "links": 1, "sha256": "aa"}
+after = dict(facts)
+share = {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"}
+if mutation == "other-column":
+    content["rows_changed"][0]["columns"]["DJPlayCount"] = moved
+elif mutation == "unnamed-change":
+    content["rows_changed"][0]["columns"]["Commnt"] = {"db": "c", "against": "x"}
+elif mutation == "usn-still":
+    del content["rows_changed"][0]["columns"]["rb_local_usn"]
+elif mutation == "lookup-row":
+    diff["tables"].append(table("djmdArtist", rows_added=[{"ID": "5", "Name": "Z"}]))
+elif mutation == "renamed-row":
+    diff["tables"].append(table("djmdGenre", rows_changed=[{"key": "3", "row": {}, "columns": {"Name": moved}}]))
+elif mutation == "other-table":
+    diff["tables"].append(table("djmdCue", rows_added=[{"ID": "c"}]))
+elif mutation == "file":
+    after["mtime_ns"] = 2
+elif mutation == "readback":
+    details["genre"] = "edited genre"
+elif mutation == "share":
+    share = dict(share, **{"PIONEER/Artwork/abc/u/artwork.jpg": "ff"})
+elif mutation == "written":
+    o["columns_written"] = 0
+w("plan.json", {"key": {"name": "Am", "other": "8A"}, "tracks": {"reload": track}, "given": [], "unknown": "9",
+                "prefix": None, "audio": "/w/audio", "steps": [step]})
+w("reload-0.json", {"outcome": o})
+w("reload-0-quick.json", {"ok": True, "quick_check": ["ok"]})
+w("reload-0-diff.json", diff)
+w("reload-0-readback-after.json", {"tracks": [{"id": "80", "details": details}]})
+w("reload-0-share-before.json", {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"})
+w("reload-0-share-after.json", share)
+w("reload-0-file-reload-before.json", facts)
+w("reload-0-file-reload-after.json", after)
+PY
+}
+
+case_tc_check_reload_catches_what_a_reload_may_not_change() {
+  local d="$T/chk/reload" m why out rc case
+  tc_checker_reload "$d/ok"
+  out=$(python3 -I -B "$TCS/lib/tc.py" check-reload "$d/ok/plan.json" 0 "$d/ok" 2>&1); rc=$?
+  eq "$rc" 0 "check-reload passes the reload as made ($out)"
+  # <mutation>:<what check-reload must say>
+  for case in "other-column:\['DJPlayCount'\] changed, not in the reload set" \
+    "unnamed-change:\['Commnt', 'Title'\] changed, the outcome names \['Title'\]" \
+    "usn-still:rb_local_usn did not move" \
+    "lookup-row:lookup rows made \[('djmdArtist', '5', 'Z')\], the outcome's new_rows \[\]" \
+    "renamed-row:djmdGenre: a row there before changed or went" \
+    "other-table:djmdCue changed: a reload may not change it" \
+    "file:rbx reload.aiff changed" "readback:genre reads back as 'edited genre'" \
+    "share:the share folder changed, but no cover was filed" "written:columns_written is 0"; do
+    m=${case%%:*} why=${case#*:}
+    tc_checker_reload "$d/$m" "$m"
+    out=$(python3 -I -B "$TCS/lib/tc.py" check-reload "$d/$m/plan.json" 0 "$d/$m" 2>&1); rc=$?
+    eq "$rc" 1 "check-reload catches $m ($out)"
+    has "$out" "$why" "and says why ($m)"
+  done
+}
+
 case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tc_world
   tc_work
   echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
   local mark
   # Each mark on its own refuses, before anything is packed.
-  for mark in edits=1 deletes=2 playlists=3 artworks=4 snapshots reports/edit-plan.json reports/delete-ids.txt \
-    reports/playlist-ids.txt reports/artwork-plan.json; do
+  for mark in edits=1 deletes=2 playlists=3 artworks=4 reloads=5 snapshots reports/edit-plan.json \
+    reports/delete-ids.txt reports/playlist-ids.txt reports/artwork-plan.json reports/reload-ids.txt; do
     case $mark in
       *=*) tc_marker_set_here "${mark%%=*}" "${mark#*=}" ;;
       snapshots) mkdir "$W/snapshots" ;;
@@ -1347,7 +1559,7 @@ case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tcrun pack.sh --work "$W"
   eq "$RC" 1 "a count that is not a number is refused"; has "$OUT" "edits=x, which is not a count" "named"
   # An older marker with no counts is 0: past the edit marks.
-  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d; /^artworks=/d' "$W/.rbx-work"
+  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d; /^artworks=/d; /^reloads=/d' "$W/.rbx-work"
   tcrun pack.sh --work "$W"
   hasnt "$OUT" "was edited" "a marker without counts is not refused as edited"
   hasnt "$OUT" "not a count" "nor as malformed"

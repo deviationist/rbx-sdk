@@ -3,7 +3,8 @@
 //! `add_track`, edits and removes them with `edit_track` and `delete_tracks`
 //! (`edit.rs`), changes a track's My Tags with `edit_my_tags` (`my_tags.rs`)
 //! and the playlist tree and a playlist's tracks with `edit_playlist`
-//! (`playlist.rs`), sets and clears a track's artwork through `edit_track`'s
+//! (`playlist.rs`), reloads a track's row from its own file's tags with
+//! `reload_tags` (`reload.rs`), sets and clears a track's artwork through `edit_track`'s
 //! `artwork` field, makes the image and share checks an artwork set makes
 //! (`artwork.rs`), writes and reads the key in a test audio file's tag
 //! (`write_key`, `read_key`), reads tracks back (with their artwork
@@ -31,12 +32,15 @@ mod fixture;
 mod keys;
 mod my_tags;
 mod playlist;
+mod reload;
 mod source;
 
 // The SDK's own SHA-256 (FIPS 180-4, checked against the standard's
 // vectors), built here as well: it is private to the SDK, and no hash crate
 // is added for one function.
-#[allow(dead_code)]
+// The SDK's `write` feature, which one of its functions names in a
+// `cfg_attr`, is not a feature of this crate.
+#[allow(dead_code, unexpected_cfgs)]
 #[path = "../../../crates/rbx-sdk/src/sha256.rs"]
 mod sha256;
 
@@ -66,6 +70,7 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   diff         --db <file> --against <file> [--passphrase-file <file>]
   edit         --db <file> --id <id> --set <field=value>... [--path-map <from=to;...>]
                [--passphrase-file <file>]   (artwork=<absolute image path> sets, artwork= clears)
+  reload-tags  --db <file> --id <id> [--path-map <from=to;...>] [--passphrase-file <file>]
   artwork-check --image <file>
   share-check  --db <file>
   delete       --db <file> [--path-map <from=to;...>] [--passphrase-file <file>] <id>...
@@ -134,6 +139,7 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
         "source-check" => &["--db", "--settle-secs", "--partial-suffixes"],
         "quick-check" | "keys" | "readback" => &["--db", "--passphrase-file"],
         "artwork-check" => &["--image"],
+        "reload-tags" => &["--db", "--id", "--path-map", "--passphrase-file"],
         "share-check" => &["--db"],
         "add" => &[
             "--db",
@@ -278,12 +284,23 @@ fn check(command: &str, args: &Args) -> Result<(), String> {
             }
         }
         "my-tags" => my_tags::check(args)?,
+        "reload-tags" => {
+            if args.id.is_none() {
+                return Err("reload-tags needs --id".into());
+            }
+        }
         "playlist" => playlist::check(args)?,
         _ => {}
     }
     if matches!(
         command,
-        "fixture" | "write-key" | "read-key" | "edit" | "artwork-check" | "share-check"
+        "fixture"
+            | "write-key"
+            | "read-key"
+            | "edit"
+            | "artwork-check"
+            | "share-check"
+            | "reload-tags"
     ) && !args.rest.is_empty()
     {
         return Err(format!("{command} takes no other argument"));
@@ -500,6 +517,7 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
         "edit" => edit::edit(args, &db),
         "delete" => edit::delete(args, &db),
         "my-tags" => my_tags::run(args, &db),
+        "reload-tags" => reload::run(args, &db),
         "playlist" => playlist::run(args, &db),
         "write-key" => Ok(edit::tag_key_write(
             args.work.as_deref().unwrap_or(Path::new("")),
