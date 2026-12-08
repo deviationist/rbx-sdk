@@ -414,12 +414,14 @@ mod tests {
     fn a_fifo_after_the_metadata_is_opened_without_blocking_and_refused() {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("x.jpg");
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-        )
-        .unwrap();
+        // `mkfifo(1)`: on Linux and macOS alike (rustix has no mkfifoat on macOS).
+        assert!(std::process::Command::new("mkfifo")
+            .arg("-m")
+            .arg("600")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
         let (tx, rx) = std::sync::mpsc::channel();
         let path = fifo.clone();
         std::thread::spawn(move || {

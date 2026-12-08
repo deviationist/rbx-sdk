@@ -2067,12 +2067,14 @@ mod tests {
             // The image changes after the check.
             fs::remove_file(&given).unwrap();
             if fifo {
-                rustix::fs::mkfifoat(
-                    rustix::fs::CWD,
-                    &given,
-                    rustix::fs::Mode::from_raw_mode(0o600),
-                )
-                .unwrap();
+                // `mkfifo(1)`: on Linux and macOS alike (rustix has no mkfifoat on macOS).
+                assert!(std::process::Command::new("mkfifo")
+                    .arg("-m")
+                    .arg("600")
+                    .arg(&given)
+                    .status()
+                    .unwrap()
+                    .success());
             } else {
                 fs::write(&given, crate::testing::png_image(30, 30)).unwrap();
             }

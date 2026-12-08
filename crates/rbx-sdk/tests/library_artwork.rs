@@ -203,12 +203,14 @@ fn what_is_not_a_regular_file_is_refused_from_its_metadata() {
 fn a_fifo_is_refused_without_being_opened() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("x.jpg");
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
-        &fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-    )
-    .unwrap();
+    // `mkfifo(1)`: on Linux and macOS alike (rustix has no mkfifoat on macOS).
+    assert!(std::process::Command::new("mkfifo")
+        .arg("-m")
+        .arg("600")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
     let (tx, rx) = mpsc::channel();
     let path = fifo.clone();
     std::thread::spawn(move || {
