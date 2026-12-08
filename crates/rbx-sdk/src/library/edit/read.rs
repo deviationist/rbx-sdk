@@ -687,6 +687,69 @@ pub(crate) fn content_row(
     Ok(columns.into_iter().zip(row.iter().cloned()).collect())
 }
 
+/// Every row of `table` (one of the SDK's own names, never input), every
+/// column by name as stored, as [`content_row`] gives them (`integer:7`,
+/// `text:abc`, NULL as `None`), by the row's `rowid`, on any connection to
+/// the library: what a reload compares the lookup tables by, row for row.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn table_rows(
+    lib: &rbl_db::Library,
+    table: &'static str,
+) -> Result<
+    std::collections::BTreeMap<i64, std::collections::BTreeMap<String, Option<String>>>,
+    LibraryError,
+> {
+    let conn = lib.connection();
+    let columns: Vec<String> = text_rows!(
+        conn,
+        &format!(
+            "SELECT CAST(name AS TEXT) FROM pragma_table_info({}) ORDER BY cid",
+            quote_literal(table)
+        ),
+        (),
+        1
+    )?
+    .into_iter()
+    .filter_map(|row| text(&row, 0))
+    .collect();
+    if columns.is_empty() {
+        return Err(LibraryError::Internal(format!("{table} has no columns")));
+    }
+    let select = columns
+        .iter()
+        .map(|column| {
+            let c = quoted(column);
+            format!(
+                "CASE typeof({c}) WHEN 'null' THEN NULL \
+                 WHEN 'blob' THEN 'blob:' || hex({c}) \
+                 ELSE typeof({c}) || ':' || CAST({c} AS TEXT) END"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let found = text_rows!(
+        conn,
+        &format!(
+            "SELECT CAST(rowid AS TEXT), {select} FROM {} ORDER BY rowid",
+            quoted(table)
+        ),
+        (),
+        columns.len() + 1
+    )?;
+    let mut out = std::collections::BTreeMap::new();
+    for row in found {
+        let rowid = number(row[0].as_ref())
+            .ok_or_else(|| LibraryError::Internal(format!("{table} has a row without a rowid")))?;
+        let values = columns
+            .iter()
+            .cloned()
+            .zip(row[1..].iter().cloned())
+            .collect();
+        out.insert(rowid, values);
+    }
+    Ok(out)
+}
+
 /// The `djmdSongPlaylist` rows whose `rb_local_usn` is above `top_usn`
 /// (every row with one, for `None`), by `ID`: the rows written since
 /// [`entry_marks`] gave it.

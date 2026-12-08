@@ -2,7 +2,9 @@
 //! checked image that upstream's call is given, the listing of the share's
 //! artwork folder taken before the call, the read-back of the files the
 //! call filed, and the report of what a failed call left in the share
-//! (`docs/library-edits.md`, *Artwork*).
+//! (`docs/library-edits.md`, *Artwork*). The listing, the file read-back
+//! and the failure report serve a reload's cover too (`reload.rs`): the
+//! cover upstream's reload files is the same three files in a new folder.
 //!
 //! Upstream's `set_artwork_with_undo` writes the files (its
 //! `write_artwork_sizes`, through `rbl_core::durable`); the SDK writes only
@@ -461,16 +463,91 @@ pub(super) fn read_back_set(
     asked: &SetAsked<'_>,
     image_path: &str,
 ) -> Result<Vec<WrittenFile>, String> {
-    let (bucket, uuid) = parse_image_path(asked.share, image_path, asked.extension)?;
-    let folder_at = check_listing(asked, bucket, uuid)?;
-    let folder = check_folder(asked.share, &folder_at)?;
-    let files = read_files(
-        asked,
-        &folder,
-        &format!("/{ARTWORK_FOLDER}/{bucket}/{uuid}"),
+    let files = read_back_filed(
+        &Filed {
+            share: asked.share,
+            before: asked.before,
+            size: asked.image.size,
+            sha256: &asked.image.sha256,
+            extension: asked.extension,
+            what: "the artwork set",
+            source: "the image check read",
+        },
+        image_path,
     )?;
     check_given(asked)?;
     Ok(files)
+}
+
+/// What a call filed in the share, for the read-back of its files: an
+/// artwork set's image, or the cover a reload filed from a track's file.
+pub(super) struct Filed<'a> {
+    /// The share folder.
+    pub share: &'a Path,
+    /// The listing before upstream's call.
+    pub before: &'a Listing,
+    /// The size and SHA-256 `artwork.<ext>` must have.
+    pub size: u64,
+    pub sha256: &'a str,
+    /// `<ext>`, in lower case, as upstream names the file.
+    pub extension: &'a str,
+    /// The write, in a mismatch message (`the artwork set`).
+    pub what: &'a str,
+    /// Where the bytes `artwork.<ext>` must hold come from, in a mismatch
+    /// message (`the image check read`).
+    pub source: &'a str,
+}
+
+/// The read-back of the files a call filed (step 10), after its row's:
+/// `image_path` is the row's `ImagePath` after the call. The listing is the
+/// one before plus the new folder `<b>/<uuid>` (and `<b>` when it is new),
+/// whose canonical path lies under the share's canonical `PIONEER/Artwork`,
+/// holding exactly `artwork.<ext>`, `artwork_m.jpg` and `artwork_s.jpg`,
+/// each a regular file with one link: `artwork.<ext>` the bytes expected
+/// (size and SHA-256), the small sizes JPEGs that decode at 240×240 and
+/// 80×80. Gives the three files; a mismatch is its message.
+pub(super) fn read_back_filed(
+    filed: &Filed<'_>,
+    image_path: &str,
+) -> Result<Vec<WrittenFile>, String> {
+    let (bucket, uuid) = parse_image_path(filed.share, image_path, filed.extension)?;
+    let folder_at = check_listing(filed, bucket, uuid)?;
+    let folder = check_folder(filed.share, &folder_at)?;
+    read_files(
+        filed,
+        &folder,
+        &format!("/{ARTWORK_FOLDER}/{bucket}/{uuid}"),
+    )
+}
+
+/// The listing of the share's artwork folder is the one before: the same
+/// folder (device and inode), nothing new, nothing gone. What a call that
+/// filed nothing must leave.
+pub(super) fn unchanged(share: &Path, before: &Listing, what: &str) -> Result<(), String> {
+    let after = list(share).map_err(|e| format!("listing the share's artwork folder: {e}"))?;
+    if before.root.is_some() && before.root != after.root {
+        return Err(format!(
+            "the share's {ARTWORK_FOLDER} is another folder than the one listed before the call \
+             (its device and inode changed)"
+        ));
+    }
+    let (new, gone) = differences(before, &after);
+    if new.is_empty() && gone.is_empty() {
+        return Ok(());
+    }
+    let shown = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|p| share_relative(p))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Err(format!(
+        "after {what} the share's {ARTWORK_FOLDER} is not the listing before, though no file \
+         was filed: new or changed: [{}]; gone or changed: [{}]",
+        shown(&new),
+        shown(&gone)
+    ))
 }
 
 /// The listing after is of the same artwork folder (device and inode) and
@@ -478,7 +555,7 @@ pub(super) fn read_back_set(
 /// `<b>/<uuid>` not there before: nothing gone, nothing else new. `<b>` is
 /// decided from the disk ([`bucket_entry`]). Gives the new folder's path in
 /// the listing.
-fn check_listing(asked: &SetAsked<'_>, bucket: &str, uuid: &str) -> Result<PathBuf, String> {
+fn check_listing(asked: &Filed<'_>, bucket: &str, uuid: &str) -> Result<PathBuf, String> {
     let after =
         list(asked.share).map_err(|e| format!("listing the share's artwork folder: {e}"))?;
     if asked.before.root.is_some() && asked.before.root != after.root {
@@ -517,8 +594,9 @@ fn check_listing(asked: &SetAsked<'_>, bucket: &str, uuid: &str) -> Result<PathB
             .join(", ")
     };
     Err(format!(
-        "after the artwork set the share's {ARTWORK_FOLDER} is not the listing before plus {}: \
-         new or changed: [{}]; gone or changed: [{}]",
+        "after {} the share's {ARTWORK_FOLDER} is not the listing before plus {}: new or \
+         changed: [{}]; gone or changed: [{}]",
+        asked.what,
         share_relative(&folder_at),
         shown(&new),
         shown(&gone)
@@ -553,7 +631,7 @@ fn check_folder(share: &Path, folder_at: &Path) -> Result<PathBuf, String> {
 /// `artwork_s.jpg`, each read back; `relative` is the folder's
 /// share-relative path. Gives them in name order.
 fn read_files(
-    asked: &SetAsked<'_>,
+    asked: &Filed<'_>,
     folder: &Path,
     relative: &str,
 ) -> Result<Vec<WrittenFile>, String> {
@@ -583,14 +661,14 @@ fn read_files(
     let mut files = Vec::new();
     let bytes = read_filed(&folder.join(&full))?;
     let sha256 = sha256_hex(&bytes);
-    if bytes.len() as u64 != asked.image.size || sha256 != asked.image.sha256 {
+    if bytes.len() as u64 != asked.size || sha256 != asked.sha256 {
         return Err(format!(
-            "{} holds {} bytes with SHA-256 {sha256}, not the {} bytes with SHA-256 {} the \
-             image check read",
+            "{} holds {} bytes with SHA-256 {sha256}, not the {} bytes with SHA-256 {} {}",
             folder.join(&full).display(),
             bytes.len(),
-            asked.image.size,
-            asked.image.sha256
+            asked.size,
+            asked.sha256,
+            asked.source
         ));
     }
     files.push(WrittenFile {

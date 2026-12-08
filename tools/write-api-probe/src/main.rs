@@ -15,6 +15,7 @@ mod probe {
     use rbx_sdk::edit_my_tags;
     use rbx_sdk::edit_playlist;
     use rbx_sdk::edit_track;
+    use rbx_sdk::reload_tags;
     use rbx_sdk::swap_key;
     use rbx_sdk::write_key;
 
@@ -39,6 +40,7 @@ mod probe {
             tags: Vec::new(),
         };
         let _ = rbx_sdk::edit_my_tags(master, "1", &my_tags, &edit_options);
+        let _ = rbx_sdk::reload_tags(master, "1", &edit_options);
         let change = rbx_sdk::PlaylistChange::Delete { id: "1".into() };
         let playlist_options = rbx_sdk::EditPlaylistOptions::default();
         let _ = rbx_sdk::edit_playlist(master, &change, &playlist_options);

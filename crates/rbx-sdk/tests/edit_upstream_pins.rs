@@ -21,9 +21,14 @@
 //! given, the two sizes, the lowered extension, the files before the row),
 //! that it files bytes that do not decode without the small sizes, that a
 //! clear writes the row on no change, its refusals before any file, and that
-//! its folders follow a linked three-character folder. A change
-//! upstream fails here, loudly, before
-//! it reaches an add, an edit, a My Tag edit, a delete or a playlist edit.
+//! its folders follow a linked three-character folder; for Reload Tag, that
+//! `reload_tags_with_undo` writes every column the file's tags fill with an
+//! update number of its own (also on no change), takes the title from the
+//! file name, makes a key row named as the tag spells it, files its cover
+//! before its transaction commits (a failure after leaves the files), and
+//! its refusals before any write. A change upstream fails here, loudly,
+//! before it reaches an add, an edit, a My Tag edit, a reload, a delete or
+//! a playlist edit.
 //! The nightly canary runs it with `write` against each candidate. Feature
 //! `write`; fixture libraries in temp folders.
 #![cfg(feature = "write")]
@@ -35,12 +40,14 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 
 use edit_common::{
-    click_wav, library, lookup_id, rows_a_delete_leaves, rows_by_id, tables_but, Lib,
+    click_wav, library, lookup_id, point_at, raw_sql, rows_a_delete_leaves, rows_by_id, tables_but,
+    tagged_aiff, Lib,
 };
 use rbl_db::write::{TrackEdit, TrackField};
 use rbx_sdk::testing::id3_raw::{mp3_with_tag, Tag};
 use rbx_sdk::testing::{fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::EditField;
+use rbx_sdk::TagField;
 
 fn writer(lib: &Lib) -> rbl_db::write::Writer {
     let location = rbl_db::LibraryLocation {
@@ -2127,4 +2134,163 @@ fn set_artwork_follows_a_linked_bucket_out_of_the_share() {
     assert_eq!(landed.len(), 3, "{:?}", landed.keys());
     assert!(landed.values().any(|b| *b == bytes));
     assert!(rbx_sdk::share_check(&lib.master).is_err());
+}
+
+/// The track the reload pins read again: not analysed, no artwork.
+const RELOAD: &str = "10002";
+
+/// A reload writes every column the file's tags fill, each with an update
+/// number of its own (the counter moves once per column), and returns an
+/// edit only for a column whose value changed; the same reload again
+/// returns none and writes the row all the same. A file with no title tag
+/// gives its file name as the title.
+#[test]
+fn reload_writes_every_filled_column_with_its_own_update_number() {
+    let lib = library(&LibrarySpec::default());
+    let file = tagged_aiff(
+        &lib,
+        "pin.aiff",
+        &[
+            (TagField::Title, "Night Shift"),
+            (TagField::Artist, "Bravo"),
+            (TagField::Genre, "Electro"),
+        ],
+        None,
+    );
+    point_at(&lib, RELOAD, &file);
+    let before = row(&lib, RELOAD);
+    let start = counter(&lib);
+    let (written, edits) = writer(&lib).reload_tags_with_undo(RELOAD).unwrap();
+    // Title, ArtistID, GenreID: three columns, and one new genre row.
+    assert_eq!(written, 3);
+    let after = row(&lib, RELOAD);
+    assert_eq!(
+        moved(&before, &after),
+        ["GenreID", "rb_local_usn", "updated_at"]
+    );
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert!(format!("{edits:?}").contains("GenreID"), "{edits:?}");
+    assert!(edits.iter().all(|e| e.content() == RELOAD));
+    // One update number for the new genre row, one per column.
+    assert_eq!(counter(&lib), start + 4);
+    assert_eq!(
+        after["rb_local_usn"].as_deref(),
+        Some(counter(&lib).to_string().as_str())
+    );
+
+    let before = after;
+    let (written, edits) = writer(&lib).reload_tags_with_undo(RELOAD).unwrap();
+    assert_eq!(written, 3);
+    assert!(edits.is_empty(), "{edits:?}");
+    let after = row(&lib, RELOAD);
+    assert_eq!(moved(&before, &after), ["rb_local_usn", "updated_at"]);
+
+    // No title tag: the file name.
+    let untitled = tagged_aiff(
+        &lib,
+        "no title here.aiff",
+        &[(TagField::Artist, "Bravo")],
+        None,
+    );
+    point_at(&lib, RELOAD, &untitled);
+    writer(&lib).reload_tags_with_undo(RELOAD).unwrap();
+    assert_eq!(row(&lib, RELOAD)["Title"].as_deref(), Some("no title here"));
+}
+
+/// A key tag is looked up by its exact name; another spelling of a key the
+/// library has (`8A` where it names `Am`) gets a new `djmdKey` row named as
+/// the tag spells it, the track's `KeyID` on it: what rbxport's app leaves
+/// (decision 9).
+#[test]
+fn reload_makes_a_key_row_named_as_the_tag_spells_it() {
+    let mut spec = LibrarySpec::default();
+    for track in &mut spec.tracks {
+        if track.key.as_deref() == Some("8A") {
+            track.key = Some("Am".into());
+        }
+    }
+    let lib = library(&spec);
+    assert_eq!(lookup_id(&lib.copy(), "djmdKey", "ScaleName", "8A"), None);
+    let file = tagged_aiff(
+        &lib,
+        "key.aiff",
+        &[(TagField::Title, "Night Shift"), (TagField::Key, "8A")],
+        None,
+    );
+    point_at(&lib, RELOAD, &file);
+    writer(&lib).reload_tags_with_undo(RELOAD).unwrap();
+    let copy = lib.copy();
+    let id = lookup_id(&copy, "djmdKey", "ScaleName", "8A").expect("a new 8A row");
+    assert_eq!(row(&lib, RELOAD)["KeyID"].as_deref(), Some(id.as_str()));
+    assert!(lookup_id(&copy, "djmdKey", "ScaleName", "Am").is_some());
+}
+
+/// For a track with no artwork the file's picture is filed while the
+/// transaction is open: a failure after it (a trigger aborts the row's
+/// update) rolls the rows back and leaves the files. Why the SDK lists the
+/// share before the call and reports the files a failure left.
+#[test]
+fn reload_files_its_cover_before_its_transaction_commits() {
+    let lib = library(&LibrarySpec::default());
+    let folder = artwork_folder(&lib);
+    let jpeg = rbx_sdk::testing::jpeg_image(30, 20);
+    let file = tagged_aiff(&lib, "cover.aiff", &[(TagField::Title, "X")], Some(&jpeg));
+    point_at(&lib, RELOAD, &file);
+    raw_sql(
+        &lib,
+        "CREATE TRIGGER refuse_reload BEFORE UPDATE OF Title ON djmdContent \
+         BEGIN SELECT RAISE(ABORT, 'refused by the pin'); END;",
+    );
+    let all = tables_but(&lib.copy(), &[]);
+    let error = writer(&lib).reload_tags_with_undo(RELOAD).unwrap_err();
+    assert!(error.to_string().contains("refused by the pin"), "{error}");
+    assert_eq!(tables_but(&lib.copy(), &[]), all, "the rows rolled back");
+    let files = files_in(&folder);
+    let names: Vec<&str> = files
+        .keys()
+        .map(|p| p.rsplit('/').next().unwrap())
+        .collect();
+    assert_eq!(names, ["artwork.jpg", "artwork_m.jpg", "artwork_s.jpg"]);
+    assert!(files.values().any(|b| *b == jpeg));
+}
+
+/// The refusals, each before any write, with the messages the SDK tells
+/// apart: no live track, and the tag read's errors as their text (a path
+/// that is not a file, a format rekordbox does not play, tags that cannot
+/// be read).
+#[test]
+fn reload_refuses_before_any_write() {
+    let lib = library(&LibrarySpec::default());
+    let all = tables_but(&lib.copy(), &[]);
+    let refused = |id: &str| match writer(&lib).reload_tags_with_undo(id) {
+        Err(rbl_db::DbError::WriteRefused(message)) => message,
+        other => panic!("{id}: {other:?}"),
+    };
+    assert_eq!(refused("424242"), "no track 424242");
+    // The fixture's stored path is another machine's.
+    assert_eq!(
+        refused(RELOAD),
+        "/library-prefix/music/bravo/night-shift.flac is not a file"
+    );
+    let text = lib.audio.join("notes.txt");
+    std::fs::write(&text, b"text").unwrap();
+    point_at(&lib, RELOAD, &text);
+    assert_eq!(refused(RELOAD), "\"txt\" is not a format rekordbox plays");
+    let bad = lib.audio.join("notes.aiff");
+    std::fs::write(&bad, b"text, not audio").unwrap();
+    point_at(&lib, RELOAD, &bad);
+    let message = refused(RELOAD);
+    assert!(
+        message.starts_with(&format!("could not read {}: ", bad.display())),
+        "{message}"
+    );
+    let all_now = tables_but(&lib.copy(), &[]);
+    // The pointing is the test's own write: compare all but that row.
+    let content = |t: &BTreeMap<String, Vec<Vec<Option<String>>>>| {
+        t.iter()
+            .filter(|(name, _)| name.as_str() != "djmdContent")
+            .map(|(n, r)| (n.clone(), r.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(content(&all_now), content(&all), "nothing written");
 }

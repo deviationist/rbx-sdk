@@ -4,8 +4,8 @@
 //! The types exist with the feature `rekordbox` alone, as the tag write types
 //! do: they are inert, so a consumer can build options and read outcome JSON
 //! without the write API. Only `add_track`, `edit_track`, `edit_my_tags`,
-//! `delete_tracks` and `edit_playlist` need `write` (the playlist types are
-//! under *playlists*).
+//! `reload_tags`, `delete_tracks` and `edit_playlist` need `write` (the
+//! playlist types are under *playlists*).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -368,15 +368,17 @@ pub struct AnalysisFilesSummary {
     pub has_3ex: bool,
 }
 
-/// How `edit_track` and `edit_my_tags` run. Start from [`Default`] and set
-/// what differs.
+/// How `edit_track`, `edit_my_tags` and `reload_tags` run. Start from
+/// [`Default`] and set what differs.
 #[derive(Clone, Default, PartialEq)]
 pub struct EditTrackOptions {
     /// `ReadOnly` (the default) refuses the call before anything is looked
     /// at (`docs/access.md`).
     pub access: AccessMode,
     /// The library-path to local-path map, only to report the track's
-    /// `local_path`: an edit opens no audio file.
+    /// `local_path`: an edit opens no audio file. A reload reads the path
+    /// the library resolves on this machine, never the map's; its refusal
+    /// of a file that is not there names the map's `local_path` too.
     pub path_map: Option<PathMap>,
     /// The database passphrase. `None` is rekordbox's own.
     pub passphrase: Option<String>,
@@ -655,9 +657,20 @@ pub enum EditRefusalReason {
     /// For `artwork`: the image check refuses the image
     /// (`check_artwork_image`, with its message).
     InvalidValue,
-    /// An artwork set: `<folder of master_db>/share` is not a folder (or is
-    /// a link to one). New in `0.12.0`.
+    /// An artwork set, or a reload of a track with no artwork:
+    /// `<folder of master_db>/share` is not a folder (or is a link to one).
+    /// New in `0.12.0`.
     ShareMissing,
+    /// `reload_tags`: the file upstream reads for the track (its stored
+    /// path as the library resolves it on this machine, never the path
+    /// map's) is not a regular file here, links followed, or the track has
+    /// no stored path. New in `0.12.0`.
+    FileUnreachable,
+    /// `reload_tags`: the file is not a format upstream reads tags from
+    /// (`is_importable`). New in `0.12.0`.
+    UnsupportedFormat,
+    /// `reload_tags`: the file's tags cannot be read. New in `0.12.0`.
+    Unreadable,
 }
 
 impl EditRefusalReason {
@@ -672,6 +685,9 @@ impl EditRefusalReason {
             Self::NotFound => "not_found",
             Self::InvalidValue => "invalid_value",
             Self::ShareMissing => "share_missing",
+            Self::FileUnreachable => "file_unreachable",
+            Self::UnsupportedFormat => "unsupported_format",
+            Self::Unreadable => "unreadable",
         }
     }
 }
@@ -865,6 +881,175 @@ pub struct MyTagsFailure {
     /// been changed and should be discarded. Any failure stops a run of
     /// edits on the copy, either way.
     pub library_changed: bool,
+}
+
+/// What one `reload_tags` call did. The `status` field tells the three
+/// apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // the shape is the contract
+pub enum ReloadOutcome {
+    /// The track's file's tags are read again over its row, read back.
+    Reloaded(Reloaded),
+    /// Declined before anything was written: the library is unchanged.
+    Refused(ReloadRefusal),
+    /// Something went wrong; `library_changed` says whether the library copy
+    /// may have been changed.
+    Failed(ReloadFailure),
+}
+
+/// A track's tags reloaded from its file and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Reloaded {
+    pub schema_version: u32,
+    pub id: String,
+    /// The track's title before the reload (a new one is in `changes`).
+    pub title: String,
+    /// `FolderPath` as stored.
+    pub stored_path: String,
+    /// The file upstream read: the stored path as the library resolves it
+    /// on this machine (never the path map's `local_path`).
+    pub file: String,
+    /// The library path through the path map (unchanged when no pair
+    /// matches), as the library reads give it.
+    pub local_path: String,
+    /// Whether a pair of the map matched. Absent when no map is set and
+    /// for a track with an empty library path, as in the library reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped: Option<bool>,
+    /// Whether a value of the row changed. False when the file's tags hold
+    /// what the row holds: the row is written all the same (upstream writes
+    /// every column the tags fill), so its `rb_local_usn` and `updated_at`
+    /// moved.
+    pub changed: bool,
+    /// How many columns upstream wrote (its count): every column the
+    /// file's tags fill, each with an update number of its own, also when
+    /// its value stays. Never 0: the title is always written.
+    pub columns_written: u64,
+    /// Each column whose value changed, in upstream's order.
+    pub changes: Vec<ReloadChange>,
+    /// The lookup rows the reload made, by table (`djmdArtist`,
+    /// `djmdAlbum`, `djmdGenre`, `djmdLabel`, `djmdKey`), then id.
+    pub new_rows: Vec<NewLookupRow>,
+    /// What became of the file's picture.
+    pub cover: ReloadCover,
+    /// For `cover: written`: the three files upstream filed
+    /// (`artwork.<ext>`, `artwork_m.jpg`, `artwork_s.jpg`), read back,
+    /// share-relative, in name order. Empty otherwise.
+    pub artwork_files: Vec<WrittenFile>,
+    /// What the write checks found and the caller's override let through,
+    /// with what the read-back's listing found. `None` without the
+    /// override, and when they found nothing.
+    pub overridden_checks: Option<WriteChecks>,
+}
+
+/// One column a reload changed, as stored before and after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ReloadChange {
+    /// The `djmdContent` column.
+    pub column: String,
+    /// Text, an integer, or `None` for NULL (a real or a blob as its text).
+    pub before: Option<FieldValue>,
+    pub after: Option<FieldValue>,
+    /// For a lookup column (`ArtistID`, `AlbumID`, `GenreID`, `LabelID`,
+    /// `OrgArtistID`, `ComposerID`, `RemixerID`, `KeyID`): the name of the
+    /// row the id names (`Name`, a key's `ScaleName`). Absent for any
+    /// other column, and when the id names no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_name: Option<String>,
+}
+
+/// A lookup row a reload made: a name the library did not have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct NewLookupRow {
+    /// `djmdArtist`, `djmdAlbum`, `djmdGenre`, `djmdLabel` or `djmdKey`.
+    pub table: String,
+    pub id: String,
+    /// Its `Name` (a key's `ScaleName`), as the file's tag spells it.
+    pub name: String,
+}
+
+/// What a reload did with the file's picture. Stable: it is in the JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ReloadCover {
+    /// The track had no artwork and upstream filed the file's picture: a
+    /// new folder in the share, named by `ImagePath`.
+    Written,
+    /// The track had artwork: upstream's reload leaves it, and looks at no
+    /// picture.
+    Kept,
+    /// The track had no artwork and the file holds no picture.
+    #[serde(rename = "none")]
+    NoPicture,
+    /// The track had no artwork and the file holds a picture upstream did
+    /// not take (not a JPEG or PNG that decodes, or one it could not file).
+    PassedOver,
+}
+
+impl ReloadCover {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Written => "written",
+            Self::Kept => "kept",
+            Self::NoPicture => "none",
+            Self::PassedOver => "passed_over",
+        }
+    }
+}
+
+impl fmt::Display for ReloadCover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A reload declined before anything was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ReloadRefusal {
+    pub schema_version: u32,
+    pub id: String,
+    pub reason: EditRefusalReason,
+    pub message: String,
+    /// The file upstream would read, once known (the track found and its
+    /// stored path resolved).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+/// A reload that failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ReloadFailure {
+    pub schema_version: u32,
+    pub id: String,
+    pub error: ErrorInfo,
+    /// True once upstream's call has started: the library copy may have
+    /// been changed and should be discarded. Any failure stops a run of
+    /// reloads on the copy, either way.
+    pub library_changed: bool,
+    /// Whether `share/PIONEER/Artwork`, listed again after the failure,
+    /// holds an entry it did not hold before upstream's call or lacks one
+    /// it held, or could not be listed again: upstream files a track's
+    /// cover while its transaction is open, so a failure after it leaves
+    /// the files. `false` when the failure came before the call, and for a
+    /// track that had artwork (upstream's reload files no picture for it).
+    pub share_changed: bool,
+    /// The files the new entries hold (each new file, and every file under
+    /// a new folder), share-relative, in name order: files no row may name.
+    /// Reported, never removed. Absent when the listing could not be taken
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_files: Option<Vec<String>>,
 }
 
 /// How `delete_tracks` runs. Start from [`Default`] and set what differs.

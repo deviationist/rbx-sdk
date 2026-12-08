@@ -388,7 +388,10 @@
       "app_running",
       "not_found",
       "invalid_value",
-      "share_missing"
+      "share_missing",
+      "file_unreachable",
+      "unsupported_format",
+      "unreadable"
     ],
     "edit_refused_app_running": {
       "field": "genre",
@@ -949,6 +952,172 @@
       "reason": "already_in_library",
       "schema_version": 1,
       "status": "refused"
+    },
+    "reload_covers": [
+      "written",
+      "kept",
+      "none",
+      "passed_over"
+    ],
+    "reload_failed_before_the_call": {
+      "error": {
+        "kind": "unreadable",
+        "message": "opening the library copy for writing: file is not a database"
+      },
+      "id": "123456789",
+      "library_changed": false,
+      "schema_version": 1,
+      "share_changed": false,
+      "share_files": [],
+      "status": "failed"
+    },
+    "reload_failed_share_changed": {
+      "error": {
+        "kind": "internal",
+        "message": "reloading the tags: database is locked"
+      },
+      "id": "123456789",
+      "library_changed": true,
+      "schema_version": 1,
+      "share_changed": true,
+      "share_files": [
+        "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.jpg"
+      ],
+      "status": "failed"
+    },
+    "reload_failed_share_unlisted": {
+      "error": {
+        "kind": "internal",
+        "message": "reloading the tags panicked: boom"
+      },
+      "id": "123456789",
+      "library_changed": true,
+      "schema_version": 1,
+      "share_changed": true,
+      "status": "failed"
+    },
+    "reload_refused_file_unreachable": {
+      "file": "/Volumes/Music/set/a.aiff",
+      "id": "10001",
+      "message": "Reload Tag reads /Volumes/Music/set/a.aiff (the path the library resolves on this machine), and it is not a file here; the path map gives /srv/music/set/a.aiff for it, which is not read: Reload Tag reads the path the library resolves on this machine; the path map is not used",
+      "reason": "file_unreachable",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "reload_refused_not_found": {
+      "id": "424242",
+      "message": "no live track has the id `424242`",
+      "reason": "not_found",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "reloaded": {
+      "artwork_files": [],
+      "changed": true,
+      "changes": [
+        {
+          "after": "Click (Extended)",
+          "before": "click 120",
+          "column": "Title"
+        },
+        {
+          "after": "2002",
+          "after_name": "Someone Else",
+          "before": "2001",
+          "before_name": "Someone",
+          "column": "ArtistID"
+        },
+        {
+          "after": 3,
+          "before": null,
+          "column": "TrackNo"
+        }
+      ],
+      "columns_written": 6,
+      "cover": "kept",
+      "file": "/srv/music/set/click 120.aiff",
+      "id": "123456789",
+      "local_path": "/local/music/set/click 120.aiff",
+      "mapped": true,
+      "new_rows": [
+        {
+          "id": "2002",
+          "name": "Someone Else",
+          "table": "djmdArtist"
+        }
+      ],
+      "overridden_checks": null,
+      "schema_version": 1,
+      "status": "reloaded",
+      "stored_path": "/srv/music/set/click 120.aiff",
+      "title": "click 120"
+    },
+    "reloaded_cover_written": {
+      "artwork_files": [
+        {
+          "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.jpg",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 48211
+        },
+        {
+          "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork_m.jpg",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "size": 9870
+        },
+        {
+          "path": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork_s.jpg",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "size": 2114
+        }
+      ],
+      "changed": false,
+      "changes": [
+        {
+          "after": "4101",
+          "after_name": "8A",
+          "before": "7",
+          "before_name": "Am",
+          "column": "KeyID"
+        },
+        {
+          "after": "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.jpg",
+          "before": null,
+          "column": "ImagePath"
+        }
+      ],
+      "columns_written": 6,
+      "cover": "written",
+      "file": "/srv/music/set/click 120.aiff",
+      "id": "123456789",
+      "local_path": "/srv/music/set/click 120.aiff",
+      "new_rows": [
+        {
+          "id": "4101",
+          "name": "8A",
+          "table": "djmdKey"
+        }
+      ],
+      "overridden_checks": null,
+      "schema_version": 1,
+      "status": "reloaded",
+      "stored_path": "/srv/music/set/click 120.aiff",
+      "title": "Click (Extended)"
+    },
+    "reloaded_unchanged": {
+      "artwork_files": [],
+      "changed": false,
+      "changes": [],
+      "columns_written": 6,
+      "cover": "kept",
+      "file": "/srv/music/set/click 120.aiff",
+      "id": "123456789",
+      "local_path": "/srv/music/set/click 120.aiff",
+      "new_rows": [],
+      "overridden_checks": null,
+      "schema_version": 1,
+      "status": "reloaded",
+      "stored_path": "/srv/music/set/click 120.aiff",
+      "title": "Click (Extended)"
     },
     "row_snapshot": {
       "analysed": 105,

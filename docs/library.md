@@ -40,7 +40,8 @@ and their agreement with the edits in `tests/edit_track.rs` and
 
 The library edits, adding a track to a library copy (`add_track`),
 editing one field of a track (`edit_track`) or a track's My Tags
-(`edit_my_tags`), removing tracks from the collection (`delete_tracks`)
+(`edit_my_tags`), Reload Tag (`reload_tags`), removing tracks from the
+collection (`delete_tracks`)
 and editing the playlist tree and a playlist's tracks (`edit_playlist`), each feature `write`, and their read-back
 (`LibraryCopy::row_snapshot`, `summarize_analysis`) are in
 `library-edits.md`.
@@ -702,8 +703,8 @@ pid; at rest they are not looked for, even with the file held open.
 
 ## Write checks
 
-What `add_track`, `edit_track`, `edit_my_tags`, `delete_tracks` and
-`edit_playlist` look at before they write (`library-edits.md`, *The target
+What `add_track`, `edit_track`, `edit_my_tags`, `reload_tags`,
+`delete_tracks` and `edit_playlist` look at before they write (`library-edits.md`, *The target
 and the write checks*), as reads a caller can make first, to show its user
 what was found before it asks whether to write anyway. Feature `rekordbox`;
 read only.
@@ -875,7 +876,8 @@ What a write into a copy's share folder checks there before it writes
 as a read a caller can make first: `share_check(master_db)` gives the share
 folder, `<folder of master_db>/share`, or a `ShareProblem { reason,
 message }`. Feature `rekordbox`; read only. The write calls run the same
-function, so a caller's preview and the write cannot disagree.
+function (an add, an artwork set, and a reload of a track with no
+artwork), so a caller's preview and the write cannot disagree.
 
 | Checked | `reason` |
 |---|---|
