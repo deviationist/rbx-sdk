@@ -305,6 +305,67 @@ pub fn tags_refused(outcome: rbx_sdk::MyTagsOutcome) -> rbx_sdk::MyTagsRefusal {
     }
 }
 
+/// `rbx_sdk::reload_tags`, nothing running (as [`add_track`]).
+pub fn reload_tags(master: &Path, id: &str, options: &EditTrackOptions) -> rbx_sdk::ReloadOutcome {
+    with_apps_running(&[], || rbx_sdk::reload_tags(master, id, options))
+}
+
+pub fn reloaded(outcome: rbx_sdk::ReloadOutcome) -> rbx_sdk::Reloaded {
+    match outcome {
+        rbx_sdk::ReloadOutcome::Reloaded(r) => r,
+        other => panic!("expected reloaded, got {other:#?}"),
+    }
+}
+
+pub fn reload_refused(outcome: rbx_sdk::ReloadOutcome) -> rbx_sdk::ReloadRefusal {
+    match outcome {
+        rbx_sdk::ReloadOutcome::Refused(r) => r,
+        other => panic!("expected refused, got {other:#?}"),
+    }
+}
+
+pub fn reload_failed(outcome: rbx_sdk::ReloadOutcome) -> rbx_sdk::ReloadFailure {
+    match outcome {
+        rbx_sdk::ReloadOutcome::Failed(f) => f,
+        other => panic!("expected failed, got {other:#?}"),
+    }
+}
+
+/// An AIFF in the library's audio folder (generated, in the test's temp
+/// folder), tagged with `fields` and an optional front cover through
+/// lofty, independently of the SDK.
+pub fn tagged_aiff(
+    lib: &Lib,
+    name: &str,
+    fields: &[(rbx_sdk::TagField, &str)],
+    picture: Option<&[u8]>,
+) -> PathBuf {
+    tagged_audio(lib, rbx_sdk::testing::Fixture::Aiff, name, fields, picture)
+}
+
+/// [`tagged_aiff`] of any committed fixture (`name` with its extension).
+pub fn tagged_audio(
+    lib: &Lib,
+    fixture: rbx_sdk::testing::Fixture,
+    name: &str,
+    fields: &[(rbx_sdk::TagField, &str)],
+    picture: Option<&[u8]>,
+) -> PathBuf {
+    let path = rbx_sdk::testing::audio_fixture(&lib.audio, fixture, name).unwrap();
+    rbx_sdk::testing::tag_with_lofty(&path, fields, picture).unwrap();
+    path
+}
+
+/// Points the track `id`'s stored path at `file` (a test's own setup,
+/// through [`raw_sql`]): the path upstream's reload reads.
+pub fn point_at(lib: &Lib, id: &str, file: &Path) {
+    let path = file.to_string_lossy().replace('\'', "''");
+    raw_sql(
+        lib,
+        &format!("UPDATE djmdContent SET FolderPath = '{path}' WHERE ID = '{id}';"),
+    );
+}
+
 /// Granted delete options with the fixture passphrase and an optional map.
 pub fn delete_granted(map: Option<&str>) -> DeleteTracksOptions {
     DeleteTracksOptions {

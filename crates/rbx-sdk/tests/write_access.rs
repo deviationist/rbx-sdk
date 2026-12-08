@@ -1,5 +1,6 @@
 //! The access mode: a read-only write call (a key write, `add_track`,
-//! `edit_track`, `delete_tracks`, `edit_my_tags`, `edit_playlist`) refuses
+//! `edit_track`, `delete_tracks`, `edit_my_tags`, `reload_tags`,
+//! `edit_playlist`) refuses
 //! before it looks at anything. Needs the feature `write`
 //! (`docs/access.md`). What a granted key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
@@ -21,6 +22,7 @@ use rbx_sdk::{
     edit_playlist, EditPlaylistOptions, NewPlaylistKind, PlaylistChange, PlaylistOp,
     PlaylistOutcome, PlaylistRefusalReason,
 };
+use rbx_sdk::{reload_tags, ReloadOutcome};
 
 const MESSAGE: &str = "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)";
 
@@ -341,6 +343,84 @@ fn the_my_tags_refusal_json_matches_the_documented_shape() {
             "field": "my_tags",
             "op": "add",
             "tags": ["700002"],
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
+}
+
+/// `reload_tags` read-only: refused before the target, the id, the track's
+/// file or the options are looked at, whatever they are; nothing changes,
+/// the library's folder lists as it did, and an audio file a track could
+/// name keeps its bytes and stat.
+#[test]
+fn a_read_only_reload_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let audio = audio_fixture(dir.path(), Fixture::Aiff, "a.aiff").unwrap();
+    let before = (snapshot(&master), snapshot(&audio));
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing();
+    let shapes = [
+        EditTrackOptions::default(),
+        EditTrackOptions {
+            path_map: Some(
+                PathMap::parse(&format!("/library-prefix={}", dir.path().display())).unwrap(),
+            ),
+            passphrase: Some("wrong".into()),
+            override_write_checks: true,
+            ..EditTrackOptions::default()
+        },
+    ];
+    let targets = [
+        master.clone(),
+        dir.path().join("missing.db"),
+        dir.path().to_path_buf(),
+        audio.clone(),
+        PathBuf::new(),
+    ];
+    for options in &shapes {
+        for target in &targets {
+            for id in ["10002", "424242", "x-1", ""] {
+                let ReloadOutcome::Refused(r) = reload_tags(target, id, options) else {
+                    panic!("not refused: {} {id}", target.display());
+                };
+                assert_eq!(r.reason, EditRefusalReason::ReadOnlyMode);
+                assert_eq!(r.message, MESSAGE);
+                assert_eq!(r.id, id);
+                assert_eq!(r.file, None, "nothing looked at");
+                assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+            }
+        }
+    }
+    assert_eq!(
+        (snapshot(&master), snapshot(&audio)),
+        before,
+        "bytes and stat unchanged"
+    );
+    assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+#[test]
+fn the_reload_refusal_json_matches_the_documented_shape() {
+    let out = reload_tags(
+        Path::new("master.db"),
+        "10000",
+        &EditTrackOptions::default(),
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "id": "10000",
             "reason": "read_only_mode",
             "message": MESSAGE,
         })

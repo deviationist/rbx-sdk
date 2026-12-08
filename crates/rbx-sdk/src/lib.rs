@@ -33,7 +33,8 @@
 //! collection (`delete_tracks`) and editing the playlist tree
 //! (`edit_playlist`), need `write` as well; their options, outcome and
 //! read-back types need `rekordbox` only (`docs/library-edits.md`).
-//! So does the My Tag edit of one track (`edit_my_tags`).
+//! So do the My Tag edit of one track (`edit_my_tags`) and Reload Tag of
+//! one track (`reload_tags`).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
@@ -66,6 +67,8 @@ pub use error::{LibraryError, TagError};
 pub use library::edit_my_tags;
 #[cfg(feature = "write")]
 pub use library::edit_playlist;
+#[cfg(feature = "write")]
+pub use library::reload_tags;
 #[cfg(feature = "write")]
 pub use library::{add_track, delete_tracks, edit_track};
 #[cfg(feature = "rekordbox")]
@@ -101,6 +104,10 @@ pub use library::{
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
+#[cfg(feature = "rekordbox")]
+pub use library::{
+    NewLookupRow, ReloadChange, ReloadCover, ReloadFailure, ReloadOutcome, ReloadRefusal, Reloaded,
+};
 pub use model::{
     AudioInfo, BpmGrid, FileAnalysis, FileFailure, FileOutcome, GridBeat, KeyResult, Mode,
     Provenance, StepOutcome, TempoSegment, WaveformResult,

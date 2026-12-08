@@ -16,6 +16,7 @@ use std::fs;
 use std::mem::MaybeUninit;
 use std::path::PathBuf;
 
+use rbx_sdk::reload_tags;
 use rbx_sdk::testing::{audio_fixture, Fixture};
 use rbx_sdk::{
     add_track, delete_tracks, edit_track, swap_key, write_key, AddTrackOptions,
@@ -148,6 +149,27 @@ fn write_calls_raise_no_event() {
                 for file in &files {
                     let _ = edit_my_tags(file, "10000", &edit, &options);
                 }
+            }
+        }
+    }
+    // A read-only reload, pointed at the folder as a library and at each
+    // file, with a map that would cover the files.
+    for options in [
+        EditTrackOptions::default(),
+        EditTrackOptions {
+            passphrase: Some("wrong".into()),
+            path_map: Some(
+                rbx_sdk::PathMap::parse(&format!("/library-prefix={}", dir.path().display()))
+                    .unwrap(),
+            ),
+            override_write_checks: true,
+            ..EditTrackOptions::default()
+        },
+    ] {
+        for id in ["10000", "424242"] {
+            let _ = reload_tags(&dir.path().join("master.db"), id, &options);
+            for file in &files {
+                let _ = reload_tags(file, id, &options);
             }
         }
     }

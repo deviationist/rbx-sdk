@@ -196,6 +196,10 @@ additive, and the edit version stays 1. The library surface then gained
 `artwork_path` on the track details (an additive field that details written
 before it read as `null`) and the artwork image check's `ArtworkImage` and
 `ArtworkImageRefusal` (new types): additive, and the library version stays 1.
+The edit surface then gained the reload outcome (`reload_tags`, *Reload
+outcome*) and the refusal reasons `file_unreachable`, `unsupported_format`
+and `unreadable` (new values of the `#[non_exhaustive]` edit reason): new
+types and values, so additive, and the edit version stays 1.
 
 ## Tags
 
@@ -538,8 +542,8 @@ Both fields are always present.
 ## Edits
 
 Feature `rekordbox` for the types; `add_track`, `edit_track`,
-`edit_my_tags`, `delete_tracks` and `edit_playlist` themselves need
-`write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
+`edit_my_tags`, `reload_tags`, `delete_tracks` and `edit_playlist`
+themselves need `write`. `schema_version` is `EDIT_SCHEMA_VERSION`. The rules are in
 `library-edits.md`.
 
 ### Add outcome
@@ -613,8 +617,9 @@ One per `edit_track` call; `status` is `edited`, `refused` or `failed`.
 
 `reason` is one of `read_only_mode`, `target_unsafe`, `not_at_rest`,
 `app_running`, `not_found`, `invalid_value`, `share_missing` (an artwork
-set: the copy has no share folder; new in `0.12.0`). The set may grow (the
-Rust enum is `#[non_exhaustive]`). `field` is one of `title`, `artist`,
+set: the copy has no share folder; new in `0.12.0`), and for a reload only
+`file_unreachable`, `unsupported_format`, `unreadable` (*Reload outcome*;
+new in `0.12.0`). The set may grow (the Rust enum is `#[non_exhaustive]`). `field` is one of `title`, `artist`,
 `album`, `genre`, `label`, `original_artist`, `composer`, `remixer`,
 `lyricist`, `year`, `track_number`, `disc_number`, `play_count`, `key`,
 `rating`, `color`, `comment`, `analysis_lock`, `artwork` (also
@@ -728,6 +733,70 @@ refuses a tag: `no My Tag <id>`). `op` is one of `replace`, `add`,
   "rows": 1, "stored_path": "/Volumes/Music/set/click 120.aiff",
   "local_path": "/local/music/set/click 120.aiff", "mapped": true,
   "overridden_checks": null }
+```
+
+### Reload outcome
+
+One per `reload_tags` call; `status` is `reloaded`, `refused` or `failed`
+(`library-edits.md`, *Reload Tag*).
+
+| `status` | Fields |
+|---|---|
+| `reloaded` | below |
+| `refused` | `schema_version`, `id` (as given), `reason`, `message`, `file` (the path upstream would read, once the track is found and its stored path resolved; absent before) |
+| `failed` | `schema_version`, `id`, `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy), `share_changed`, `share_files` (below). Any `failed` stops a run of reloads on the copy (`library-edits.md`, *Several edits on one copy*) |
+
+`reason` is one of the edit outcome's: `read_only_mode`, `target_unsafe`
+(the target, or the share guard of a track with no artwork),
+`not_at_rest`, `app_running`, `not_found`, `share_missing` (a track with no
+artwork, and the copy has no share folder), `file_unreachable` (the file
+upstream reads, the track's stored path as the library resolves it on this
+machine, is not a regular file here, or the track has no stored path, or
+it is not absolute; the message names the path map's local path when the
+map covers it, which is not read), `unsupported_format`, `unreadable`.
+
+| Field of `failed` | Type | Meaning |
+|---|---|---|
+| `share_changed` | bool | `share/PIONEER/Artwork`, listed again after the failure, holds an entry it did not hold before upstream's call, lacks one, or could not be listed: upstream files a track's cover while its transaction is open, so a failure after it leaves the files. `false` when the failure came before the call, and for a track that had artwork |
+| `share_files` | array of strings, absent | the files the new entries hold, share-relative, in name order: files no row names; reported, never removed. `[]` with `share_changed: false`; absent when the listing could not be taken |
+
+`reloaded`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `id` | string | the track, as given |
+| `title` | string | the track's title before the reload |
+| `stored_path` | string | `FolderPath` as stored |
+| `file` | string | the file upstream read: the stored path as the library resolves it on this machine, never the path map's |
+| `local_path` | string | the library path through the path map, as the library reads give it |
+| `mapped` | bool, absent | whether a pair of the map matched; absent when no map is set, as in the library reads |
+| `changed` | bool | a value of the row changed. `false` when the file's tags hold what the row holds: the row is written all the same, its `rb_local_usn` and `updated_at` moved |
+| `columns_written` | integer | how many columns upstream wrote, each with an update number of its own: every column the file's tags fill, also when its value stays. Never `0` |
+| `changes` | array | each column whose value changed, in upstream's order: `{ column, before, after }` as stored (text, an integer, or `null`), with `before_name` and `after_name` (the row's `Name`, a key's `ScaleName`) for `ArtistID`, `AlbumID`, `GenreID`, `LabelID`, `OrgArtistID`, `ComposerID`, `RemixerID` and `KeyID`, each absent when the id names no row |
+| `new_rows` | array | the lookup rows the reload made, `{ table, id, name }`, by table (`djmdArtist`, `djmdAlbum`, `djmdGenre`, `djmdLabel`, `djmdKey`) then id; a key the library holds under another name gets its own `djmdKey` row, named as the tag spells it |
+| `cover` | string | `written` (a track with no artwork: the file's picture filed), `kept` (the track had artwork), `none` (the file holds no picture), `passed_over` (it holds one upstream did not take: not a JPEG or PNG that decodes, or one it could not file). The set may grow (`#[non_exhaustive]`) |
+| `artwork_files` | array | for `written`: the cover's three files, read back, `{ path, size, sha256 }` (as an artwork set's), share-relative, in name order; `[]` otherwise |
+| `overridden_checks` | object or `null` | as in the edit outcome |
+
+```json
+{ "status": "reloaded", "schema_version": 1, "id": "123456789", "title": "click 120",
+  "stored_path": "/srv/music/set/click 120.aiff", "file": "/srv/music/set/click 120.aiff",
+  "local_path": "/srv/music/set/click 120.aiff", "changed": true, "columns_written": 6,
+  "changes": [
+    { "column": "Title", "before": "click 120", "after": "Click (Extended)" },
+    { "column": "ArtistID", "before": "2001", "after": "2002",
+      "before_name": "Someone", "after_name": "Someone Else" } ],
+  "new_rows": [{ "table": "djmdArtist", "id": "2002", "name": "Someone Else" }],
+  "cover": "kept", "artwork_files": [], "overridden_checks": null }
+```
+
+A refusal of a track whose file is another machine's, through a map:
+
+```json
+{ "status": "refused", "schema_version": 1, "id": "10001", "reason": "file_unreachable",
+  "message": "Reload Tag reads /Volumes/Music/set/a.aiff (the path the library resolves on this machine), and it is not a file here; the path map gives /srv/music/set/a.aiff for it, which is not read: Reload Tag reads the path the library resolves on this machine; the path map is not used",
+  "file": "/Volumes/Music/set/a.aiff" }
 ```
 
 ### Delete outcome

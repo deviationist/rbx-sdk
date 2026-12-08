@@ -1,5 +1,5 @@
-//! Shape lock for the edit surface (the add, edit, My Tag edit, delete and
-//! playlist outcomes, the read-back): a hand-built value of each type
+//! Shape lock for the edit surface (the add, edit, My Tag edit, reload,
+//! delete and playlist outcomes, the read-back): a hand-built value of each type
 //! serialises to exactly the fixture and round-trips. Any change here is a
 //! deliberate fixture edit in the same PR (`docs/json-shape.md`, versioning
 //! rule). Needs the feature `rekordbox` (the types exist without `write`).
@@ -23,6 +23,9 @@ use rbx_sdk::{
     PlaylistRefusal, PlaylistRefusalReason, PlaylistValue,
 };
 use rbx_sdk::{MyTagOp, MyTagRef, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
+use rbx_sdk::{
+    NewLookupRow, ReloadChange, ReloadCover, ReloadFailure, ReloadOutcome, ReloadRefusal, Reloaded,
+};
 use serde_json::Value;
 
 const ANALYSIS: &str = "/PIONEER/USBANLZ/1a2/b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d/ANLZ0000.DAT";
@@ -539,6 +542,110 @@ fn playlist_reordered_unchanged() -> PlaylistEdited {
     }
 }
 
+/// A reload through a map that changed the title and the artist (a new
+/// artist row) and wrote the genre and the year again; the track had
+/// artwork.
+fn reloaded_changed() -> Reloaded {
+    Reloaded {
+        schema_version: EDIT_SCHEMA_VERSION,
+        id: "123456789".into(),
+        title: "click 120".into(),
+        stored_path: "/srv/music/set/click 120.aiff".into(),
+        file: "/srv/music/set/click 120.aiff".into(),
+        local_path: "/local/music/set/click 120.aiff".into(),
+        mapped: Some(true),
+        changed: true,
+        columns_written: 6,
+        changes: vec![
+            ReloadChange {
+                column: "Title".into(),
+                before: Some(FieldValue::Text("click 120".into())),
+                after: Some(FieldValue::Text("Click (Extended)".into())),
+                before_name: None,
+                after_name: None,
+            },
+            ReloadChange {
+                column: "ArtistID".into(),
+                before: Some(FieldValue::Text("2001".into())),
+                after: Some(FieldValue::Text("2002".into())),
+                before_name: Some("Someone".into()),
+                after_name: Some("Someone Else".into()),
+            },
+            ReloadChange {
+                column: "TrackNo".into(),
+                before: None,
+                after: Some(FieldValue::Integer(3)),
+                before_name: None,
+                after_name: None,
+            },
+        ],
+        new_rows: vec![NewLookupRow {
+            table: "djmdArtist".into(),
+            id: "2002".into(),
+            name: "Someone Else".into(),
+        }],
+        cover: ReloadCover::Kept,
+        artwork_files: Vec::new(),
+        overridden_checks: None,
+    }
+}
+
+/// The same file again, no map: nothing changed, the row written; a key the
+/// library holds under another name made its own row before, so none now.
+fn reloaded_unchanged() -> Reloaded {
+    Reloaded {
+        title: "Click (Extended)".into(),
+        local_path: "/srv/music/set/click 120.aiff".into(),
+        mapped: None,
+        changed: false,
+        columns_written: 6,
+        changes: Vec::new(),
+        new_rows: Vec::new(),
+        ..reloaded_changed()
+    }
+}
+
+/// A track with no artwork whose file has a JPEG cover: filed, and a key
+/// the library names `Am` made its own `8A` row (decision 9).
+fn reloaded_cover_written() -> Reloaded {
+    let folder = "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21";
+    let file = |name: &str, size: u64, digit: char| WrittenFile {
+        path: format!("{folder}/{name}"),
+        size,
+        sha256: std::iter::repeat_n(digit, 64).collect(),
+    };
+    Reloaded {
+        changes: vec![
+            ReloadChange {
+                column: "KeyID".into(),
+                before: Some(FieldValue::Text("7".into())),
+                after: Some(FieldValue::Text("4101".into())),
+                before_name: Some("Am".into()),
+                after_name: Some("8A".into()),
+            },
+            ReloadChange {
+                column: "ImagePath".into(),
+                before: None,
+                after: Some(FieldValue::Text(format!("{folder}/artwork.jpg"))),
+                before_name: None,
+                after_name: None,
+            },
+        ],
+        new_rows: vec![NewLookupRow {
+            table: "djmdKey".into(),
+            id: "4101".into(),
+            name: "8A".into(),
+        }],
+        cover: ReloadCover::Written,
+        artwork_files: vec![
+            file("artwork.jpg", 48_211, 'a'),
+            file("artwork_m.jpg", 9_870, 'b'),
+            file("artwork_s.jpg", 2_114, 'c'),
+        ],
+        ..reloaded_unchanged()
+    }
+}
+
 fn built() -> Value {
     let reasons: Vec<Value> = [
         AddRefusalReason::ReadOnlyMode,
@@ -783,6 +890,106 @@ fn built() -> Value {
         })
         .collect();
     out.insert("edit_my_tag_ops".into(), Value::Array(ops));
+    let reloads: Vec<(&str, ReloadOutcome)> = vec![
+        ("reloaded", ReloadOutcome::Reloaded(reloaded_changed())),
+        (
+            "reloaded_unchanged",
+            ReloadOutcome::Reloaded(reloaded_unchanged()),
+        ),
+        (
+            "reloaded_cover_written",
+            ReloadOutcome::Reloaded(reloaded_cover_written()),
+        ),
+        (
+            "reload_refused_file_unreachable",
+            ReloadOutcome::Refused(ReloadRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "10001".into(),
+                reason: EditRefusalReason::FileUnreachable,
+                message: "Reload Tag reads /Volumes/Music/set/a.aiff (the path the library \
+                          resolves on this machine), and it is not a file here; the path map \
+                          gives /srv/music/set/a.aiff for it, which is not read: Reload Tag reads \
+                          the path the library resolves on this machine; the path map is not used"
+                    .into(),
+                file: Some("/Volumes/Music/set/a.aiff".into()),
+            }),
+        ),
+        (
+            "reload_refused_not_found",
+            ReloadOutcome::Refused(ReloadRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "424242".into(),
+                reason: EditRefusalReason::NotFound,
+                message: "no live track has the id `424242`".into(),
+                file: None,
+            }),
+        ),
+        (
+            "reload_failed_share_changed",
+            ReloadOutcome::Failed(ReloadFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "reloading the tags: database is locked".into(),
+                },
+                library_changed: true,
+                share_changed: true,
+                share_files: Some(vec![
+                    "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.jpg".into(),
+                ]),
+            }),
+        ),
+        (
+            "reload_failed_before_the_call",
+            ReloadOutcome::Failed(ReloadFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Unreadable,
+                    message: "opening the library copy for writing: file is not a database".into(),
+                },
+                library_changed: false,
+                share_changed: false,
+                share_files: Some(Vec::new()),
+            }),
+        ),
+        (
+            "reload_failed_share_unlisted",
+            ReloadOutcome::Failed(ReloadFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "reloading the tags panicked: boom".into(),
+                },
+                library_changed: true,
+                share_changed: true,
+                share_files: None,
+            }),
+        ),
+    ];
+    for (name, outcome) in reloads {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: ReloadOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let covers: Vec<Value> = [
+        ReloadCover::Written,
+        ReloadCover::Kept,
+        ReloadCover::NoPicture,
+        ReloadCover::PassedOver,
+    ]
+    .iter()
+    .map(|c| {
+        let json = serde_json::to_value(c).unwrap();
+        assert_eq!(json, Value::from(c.as_str()));
+        assert_eq!(c.to_string(), c.as_str());
+        json
+    })
+    .collect();
+    out.insert("reload_covers".into(), Value::Array(covers));
     let deletes: Vec<(&str, DeleteOutcome)> = vec![
         ("deleted_mapped", DeleteOutcome::Deleted(deleted_mapped())),
         (
@@ -973,6 +1180,9 @@ fn built() -> Value {
         EditRefusalReason::NotFound,
         EditRefusalReason::InvalidValue,
         EditRefusalReason::ShareMissing,
+        EditRefusalReason::FileUnreachable,
+        EditRefusalReason::UnsupportedFormat,
+        EditRefusalReason::Unreadable,
     ]
     .iter()
     .map(|r| {
@@ -1197,9 +1407,9 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
     let mut found = 0;
     walk(&fixture, &mut found);
     // 5 add outcomes, the row snapshot, the summary, 14 edit outcomes (6
-    // of them artwork's), 4 My Tag edit outcomes, 4 delete outcomes and 10
-    // playlist outcomes.
-    assert_eq!(found, 39);
+    // of them artwork's), 4 My Tag edit outcomes, 8 reload outcomes, 4
+    // delete outcomes and 10 playlist outcomes.
+    assert_eq!(found, 47);
 }
 
 /// A playlist outcome gives each operation's own fields only: `index` for

@@ -1,6 +1,7 @@
 //! The write checks on fixture copies, for each of `add_track`, `edit_track`
 //! (a field, and an artwork set, which writes into the share),
-//! `delete_tracks`, `edit_my_tags` and `edit_playlist` (the tree, and the
+//! `delete_tracks`, `edit_my_tags`, `reload_tags` (a track pointed at a
+//! tagged file in the temp folder) and `edit_playlist` (the tree, and the
 //! members: add, reorder, remove in turn): the database's own
 //! sidecar files (tier 1), a program running (tier 2, the process check
 //! stood in for), the override and what
@@ -33,7 +34,7 @@ use std::time::SystemTime;
 
 use edit_common::{
     add_track, click_wav, delete_granted, delete_tracks, edit_granted, edit_my_tags, edit_track,
-    library, row_only, set, tag_edit, Lib,
+    library, point_at, reload_tags, row_only, set, tag_edit, tagged_aiff, Lib,
 };
 use edit_common::{
     add_tracks, create, edit_playlist, playlist_granted, remove_tracks, rename, reorder,
@@ -45,10 +46,16 @@ use rbx_sdk::{
     WriteChecks,
 };
 use rbx_sdk::{EditPlaylistOptions, NewPlaylistKind, PlaylistOutcome};
-use rbx_sdk::{MyTagOp, MyTagsOutcome};
+use rbx_sdk::{MyTagOp, MyTagsOutcome, ReloadOutcome, TagField};
 
 /// The track the edits change.
 const TRACK: &str = "10001";
+
+/// The track a reload reads again: pointed at a tagged file titled
+/// [`RELOADED`] (`target`).
+const RELOAD: &str = "10002";
+/// The title of [`RELOAD`]'s file.
+const RELOADED: &str = "Reloaded Title";
 
 #[derive(Debug, Clone, Copy)]
 enum Write {
@@ -59,9 +66,10 @@ enum Write {
     Playlist,
     Members,
     Artwork,
+    Reload,
 }
 
-const WRITES: [Write; 7] = [
+const WRITES: [Write; 8] = [
     Write::Add,
     Write::Edit,
     Write::Delete,
@@ -69,6 +77,7 @@ const WRITES: [Write; 7] = [
     Write::Playlist,
     Write::Members,
     Write::Artwork,
+    Write::Reload,
 ];
 
 /// The track the member writes move: added to `Loose` (duplicates
@@ -125,8 +134,16 @@ struct Target {
 }
 
 fn target() -> Target {
+    let lib = library(&LibrarySpec::default());
+    let file = tagged_aiff(
+        &lib,
+        "reload.aiff",
+        &[(TagField::Title, RELOADED), (TagField::Artist, "Bravo")],
+        None,
+    );
+    point_at(&lib, RELOAD, &file);
     Target {
-        lib: library(&LibrarySpec::default()),
+        lib,
         n: Cell::new(0),
     }
 }
@@ -281,6 +298,35 @@ impl Write {
                         message: r.message,
                     },
                     EditOutcome::Failed(f) => Got::Failed {
+                        error: f.error,
+                        changed: f.library_changed,
+                    },
+                }
+            }
+            Write::Reload => {
+                // The same file each time: the row written again.
+                let options = EditTrackOptions {
+                    access,
+                    override_write_checks: override_checks,
+                    ..edit_granted(None)
+                };
+                let outcome = if nothing_running {
+                    reload_tags(master, RELOAD, &options)
+                } else {
+                    rbx_sdk::reload_tags(master, RELOAD, &options)
+                };
+                match outcome {
+                    ReloadOutcome::Reloaded(r) => {
+                        assert!(r.columns_written > 0);
+                        let shown = t.lib.copy().track(RELOAD).unwrap().summary.title;
+                        assert_eq!(shown, RELOADED);
+                        Got::Written(r.overridden_checks)
+                    }
+                    ReloadOutcome::Refused(r) => Got::Refused {
+                        reason: r.reason.to_string(),
+                        message: r.message,
+                    },
+                    ReloadOutcome::Failed(f) => Got::Failed {
                         error: f.error,
                         changed: f.library_changed,
                     },
@@ -757,6 +803,26 @@ fn the_override_lifts_nothing_else() {
     }
     assert_eq!(t.master(), before, "nothing written");
 
+    // The reload's own refusals: ids no track has, and a track whose
+    // stored path is not a file here.
+    let options = EditTrackOptions {
+        override_write_checks: true,
+        ..edit_granted(None)
+    };
+    for (id, want) in [
+        ("424242", "not_found"),
+        ("x-1", "not_found"),
+        (TRACK, "file_unreachable"),
+    ] {
+        match with_apps_running(&running, || {
+            rbx_sdk::reload_tags(&t.lib.master, id, &options)
+        }) {
+            ReloadOutcome::Refused(r) => assert_eq!(r.reason.to_string(), want, "{}", r.message),
+            other => panic!("expected refused {want}, got {other:#?}"),
+        }
+    }
+    assert_eq!(t.master(), before, "nothing written");
+
     // A delete with no ids.
     let options = DeleteTracksOptions {
         override_write_checks: true,
@@ -858,6 +924,16 @@ fn a_held_connection_refuses_and_the_override_writes_beside_it() {
                 )
                 .as_deref(),
                 Some("1")
+            ),
+            // The second reload: the file's title, the row written again.
+            Write::Reload => assert_eq!(
+                text(
+                    &held,
+                    "SELECT Title || ' ' || CAST(rb_local_usn > 1000 AS TEXT) FROM djmdContent \
+                     WHERE ID = '10002'"
+                )
+                .as_deref(),
+                Some("Reloaded Title 1")
             ),
             // The second write, a reorder: both of Loose's entries written.
             Write::Members => assert_eq!(
