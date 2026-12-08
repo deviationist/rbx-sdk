@@ -304,11 +304,13 @@ tc_stopped() { TC_STOP=(); }
 # tc_mkdir_tree whole.
 _tc_on_exit() {
   local rc=$? i item
+  # The drops first, and every stop tolerant of a process already gone: under
+  # `set -e` a failing command would end this trap early.
+  for item in "${TC_DROP[@]}"; do rm -f -- "$item" || true; done
   for item in "${TC_STOP[@]}"; do
-    kill -TERM "$item" 2>/dev/null
-    wait "$item" 2>/dev/null
+    kill -TERM "$item" 2>/dev/null || true
+    wait "$item" 2>/dev/null || true
   done
-  for item in "${TC_DROP[@]}"; do rm -f -- "$item"; done
   [ "$rc" -ne 0 ] && [ "$TC_DONE" -eq 0 ] || return 0
   for ((i = ${#TC_MADE[@]} - 1; i >= 0; i--)); do
     item=${TC_MADE[$i]}
