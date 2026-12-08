@@ -582,9 +582,12 @@ folder, every audio file.
   category (Space ticks, Enter keeps, Esc drops); the review shows
   `my_tags: +Warm-up -Peak`; the change is written as one Replace with the
   ticked set, as the Info tab writes it.
-- `--dry-run`: reads the catalog and the track's tags; an id or name the
-  catalog lacks is `would refuse (invalid_value)`; the sets are compared:
-  `would change` or `unchanged`.
+- `--dry-run`: reads the catalog and the track's tags (with
+  `track_my_tag_ids`, hidden memberships included); a category id is
+  `would refuse (invalid_value)`; an id the catalog lacks is not predicted
+  as a refusal (it may be a live tag whose category is gone) but noted,
+  `not_known: my_tag_id_not_in_catalog`; the sets are compared:
+  `would change` or `unchanged`. (As built in rb 0.13.0.)
 - Text: `<id>: my_tags: Peak -> Peak, Warm-up`, or `unchanged (Peak)`.
   JSON: the SDK's outcome.
 - `--fields` for `rb library track` gains `my_tags`.
@@ -1075,9 +1078,11 @@ names the new call and that it writes artwork files into the share.
   image checked again: another SHA-256 than the review's writes nothing,
   exit 1.
 - **`--dry-run`**: `share_check` and the image check, reads only: `would
-  change: - -> /srv/covers/click.png (PNG 300×100; 3 files)`, `would refuse
-  (invalid_value: …)`, `would refuse (target_unsafe: …)`, or, for a clear of
-  none, `unchanged (no artwork; nothing written)`.
+  change: - -> /srv/covers/click.png (PNG 300×100; 3 files)`,
+  `would refuse (target_unsafe: …)`, or, for a clear of none, `unchanged (no
+  artwork; nothing written)`. A refused image is left out on stderr before
+  the plan runs, exactly as the edit leaves it out, so the dry run and the
+  edit agree on lines and exit codes. (As built in rb 0.14.0.)
 - **Text**: `10001: artwork: - -> /PIONEER/Artwork/3f2/…/artwork.png (3
   files)`; a clear, `10001: artwork: /PIONEER/Artwork/… -> - (the files
   stay)`. JSON: the SDK's `EditOutcome`.
@@ -1297,9 +1302,10 @@ rb library reload-tags --dry-run [OPTIONS] ...   # what each reload would do; wr
   cycle 2*); the dry run shows each change first.
 - `--local-path` finds the track through the map, as `rb library edit`
   does; the file read is still the library path, and a refusal says so:
-  `rb: 10001: file_unreachable: Reload Tag reads /Volumes/Music/set/a.aiff
-  (the path the library resolves here), not /srv/music/set/a.aiff (the path
-  map's): the library's paths are another machine's`.
+  `10001: refused (file_unreachable): Reload Tag reads
+  /Volumes/Music/set/a.aiff (the path the library resolves here), not
+  /srv/music/set/a.aiff (the path map's): the library's paths are another
+  machine's` (rb's usual refusal frame, as built in rb 0.14.0).
 - No form: an action with no value.
 - `--dry-run`, through a private copy and the SDK's tag read of each
   track's library path: `would reload /srv/music/set/a.aiff: title "click
