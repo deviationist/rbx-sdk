@@ -572,12 +572,14 @@ fn the_image_refusals_write_nothing() {
 fn a_fifo_named_as_an_image_is_refused_without_blocking() {
     let lib = art_library();
     let fifo = lib.root.path().join("x.jpg");
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
-        &fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-    )
-    .unwrap();
+    // `mkfifo(1)`: on Linux and macOS alike (rustix has no mkfifoat on macOS).
+    assert!(std::process::Command::new("mkfifo")
+        .arg("-m")
+        .arg("600")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
     let state = lib.state();
     let (tx, rx) = std::sync::mpsc::channel();
     let master = lib.master.clone();

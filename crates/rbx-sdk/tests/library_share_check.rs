@@ -229,7 +229,9 @@ fn a_three_character_entry_that_is_not_a_plain_folder_is_unsafe() {
 #[test]
 fn the_first_is_named_and_the_rest_counted() {
     let copy = Copy::new();
-    for name in ["fff", "abc", "ABC"] {
+    // `abd` and `ABC`, not `abc`: a case-insensitive file system (APFS)
+    // holds one of `abc` and `ABC` only.
+    for name in ["fff", "abd", "ABC"] {
         symlink(copy.outside(), copy.artwork().join(name)).unwrap();
     }
     let problem = copy.unsafe_();
@@ -246,7 +248,7 @@ fn the_first_is_named_and_the_rest_counted() {
     assert!(
         problem.message.starts_with(&format!(
             "{} is not a plain folder",
-            copy.artwork().join("abc").display()
+            copy.artwork().join("abd").display()
         )),
         "{problem}"
     );

@@ -1043,11 +1043,22 @@ mod tests {
         let hand = Hand::with(&["3F2"]);
         hand.file_in("3F2");
         hand.read_back().unwrap();
-        // Both there: the exact one is upstream's; the other is stray.
-        let hand = Hand::with(&["3F2"]);
-        hand.file();
-        hand.file_in("3F2");
-        hand.fails("new or changed: [/PIONEER/Artwork/3F2/");
+        // Both there: the exact one is upstream's; the other is stray. Only
+        // where the file system keeps both spellings: a case-insensitive one
+        // (APFS) holds one folder for `3F2` and `3f2`.
+        if case_sensitive() {
+            let hand = Hand::with(&["3F2"]);
+            hand.file();
+            hand.file_in("3F2");
+            hand.fails("new or changed: [/PIONEER/Artwork/3F2/");
+        }
+    }
+
+    /// Whether the temp directory's file system tells `A` from `a`.
+    fn case_sensitive() -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("A")).unwrap();
+        !dir.path().join("a").exists()
     }
 
     #[test]
