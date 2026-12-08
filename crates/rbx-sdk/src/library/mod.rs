@@ -43,8 +43,8 @@
 //! tracks from the collection (`delete_tracks`), each feature `write`, and
 //! their read-only read-back. The contract is `docs/library-edits.md`.
 //! It also holds the My Tag edit of one track (`edit_my_tags`, feature
-//! `write`) and the playlist tree's edit (`edit_playlist`, feature
-//! `write`).
+//! `write`), Reload Tag of one track (`reload_tags`, feature `write`) and
+//! the playlist tree's edit (`edit_playlist`, feature `write`).
 
 mod apps;
 mod artwork_image;
@@ -81,6 +81,8 @@ pub use edit::edit_my_tags;
 #[cfg(feature = "write")]
 pub use edit::edit_playlist;
 #[cfg(feature = "write")]
+pub use edit::reload_tags;
+#[cfg(feature = "write")]
 pub use edit::{add_track, delete_tracks, edit_track};
 pub use edit::{
     summarize_analysis, AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions,
@@ -96,6 +98,9 @@ pub use edit::{
     PlaylistRefusalReason, PlaylistValue,
 };
 pub use edit::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
+pub use edit::{
+    NewLookupRow, ReloadChange, ReloadCover, ReloadFailure, ReloadOutcome, ReloadRefusal, Reloaded,
+};
 pub use importable::is_importable;
 pub use in_use::{library_in_use, write_checks};
 pub use model::{

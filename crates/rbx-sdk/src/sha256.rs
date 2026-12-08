@@ -129,15 +129,20 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     for block in blocks {
         compress(&mut state, block);
     }
-    // The tail, the 0x80 marker, zeros, and the length in bits: one or two
-    // blocks.
+    finish(state, rest, bytes.len() as u64)
+}
+
+/// The digest from the state after every whole block, the bytes past the
+/// last one (fewer than 64) and the message's length: the tail, the 0x80
+/// marker, zeros, and the length in bits, in one or two blocks.
+fn finish(mut state: [u32; 8], rest: &[u8], len: u64) -> [u8; 32] {
     let mut tail = [0_u8; 128];
     tail[..rest.len()].copy_from_slice(rest);
     tail[rest.len()] = 0x80;
-    let len = if rest.len() < 56 { 64 } else { 128 };
-    let bits = (bytes.len() as u64).wrapping_mul(8);
-    tail[len - 8..len].copy_from_slice(&bits.to_be_bytes());
-    for block in tail[..len].as_chunks::<64>().0 {
+    let blocks = if rest.len() < 56 { 64 } else { 128 };
+    let bits = len.wrapping_mul(8);
+    tail[blocks - 8..blocks].copy_from_slice(&bits.to_be_bytes());
+    for block in tail[..blocks].as_chunks::<64>().0 {
         compress(&mut state, block);
     }
     let mut out = [0_u8; 32];
@@ -147,16 +152,55 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     out
 }
 
+/// The digest as 64 lowercase hex digits.
+fn hex(digest: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    digest.iter().fold(String::with_capacity(64), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// [`sha256_hex`] of everything `reader` gives, read in pieces (a file of
+/// any size is never held whole), and how many bytes that was. Only reads.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn sha256_hex_reader(mut reader: impl std::io::Read) -> std::io::Result<(u64, String)> {
+    let mut state = H0;
+    let mut buf = vec![0_u8; 64 * 1024];
+    // A block begun by one read and finished by the next.
+    let mut pending: Vec<u8> = Vec::with_capacity(64);
+    let mut len: u64 = 0;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        len += n as u64;
+        let mut data = &buf[..n];
+        if !pending.is_empty() {
+            let take = (64 - pending.len()).min(data.len());
+            pending.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if let Ok(block) = <&[u8; 64]>::try_from(pending.as_slice()) {
+                compress(&mut state, block);
+                pending.clear();
+            }
+        }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut state, block);
+        }
+        pending.extend_from_slice(rest);
+    }
+    Ok((len, hex(&finish(state, &pending, len))))
+}
+
 /// [`sha256`] as 64 lowercase hex digits.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    sha256(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut out, b| {
-            let _ = write!(out, "{b:02x}");
-            out
-        })
+    hex(&sha256(bytes))
 }
 
 #[cfg(test)]
@@ -209,6 +253,30 @@ mod tests {
         ];
         for (n, want) in cases {
             assert_eq!(sha256_hex(&vec![b'a'; n]), want, "{n} bytes");
+        }
+    }
+
+    /// The streamed digest is the whole one, however the reads cut the
+    /// bytes (a reader that gives a few bytes at a time crosses every block
+    /// boundary).
+    #[test]
+    fn the_streamed_digest_is_the_whole_ones() {
+        struct Dribble<'a>(&'a [u8], usize);
+        impl std::io::Read for Dribble<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.1.min(self.0.len()).min(buf.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let bytes: Vec<u8> = (0..200_000_u32).map(|i| (i * 7 % 251) as u8).collect();
+        for len in [0, 1, 55, 56, 63, 64, 65, 127, 128, 65_536, 65_600, 200_000] {
+            let want = sha256_hex(&bytes[..len]);
+            for step in [1, 3, 63, 64, 65, 100_000] {
+                let got = sha256_hex_reader(Dribble(&bytes[..len], step)).unwrap();
+                assert_eq!(got, (len as u64, want.clone()), "{len} bytes by {step}");
+            }
         }
     }
 }

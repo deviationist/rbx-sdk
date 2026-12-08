@@ -120,7 +120,18 @@ other table moved (`docs/library-edits.md`, `docs/library.md`).
    removed from it, or put in a new order; what upstream's crate would
    write and its app never sends (a child under a playlist, tracks under a
    folder), and what the crate writes wrongly (a track named twice, a
-   reorder of a playlist holding a track twice), is refused. All of them
+   reorder of a playlist holding a track twice), is refused. The sixth is
+   rekordbox's Reload Tag on one track, through upstream's own call
+   (`reload_tags`, feature `write`): the track's row read again from its
+   own file, the stored path as the library resolves it on this machine
+   (never the path map's: a track whose file is not here is refused
+   `file_unreachable`, naming the map's local path). The audio file is only
+   read, its size, modification time and SHA-256 read back; every column
+   the tags fill is written again, also when its value stays; a name the
+   library lacks gets a lookup row, a key spelled as the library does not
+   spell it included (as upstream's app); for a track with no artwork the
+   file's picture is filed in the share, so that needs the share folder
+   and the share guard. All of them
    run the
    write checks first: they refuse while the database's own SQLite sidecar files are
    beside the copy (`not_at_rest`) or rekordbox, its agent or rbxport runs
@@ -278,7 +289,8 @@ read a dependency's `.cargo/config.toml`.
   checks, the lists for an edit form (key names, colours, importable files)
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`),
   editing one field of a track (`edit_track`), a track's My Tags
-  (`edit_my_tags`), removing tracks from the collection (`delete_tracks`)
+  (`edit_my_tags`), Reload Tag (`reload_tags`), removing tracks from the
+  collection (`delete_tracks`)
   and editing the playlist tree and a playlist's tracks (`edit_playlist`): the target and the write checks (the
   override, its risks, what the checks cannot see), the stored path, the
   steps,

@@ -12,7 +12,8 @@
 //! copy, listing and file read-back) and `delete` (`delete_tracks`) only
 //! with `write`, and the last five hold every write site of the edit
 //! surface.
-//! `my_tags` (`edit_my_tags`, a track's My Tags) and `playlist`
+//! `my_tags` (`edit_my_tags`, a track's My Tags), `reload`
+//! (`reload_tags`, Reload Tag from a track's own file) and `playlist`
 //! (`edit_playlist`, the playlist tree) are built only with `write` too and
 //! hold those calls' write sites.
 
@@ -31,6 +32,8 @@ mod names;
 #[cfg(feature = "write")]
 mod playlist;
 pub(crate) mod read;
+#[cfg(feature = "write")]
+mod reload;
 mod summary;
 #[cfg(feature = "write")]
 mod target;
@@ -55,10 +58,15 @@ pub use model::{
     PlaylistRefusalReason, PlaylistValue,
 };
 pub use model::{MyTagEdit, MyTagOp, MyTagsEdited, MyTagsFailure, MyTagsOutcome, MyTagsRefusal};
+pub use model::{
+    NewLookupRow, ReloadChange, ReloadCover, ReloadFailure, ReloadOutcome, ReloadRefusal, Reloaded,
+};
 #[cfg(feature = "write")]
 pub use my_tags::edit_my_tags;
 #[cfg(feature = "write")]
 pub use playlist::edit_playlist;
+#[cfg(feature = "write")]
+pub use reload::reload_tags;
 pub use summary::summarize_analysis;
 #[cfg(feature = "write")]
 pub use track_edit::edit_track;
