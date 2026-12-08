@@ -17,10 +17,12 @@
 //! upstream's app's Reload Tag makes (`src-tauri/src/commands.rs:4362`);
 //! the edits it returns are counted, then dropped (no Undo is kept). The
 //! SDK writes no SQL of its own here: what it reads before and after are
-//! SELECTs (`read.rs`). The audio file is only read: the SDK's tag read, its
-//! picture, and its size, modification time and SHA-256 before and after;
-//! upstream opens it read-only (`rbl_db::import::read_tags`); no tag writer
-//! is called. For a track with no artwork upstream may file the file's
+//! SELECTs (`read.rs`). The audio file is only read: upstream's own tag
+//! read (`rbl_db::import::read_tags`, the tags without the picture, which
+//! opens it read-only), for a track with no artwork its picture, and its
+//! size, modification time and SHA-256 before and after; no tag writer is
+//! called. The read-back checks the row against the tags upstream's read
+//! gave (`check_against_tags`). For a track with no artwork upstream may file the file's
 //! picture in the share while its transaction is open; the share guard,
 //! the listing and the read-back of those files are the artwork edit's
 //! (`artwork.rs`).
@@ -30,6 +32,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rbl_db::import::{ImportError, TrackTags};
 use rbl_db::write::Writer;
 
 use super::artwork::{self, Filed, Listing, ShareReport};
@@ -40,7 +43,7 @@ use super::model::{
 use super::read::{self, TableMark};
 use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
-use crate::error::{ErrorInfo, ErrorKind, LibraryError, TagError};
+use crate::error::{ErrorInfo, ErrorKind, LibraryError};
 use crate::library::apps::apps_running;
 use crate::library::copy::LibraryCopy;
 use crate::library::importable::is_importable;
@@ -49,7 +52,6 @@ use crate::library::open::{self, guard};
 use crate::library::share_check::{share_check, ShareProblem, ShareReason};
 use crate::path_map::PathMap;
 use crate::sha256::{sha256_hex, sha256_hex_reader};
-use crate::tags::TagFields;
 use crate::version::EDIT_SCHEMA_VERSION;
 
 // Upstream's refusals in `reload_tags_with_undo`
@@ -403,6 +405,11 @@ fn no_track(id: &str) -> Stop {
 /// path upstream reads and, when the path map covers it, the map's
 /// `local_path`, which a reload does not read.
 fn unreachable(file: &str, map: Option<&PathMap>) -> Stop {
+    unreachable_because(file, map, "")
+}
+
+/// [`unreachable`] with `why` said after "not a file here".
+fn unreachable_because(file: &str, map: Option<&PathMap>, why: &str) -> Stop {
     let mapped = map
         .and_then(|m| m.map_path(file))
         .map_or_else(String::new, |local| {
@@ -416,21 +423,22 @@ fn unreachable(file: &str, map: Option<&PathMap>) -> Stop {
         EditRefusalReason::FileUnreachable,
         format!(
             "Reload Tag reads {file} (the path the library resolves on this machine), and it is \
-             not a file here{mapped}"
+             not a file here{why}{mapped}"
         ),
         file,
     )
 }
 
 /// Steps 3 and 5: the file upstream would read for the track, checked as
-/// its read checks it, then read with the SDK's tag read (over upstream's
-/// read). `file` is the stored path as the library resolves it. Refused:
-/// no stored path, a path that is not absolute (it would be read from the
-/// process's working directory), not a regular file here once links are
-/// followed (`file_unreachable`); not a format upstream reads
-/// (`unsupported_format`); tags that cannot be read (`unreadable`). Gives
-/// the fields the tag read found.
-fn check_file(id: &str, file: &str, map: Option<&PathMap>) -> Result<TagFields, Stop> {
+/// its read checks it, then its tags read with upstream's own read
+/// (`rbl_db::import::read_tags`, the tags only, without the picture, as
+/// upstream's reload reads them). `file` is the stored path as the library
+/// resolves it. Refused: no stored path, a path that is not absolute here
+/// (it would be read from the process's working directory; decision 11),
+/// not a regular file here once links are followed (`file_unreachable`);
+/// not a format upstream reads (`unsupported_format`); tags that cannot be
+/// read (`unreadable`). Gives the tags upstream's read found.
+fn check_file(id: &str, file: &str, map: Option<&PathMap>) -> Result<TrackTags, Stop> {
     if file.is_empty() {
         return Err(refuse_file(
             EditRefusalReason::FileUnreachable,
@@ -440,14 +448,11 @@ fn check_file(id: &str, file: &str, map: Option<&PathMap>) -> Result<TagFields, 
     }
     let path = Path::new(file);
     if !path.is_absolute() {
-        return Err(refuse_file(
-            EditRefusalReason::FileUnreachable,
-            format!(
-                "the track {id}'s stored path resolves to {file}, which is not an absolute path: \
-                 it would be read from the working directory, not from where the library keeps \
-                 the file"
-            ),
+        return Err(unreachable_because(
             file,
+            map,
+            ": it is not an absolute path here (a library made on another system, such as a \
+             Windows one's `C:/…`), so it would be read from the working directory",
         ));
     }
     if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
@@ -460,31 +465,21 @@ fn check_file(id: &str, file: &str, map: Option<&PathMap>) -> Result<TagFields, 
             file,
         ));
     }
-    match crate::tags::read_tags(path) {
-        Ok(read) => Ok(read.fields),
-        Err(e) => Err(tag_refusal(file, map, e)),
-    }
-}
-
-/// The SDK's tag read's error, as the reload's refusal.
-fn tag_refusal(file: &str, map: Option<&PathMap>, e: TagError) -> Stop {
-    match e {
-        TagError::NotFound(_) => unreachable(file, map),
-        TagError::Unsupported(m) if m.ends_with(NOT_A_FILE) => unreachable(file, map),
-        TagError::Unsupported(m) => refuse_file(EditRefusalReason::UnsupportedFormat, m, file),
-        // The tag reader panicked: fail closed, nothing written.
-        TagError::Internal(m) => fail(ErrorKind::Internal, m, false),
-        TagError::Unreadable(reason) => refuse_file(
+    let read = guard("reading the tags", || rbl_db::import::read_tags(path))
+        .map_err(|e| fail_library(&e, false))?;
+    read.map_err(|e| match e {
+        ImportError::NotAFile(_) => unreachable(file, map),
+        ImportError::UnsupportedFormat { .. } => refuse_file(
+            EditRefusalReason::UnsupportedFormat,
+            format!("{file} is not a format rekordbox plays: {e}"),
+            file,
+        ),
+        ImportError::Unreadable { reason, .. } => refuse_file(
             EditRefusalReason::Unreadable,
             format!("the tags of {file} cannot be read: {reason}"),
             file,
         ),
-        other => refuse_file(
-            EditRefusalReason::Unreadable,
-            format!("the tags of {file} cannot be read: {other}"),
-            file,
-        ),
-    }
+    })
 }
 
 /// Whether the row shows artwork, as upstream's reload asks before it
@@ -604,8 +599,9 @@ struct Written {
     /// `djmdContent`'s highest `rb_local_usn` before the call.
     content_top: Option<i64>,
     audio: AudioFacts,
-    /// The file's tags as the SDK read them before the call.
-    fields: TagFields,
+    /// The file's tags as upstream's read gave them before the call: what
+    /// its reload writes from.
+    tags: TrackTags,
     cover: CoverBefore,
     /// Upstream's count of the columns it wrote.
     upstream_count: usize,
@@ -734,7 +730,7 @@ fn write(
     .map_err(|e| fail_library(&e, false))?;
     let file = guard("resolving the stored path", || paths.resolve(&stored))
         .map_err(|e| fail_library(&e, false))?;
-    let fields = check_file(id, &file, options.path_map.as_ref())?;
+    let tags = check_file(id, &file, options.path_map.as_ref())?;
     let row_before =
         read::content_row(writer.library(), id).map_err(|e| fail_library(&e, false))?;
     let share = if has_artwork(&row_before) {
@@ -782,8 +778,12 @@ fn write(
             CoverBefore::HasArtwork
         }
         Some(share) => {
+            // As upstream: a picture that cannot be read is no picture (its
+            // reload logs the error and goes on). Should upstream file one
+            // all the same, the cover's read-back fails.
             let picture = crate::tags::read_artwork(Path::new(&file))
-                .map_err(|e| tag_refusal(&file, options.path_map.as_ref(), e))?
+                .ok()
+                .flatten()
                 .map(|a| a.data);
             let listing = artwork::list(&share).map_err(|e| {
                 refuse_file(
@@ -853,7 +853,7 @@ fn write(
         others,
         content_top,
         audio,
-        fields,
+        tags,
         cover,
         upstream_count: columns_written,
         edit_count: edits.len(),
@@ -905,6 +905,18 @@ fn name_of(rows: &Rows, table: &str, id: &str) -> Option<String> {
         .and_then(|r| plain(r.get(column)))
 }
 
+/// The name of the live row whose `ID` is `id` in `rows`, as upstream's
+/// lookups join live rows only; `None` when no live row has it.
+fn live_name_of(rows: &Rows, table: &str, id: &str) -> Option<String> {
+    let column = name_column(table);
+    rows.values()
+        .find(|r| {
+            plain(r.get("ID")).as_deref() == Some(id)
+                && plain(r.get("rb_local_deleted")).as_deref() == Some("0")
+        })
+        .and_then(|r| plain(r.get(column)))
+}
+
 /// A row's `rb_local_usn` as a number.
 fn usn(row: &Row) -> Option<i64> {
     plain(row.get("rb_local_usn"))?.trim().parse().ok()
@@ -928,22 +940,22 @@ fn columns_moved(before: &Row, after: &Row) -> BTreeSet<String> {
 
 /// The names a new row of each lookup table may have: those the file's tags
 /// give, as upstream takes them (trimmed, but the key, which is matched as
-/// the tag spells it), and for an album the track's album before (upstream
-/// keeps its name when the tag gives an album artist and no album).
+/// the tag spells it), and for an album the track's live album before
+/// (upstream keeps its name when the tag gives an album artist and no
+/// album; it reads the album through a join on live rows only).
 fn expected_names(w: &Written) -> BTreeMap<&'static str, BTreeSet<String>> {
-    let f = &w.fields;
-    let trimmed = |values: &[&Option<String>]| -> BTreeSet<String> {
+    let t = &w.tags;
+    let trimmed = |values: &[&String]| -> BTreeSet<String> {
         values
             .iter()
-            .filter_map(|v| v.as_deref())
-            .map(str::trim)
+            .map(|v| v.trim())
             .filter(|v| !v.is_empty())
             .map(str::to_string)
             .collect()
     };
-    let mut albums = trimmed(&[&f.album]);
+    let mut albums = trimmed(&[&t.album]);
     if let Some(current) = plain(w.row_before.get("AlbumID"))
-        .and_then(|album| name_of(&w.lookups_before["djmdAlbum"], "djmdAlbum", &album))
+        .and_then(|album| live_name_of(&w.lookups_before["djmdAlbum"], "djmdAlbum", &album))
         .filter(|name| !name.is_empty())
     {
         albums.insert(current);
@@ -952,19 +964,22 @@ fn expected_names(w: &Written) -> BTreeMap<&'static str, BTreeSet<String>> {
         (
             "djmdArtist",
             trimmed(&[
-                &f.artist,
-                &f.original_artist,
-                &f.composer,
-                &f.remixer,
-                &f.album_artist,
+                &t.artist,
+                &t.original_artist,
+                &t.composer,
+                &t.remixer,
+                &t.album_artist,
             ]),
         ),
         ("djmdAlbum", albums),
-        ("djmdGenre", trimmed(&[&f.genre])),
-        ("djmdLabel", trimmed(&[&f.label])),
+        ("djmdGenre", trimmed(&[&t.genre])),
+        ("djmdLabel", trimmed(&[&t.label])),
         (
             "djmdKey",
-            f.key.iter().filter(|k| !k.is_empty()).cloned().collect(),
+            std::iter::once(&t.key)
+                .filter(|k| !k.is_empty())
+                .cloned()
+                .collect(),
         ),
     ])
 }
@@ -1042,12 +1057,7 @@ fn check_lookups(
         found.sort_by(|a, b| a.id.cmp(&b.id));
         new_rows.extend(found);
     }
-    let album_artist = w
-        .fields
-        .album_artist
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or_default();
+    let album_artist = w.tags.album_artist.trim();
     for (_, album) in &new_albums {
         let Some(artist) = plain(album.get("AlbumArtistID")).filter(|a| !a.is_empty()) else {
             continue;
@@ -1065,6 +1075,170 @@ fn check_lookups(
         }
     }
     Ok(new_rows)
+}
+
+/// The columns the file's tags let upstream's reload write
+/// (`reload_tags_with_undo`, `crates/rbl-db/src/write.rs`), each with the
+/// value it writes when the SDK can name it from the tags alone:
+/// `Some(value)` as `plain` gives it, `None` for a lookup column or the
+/// artwork, checked their own way. The title always (the file name when
+/// the tag has none); a text column, a lookup column, the album and the
+/// key only when their tag is not empty, as upstream tests them
+/// (untrimmed); a number when it is not 0; the release date when the tag
+/// has one; `FileType` when the read confirmed an MP4 codec (an `.m4a`);
+/// the BPM when the tag has one and the track had no analysis; `ImagePath`
+/// only for a track with no artwork.
+fn columns_the_tags_fill(w: &Written) -> BTreeMap<&'static str, Option<String>> {
+    let t = &w.tags;
+    let mut out = BTreeMap::new();
+    if let Some(kind) = t.mp4_file_type {
+        out.insert("FileType", Some(kind.to_string()));
+    }
+    for (column, value) in [
+        ("Title", &t.title),
+        ("Commnt", &t.comment),
+        ("Subtitle", &t.subtitle),
+        ("Lyricist", &t.lyricist),
+        ("ISRC", &t.isrc),
+    ] {
+        if !value.is_empty() {
+            out.insert(column, Some(value.clone()));
+        }
+    }
+    for (column, value) in [
+        ("ArtistID", &t.artist),
+        ("GenreID", &t.genre),
+        ("LabelID", &t.label),
+        ("OrgArtistID", &t.original_artist),
+        ("ComposerID", &t.composer),
+        ("RemixerID", &t.remixer),
+    ] {
+        if !value.is_empty() {
+            out.insert(column, None);
+        }
+    }
+    if !t.album.is_empty() || !t.album_artist.is_empty() {
+        out.insert("AlbumID", None);
+    }
+    if !t.key.is_empty() {
+        out.insert("KeyID", None);
+    }
+    for (column, n) in [
+        ("ReleaseYear", t.year),
+        ("TrackNo", t.track_no),
+        ("DiscNo", t.disc_no),
+    ] {
+        if n != 0 {
+            out.insert(column, Some(n.to_string()));
+        }
+    }
+    if let Some(date) = &t.release_date {
+        out.insert("ReleaseDate", Some(date.clone()));
+    }
+    if let Some(bpm) = t.bpm_x100 {
+        if without_analysis(&w.row_before) {
+            out.insert("BPM", Some(bpm.to_string()));
+        }
+    }
+    if matches!(w.cover, CoverBefore::NoArtwork { .. }) {
+        out.insert("ImagePath", None);
+    }
+    out
+}
+
+/// The row after the reload, checked against the file's tags: no column
+/// moved that the tags do not fill (`columns_the_tags_fill`), and each
+/// column the tags fill holds what upstream writes from them: the tag's
+/// text exactly, its number, its date; the six artist, genre and label
+/// columns the live row named the trimmed tag (NULL for a tag of spaces
+/// only, which upstream interns as no name); `KeyID` a live `djmdKey` row
+/// whose `ScaleName` is the tag exactly; `AlbumID`, when it moved, a live
+/// album of a name the tags give (`expected_names`).
+fn check_against_tags(
+    id: &str,
+    w: &Written,
+    moved: &BTreeSet<String>,
+    row: &Row,
+    lookups: &BTreeMap<&'static str, Rows>,
+) -> Result<(), Stop> {
+    let filled = columns_the_tags_fill(w);
+    let stray: Vec<&str> = RELOAD_SET
+        .iter()
+        .copied()
+        .filter(|c| moved.contains(*c) && !filled.contains_key(c))
+        .collect();
+    if !stray.is_empty() {
+        return Err(broken(format!(
+            "after the reload of {id} {} changed, though the file's tags fill none of them",
+            stray.join(", ")
+        )));
+    }
+    let t = &w.tags;
+    let mismatch = |column: &str, now: Option<String>, want: &str| {
+        broken(format!(
+            "after the reload of {id} its {column} is {}, not {want} as the file's tags give",
+            now.map_or_else(|| "NULL".to_string(), |v| format!("`{v}`"))
+        ))
+    };
+    for (column, want) in &filled {
+        let now = plain(row.get(*column));
+        if let Some(want) = want {
+            if now.as_deref() != Some(want.as_str()) {
+                return Err(mismatch(column, now, &format!("`{want}`")));
+            }
+            continue;
+        }
+        let tag = match *column {
+            "ArtistID" => &t.artist,
+            "GenreID" => &t.genre,
+            "LabelID" => &t.label,
+            "OrgArtistID" => &t.original_artist,
+            "ComposerID" => &t.composer,
+            "RemixerID" => &t.remixer,
+            "KeyID" => &t.key,
+            _ => continue,
+        };
+        let table = LOOKUP_COLUMNS
+            .iter()
+            .find(|(c, _)| c == column)
+            .map_or("djmdArtist", |(_, t)| *t);
+        // `intern` takes the name trimmed; a key is looked up as spelled.
+        let name = if *column == "KeyID" {
+            tag.as_str()
+        } else {
+            tag.trim()
+        };
+        if name.is_empty() {
+            if now.is_some() {
+                return Err(mismatch(column, now, "NULL (the tag holds spaces only)"));
+            }
+            continue;
+        }
+        let named = now
+            .as_deref()
+            .and_then(|row_id| live_name_of(&lookups[table], table, row_id));
+        if named.as_deref() != Some(name) {
+            return Err(mismatch(
+                column,
+                now,
+                &format!("the live {table} row named `{name}`"),
+            ));
+        }
+    }
+    if moved.contains("AlbumID") {
+        let now = plain(row.get("AlbumID"));
+        let named = now
+            .as_deref()
+            .and_then(|album| live_name_of(&lookups["djmdAlbum"], "djmdAlbum", album));
+        if !named.is_some_and(|n| expected_names(w)["djmdAlbum"].contains(&n)) {
+            return Err(mismatch(
+                "AlbumID",
+                now,
+                "a live album of a name the tags give",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the row had no analysis, as upstream asks before it takes a
@@ -1245,6 +1419,8 @@ fn read_back(
             outside.join(", ")
         )));
     }
+    let lookups_after = lookup_rows(&copy.db).map_err(|e| fail_library(&e, true))?;
+    check_against_tags(id, w, &moved, &row, &lookups_after)?;
     let values_changed: Vec<&str> = RELOAD_SET
         .iter()
         .copied()
@@ -1299,7 +1475,6 @@ fn read_back(
              a tag's BPM only for a track with none"
         )));
     }
-    let lookups_after = lookup_rows(&copy.db).map_err(|e| fail_library(&e, true))?;
     let new_rows = check_lookups(id, w, &lookups_after, &row)?;
     let others =
         read::table_marks(&copy.db, &TABLES_WRITTEN).map_err(|e| fail_library(&e, true))?;

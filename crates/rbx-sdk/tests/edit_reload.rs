@@ -28,9 +28,9 @@ use std::path::{Path, PathBuf};
 use edit_common::{
     edit_granted, edit_track, edited, key_names, library, lookup_id, point_at, raw_sql,
     reload_failed, reload_refused, reload_tags, reloaded, rows_by_id, set, tables_but, tagged_aiff,
-    Lib,
+    tagged_audio, Lib,
 };
-use rbx_sdk::testing::{jpeg_image, png_image, LibrarySpec};
+use rbx_sdk::testing::{jpeg_image, png_image, Fixture, LibrarySpec};
 use rbx_sdk::{
     EditField, EditRefusalReason, FieldValue, LibraryCopy, NewLookupRow, ReloadChange, ReloadCover,
     Reloaded, TagField, EDIT_SCHEMA_VERSION,
@@ -653,17 +653,39 @@ fn the_refusals_write_nothing() {
         assert_eq!(lib.state(), state, "{}", file.display());
     }
 
-    // No stored path, and a relative one.
-    for path in ["", "relative/night-shift.aiff"] {
+    // No stored path, a relative one, and a Windows library's (decision
+    // 11): not absolute here, refused even when the map gives a real file,
+    // which the message names.
+    let windows = edit_common::edit_granted(Some(&format!("C:/Music={}", lib.audio.display())));
+    fs::write(lib.audio.join("a.aiff"), b"not read").unwrap();
+    for (path, options, says) in [
+        ("", &options, "has no stored path"),
+        (
+            "relative/night-shift.aiff",
+            &options,
+            "not an absolute path here",
+        ),
+        ("C:/Music/a.aiff", &windows, "not an absolute path here"),
+    ] {
         raw_sql(
             &lib,
             &format!("UPDATE djmdContent SET FolderPath = '{path}' WHERE ID = '{PLAIN}';"),
         );
         let state = lib.state();
-        let r = reload_refused(reload_tags(&lib.master, PLAIN, &options));
+        let r = reload_refused(reload_tags(&lib.master, PLAIN, options));
         assert_eq!(r.reason, EditRefusalReason::FileUnreachable, "{path:?}");
+        assert!(r.message.contains(says), "{path:?}: {}", r.message);
         assert_eq!(lib.state(), state);
     }
+    let r = reload_refused(reload_tags(&lib.master, PLAIN, &windows));
+    assert!(
+        r.message.contains(&format!(
+            "the path map gives {} for it, which is not read",
+            lib.audio.join("a.aiff").display()
+        )),
+        "{}",
+        r.message
+    );
 
     // Ids no track has.
     let state = lib.state();
@@ -797,4 +819,102 @@ fn a_failure_after_the_cover_reports_it_and_leaves_it() {
         assert_eq!(now.get(path), Some(bytes));
     }
     assert_eq!(audio(&file), was);
+}
+
+/// An M4A (AAC): upstream's read confirms the codec, so the reload writes
+/// `FileType` 4 over the fixture's FLAC type (5).
+#[test]
+fn an_m4a_writes_its_file_type() {
+    let lib = art_library(&LibrarySpec::default());
+    let file = tagged_audio(
+        &lib,
+        Fixture::M4aAac,
+        "aac.m4a",
+        &[(TagField::Title, "Night Shift")],
+        None,
+    );
+    point_at(&lib, PLAIN, &file);
+    let r = reload_checked(&lib, PLAIN, &file);
+    let file_type = change(&r, "FileType");
+    assert_eq!(file_type.before, Some(FieldValue::Integer(5)));
+    assert_eq!(file_type.after, Some(FieldValue::Integer(4)));
+}
+
+/// The read-back rejects a wrong write. A trigger that runs inside
+/// upstream's transaction, after a column it writes, makes one more change
+/// that is not upstream's: each is `failed`, `library_changed: true`, with
+/// the check's own message; the share as it was.
+#[test]
+fn the_read_back_rejects_a_write_that_is_not_upstreams() {
+    let tags = [
+        (TagField::Title, "Night Shift"),
+        (TagField::Artist, "Bravo"),
+        (TagField::Comment, "From the tag"),
+        (TagField::TrackNumber, "7"),
+    ];
+    for (after, body, says) in [
+        (
+            "Title",
+            "UPDATE djmdContent SET Rating = 255 WHERE ID = NEW.ID;",
+            "has other values in Rating",
+        ),
+        (
+            "Title",
+            "INSERT INTO djmdGenre (ID, Name, UUID, rb_local_deleted, created_at, updated_at) \
+             VALUES ('987654', 'Rogue', 'rogue-uuid', 0, NEW.updated_at, NEW.updated_at);",
+            "is named `Rogue`, which no tag of the file gives",
+        ),
+        (
+            "Title",
+            "UPDATE djmdArtist SET Name = 'Alpha Renamed' WHERE Name = 'Alpha';",
+            "a djmdArtist row there before",
+        ),
+        (
+            "Title",
+            "UPDATE djmdContent SET rb_local_usn = rb_local_usn + 1000000 WHERE ID = '10003';",
+            "the tracks written are [10002, 10003]",
+        ),
+        (
+            "Title",
+            "UPDATE djmdContent SET KeyID = \
+             (SELECT ID FROM djmdKey WHERE ScaleName = 'Am' LIMIT 1) WHERE ID = NEW.ID;",
+            "KeyID changed, though the file's tags fill none of them",
+        ),
+        (
+            "TrackNo",
+            "UPDATE djmdContent SET Commnt = 'Tampered' WHERE ID = NEW.ID;",
+            "its Commnt is `Tampered`, not `From the tag`",
+        ),
+        (
+            "TrackNo",
+            "UPDATE djmdContent SET ArtistID = \
+             (SELECT ID FROM djmdArtist WHERE Name = 'Alpha' LIMIT 1) WHERE ID = NEW.ID;",
+            "not the live djmdArtist row named `Bravo`",
+        ),
+    ] {
+        let lib = art_library(&LibrarySpec::default());
+        let file = tagged_aiff(&lib, "plain.aiff", &tags, None);
+        point_at(&lib, PLAIN, &file);
+        raw_sql(
+            &lib,
+            &format!(
+                "CREATE TRIGGER not_upstreams AFTER UPDATE OF {after} ON djmdContent \
+                 WHEN NEW.ID = '{PLAIN}' BEGIN {body} END;"
+            ),
+        );
+        let share = share_state(&lib);
+        let was = audio(&file);
+        let f = reload_failed(reload_tags(&lib.master, PLAIN, &edit_granted(None)));
+        assert!(f.library_changed, "{says}");
+        assert_eq!(f.error.kind, rbx_sdk::ErrorKind::Internal, "{says}");
+        assert!(
+            f.error.message.contains(says),
+            "want {says:?}: {}",
+            f.error.message
+        );
+        assert!(!f.share_changed, "{says}");
+        assert_eq!(f.share_files, Some(Vec::new()));
+        assert_eq!(share_state(&lib), share);
+        assert_eq!(audio(&file), was);
+    }
 }

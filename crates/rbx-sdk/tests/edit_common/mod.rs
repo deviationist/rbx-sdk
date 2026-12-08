@@ -340,8 +340,18 @@ pub fn tagged_aiff(
     fields: &[(rbx_sdk::TagField, &str)],
     picture: Option<&[u8]>,
 ) -> PathBuf {
-    let path =
-        rbx_sdk::testing::audio_fixture(&lib.audio, rbx_sdk::testing::Fixture::Aiff, name).unwrap();
+    tagged_audio(lib, rbx_sdk::testing::Fixture::Aiff, name, fields, picture)
+}
+
+/// [`tagged_aiff`] of any committed fixture (`name` with its extension).
+pub fn tagged_audio(
+    lib: &Lib,
+    fixture: rbx_sdk::testing::Fixture,
+    name: &str,
+    fields: &[(rbx_sdk::TagField, &str)],
+    picture: Option<&[u8]>,
+) -> PathBuf {
+    let path = rbx_sdk::testing::audio_fixture(&lib.audio, fixture, name).unwrap();
     rbx_sdk::testing::tag_with_lofty(&path, fields, picture).unwrap();
     path
 }

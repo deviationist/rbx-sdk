@@ -1003,10 +1003,11 @@ refused; it works on the machine whose paths the library stores, and
 elsewhere for the tracks added without a map, whose stored path is their
 local path.
 
-**The file is only read, never written**: the SDK's tag read (over
-upstream's, `rbl_db::import::read_tags`, which opens the file read-only),
-the file's picture (`tags::read_artwork`), and its size, modification time
-and SHA-256 before and after the call (a read-only open, read in pieces).
+**The file is only read, never written**: upstream's own tag read
+(`rbl_db::import::read_tags`, the tags without the picture, as its reload
+reads them; it opens the file read-only), for a track with no artwork the
+file's picture (`tags::read_artwork`), and its size, modification time and
+SHA-256 before and after the call (a read-only open, read in pieces).
 No tag writer is called. The read-back compares them, and the tests watch
 the file and its folder with inotify through every reload (no modify,
 close-write, attribute, create, delete or move event).
@@ -1049,7 +1050,10 @@ that is not absolute, or the file is not a regular file here once links
 are followed; the message names the path upstream reads and, when the
 path map covers it, the map's `local_path`, which is not read);
 `unsupported_format` (not a format upstream reads, `is_importable`);
-`unreadable` (its tags cannot be read); and, for a track with no artwork,
+`unreadable` (its tags cannot be read; the picture is not read for this
+check, as upstream's reload never reads it for a track with artwork and
+passes a picture it cannot read over for one without: a picture that
+cannot be read is taken as no picture); and, for a track with no artwork,
 the share guard's `share_missing` and `target_unsafe` (*The target and the
 write checks*). The file checks and the share guard run **twice**: through
 a private copy of the library, before anything is opened for writing
@@ -1059,11 +1063,14 @@ read. A refusal about the track (`not_found`, `file_unreachable`,
 `unsupported_format`, `unreadable`) lets the next reload on the copy be
 tried; one about the copy stops the run (*Several edits on one copy*).
 
-**A path that is not absolute** is refused `file_unreachable`. Upstream
-would read it from the process's working directory, which is not where
-the library keeps the file. A small departure from rbxport, made for
-safety: rekordbox stores absolute paths, so only a hand-edited library
-has one.
+**A path that is not absolute here** is refused `file_unreachable`, with
+the same message (the map's `local_path` named when the map covers it) and
+a clause saying the path is not absolute here. Upstream would read it from
+the process's working directory, which is not where the library keeps the
+file. **A marked departure from rbxport, by the operator's choice**
+(`plans/more-edits.md`, decision 11). It also fires for every track of a
+library made on Windows and read on Linux or macOS: `C:/Music/a.mp3` is
+not an absolute path there.
 
 The steps, in order. The library does not change before step 7; every
 refusal comes before it. From step 7 on, a failure is `failed` with
@@ -1097,7 +1104,10 @@ refusal comes before it. From step 7 on, a failure is `failed` with
    `unreadable`), each `refused` only when a reread in the session shows
    the track's row, every table's mark, the counter and the listing as
    they were. Any other refusal or error is `failed`, `library_changed:
-   true`.
+   true`. Steps 3 and 5 refuse each of these first, so upstream refuses
+   only when the track or its file changes between step 5 and its own
+   read (another program, a race): the path is reachable by a race only,
+   and its message matching is what the unit tests pin.
 8. After, in the same session: the track's row. Upstream returns how many
    columns it wrote (`columns_written`) and an edit per column whose value
    changed; they are counted, then dropped (no Undo is kept).
@@ -1107,14 +1117,34 @@ refusal comes before it. From step 7 on, a failure is `failed` with
     private copy, `quick_check` passes. Then the read-back:
     - the track's row is the one the session left; the columns that
       differ from before are among the reload set and `rb_local_usn`,
-      `updated_at`; as many values changed as upstream returned edits;
+      `updated_at`;
+    - **checked against the file's tags** (upstream's read of step 5, the
+      one its reload writes from): a column moved only when the tags fill
+      it, as upstream tests them: `Title` always; `Commnt`, `Subtitle`,
+      `Lyricist`, `ISRC`, `ReleaseYear`, `ReleaseDate`, `TrackNo`, `DiscNo`
+      when their tag is filled (a number not 0); each artist, genre and
+      label column when its tag is not empty (untrimmed); `AlbumID` when
+      the album or the album artist tag is filled; `KeyID` when the key
+      tag is; `FileType` only for an `.m4a` whose codec the read
+      confirmed; `BPM` when the tag has one and the track had no analysis;
+      `ImagePath` only for a track with no artwork. And each column the
+      tags fill holds what upstream writes from them: a text column the
+      tag's text exactly, a number column the tag's number, `ReleaseDate`
+      the tag's date, `FileType` the codec's type; `ArtistID`, `GenreID`,
+      `LabelID`, `OrgArtistID`, `ComposerID` and `RemixerID` a live row
+      named the trimmed tag, or NULL for a tag of spaces only (upstream
+      interns no name then); `KeyID` a live `djmdKey` row whose
+      `ScaleName` is the tag exactly; `AlbumID`, when it moved, a live
+      album of a name the tags give (below);
+    - as many values changed as upstream returned edits;
       `columns_written` is above 0; `rb_local_usn` is above the one before
       and is the update counter; no other track was written; the BPM
       changed only for a track with no analysis;
     - every lookup row there before is as it was; rows were added only to
       the five lookup tables, each live, named by a value of the file's
       tags (trimmed as upstream takes them; a key exactly as the tag spells
-      it; an album also by the track's album before), and named by the
+      it; an album also by the track's live album before, as upstream reads
+      it), and named by the
       track's row (or, an artist, as the album artist of a new album, which
       must name a live artist of the tag's album artist); each is in
       `new_rows`;
@@ -1133,7 +1163,17 @@ refusal comes before it. From step 7 on, a failure is `failed` with
 11. `reloaded`.
 
 Every upstream call is guarded, as for `edit_track`; nothing unwinds out of
-`reload_tags`.
+`reload_tags`. The tests make the read-back catch a write that is not
+upstream's (`tests/edit_reload.rs`: triggers inside upstream's transaction
+that set another column, add a lookup row no tag names, rename a lookup
+row, write another track, set a key the file has none of, or overwrite a
+column with another value than the tag's).
+
+**What one call costs**: two private copies of the library (step 3's and
+the read-back's), about six reads of the audio file's tags (steps 3 and 5,
+upstream's own, and for a track with no artwork the picture read in step
+6 and upstream's), and two SHA-256 passes over the whole audio file. A
+caller that reloads many tracks (rb's batch) pays that per track.
 
 **What "unchanged" means**: a reload always writes the row with new update
 numbers, also when no value changes: `changed: false`, `changes` empty,
