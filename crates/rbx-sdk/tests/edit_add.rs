@@ -923,12 +923,18 @@ fn a_path_that_cannot_be_stored_as_given_is_refused() {
     let samples = rbx_sdk::testing::click_track(120.0, 8.0, 44_100);
     let not_utf8 = lib.audio.join(std::ffi::OsStr::from_bytes(b"caf\xe9.wav"));
     let backslash = lib.audio.join("left\\right.wav");
-    for path in [&not_utf8, &backslash] {
+    // macOS's file systems refuse a name that is not UTF-8 (EILSEQ), so no
+    // such path can exist there to be refused.
+    let mut cases = vec![(&backslash, "backslash")];
+    if !cfg!(target_os = "macos") {
+        cases.insert(0, (&not_utf8, "not UTF-8"));
+    }
+    for (path, _) in &cases {
         edit_common::wav(path, &samples);
         assert!(path.is_file());
     }
     let before = lib.state();
-    for (path, says) in [(&not_utf8, "not UTF-8"), (&backslash, "backslash")] {
+    for (path, says) in cases {
         for options in [granted(None), row_only(None)] {
             let r = refused(add_track(&lib.master, path, &options));
             assert_eq!(r.reason, AddRefusalReason::Unreadable, "{}", r.message);
