@@ -956,9 +956,12 @@ The steps, numbered as in *The pattern every new write follows*:
    `agentRegistry` (`read::table_marks`, `library/edit/read.rs:967`); for a
    set, a listing of `share/PIONEER/Artwork` two levels deep (each
    three-character folder, and each entry in it with its type).
-7. The call, guarded. Upstream's extension refusal cannot follow step 3
-   (the same path, the same rule); it stays pinned, so an upstream that
-   changes it shows. Any error is `failed`, `library_changed: true`, and for
+7. The call, guarded, given a private copy of the bytes step 3 checked,
+   removed when the call returns (decision 10). The copy and the listing
+   are made first and the share guard runs again last, right before the
+   call. Upstream's extension
+   refusal cannot follow step 3 (the same rule); it stays pinned, so an
+   upstream that changes it shows. Any error is `failed`, `library_changed: true`, and for
    a set the listing is taken again (*A failure*, below).
 8. After, in the session: the row, the edit upstream returned, the listing.
 9. The writer is dropped; no sidecar file of the database may remain (with
@@ -1506,11 +1509,12 @@ may change any before its slice starts.
 
 ### Decisions (cycle 2)
 
-Decisions 5 to 9 were the operator's, recorded 2026-12-07 with the options
-they were chosen from in *Decisions recorded*: Reload Tag taken (5), orphan
-files reported and left (6), the full image check, knowingly stricter than
-rbxport (7), a plain clear (8), and the tag key as rbxport's app makes it
-(9).
+Decisions 5 to 10 were the operator's, recorded 2026-12-07 with the
+options they were chosen from in *Decisions recorded*: Reload Tag taken
+(5), orphan files reported and left (6), the full image check, knowingly
+stricter than rbxport (7), a plain clear (8), the tag key as rbxport's app
+makes it (9), and upstream's artwork call given a private copy of the
+checked bytes (10, after S8's review; a marked small departure).
 
 ### Slices (cycle 2)
 
@@ -1924,6 +1928,7 @@ Each as the plan recommended.
 ### Operator, cycle 2 (2026-12-07)
 
 5 to 8 as the plan recommended; 9 against the recommendation, to follow
+rbxport's app; 10 after S8's review, a marked small departure from
 rbxport's app.
 
 | # | Question | Decision |
@@ -1933,6 +1938,7 @@ rbxport's app.
 | 7 | Checks on the image | **(a) The full check**: a regular file, at most 32 MiB, a signature matching the extension, and an image that decodes. **Knowingly stricter than rbxport, by the operator's choice**: the app's Add Artwork (`src-tauri/src/details.rs:542`) passes the chosen file straight to `set_artwork_with_undo`, which checks only the extension. Not taken: (b) without the decode; (c) upstream's rule and the regular-file check alone. |
 | 8 | Delete Artwork in rb (`--set artwork=`) | **(a) A plain clear**, no `--yes`; the output says the files stay and names them. Not taken: (b) `--yes` for a clear; (c) no clear in this cycle. |
 | 9 | Reload Tag and a tag key the library holds under another name | **(a) As rbxport's app**, changed from the planner's recommendation (b): the app's Reload Tag (`src-tauri/src/commands.rs:4362`) calls `reload_tags_with_undo` with no key check, so the key gets a new `djmdKey` row named as the tag spells it. The SDK does the same, reports the row in `new_rows`, and the read-back checks it; no refusal. Not taken: (b) refused first; (c) fixed after the call as `add_track` fixes it. |
+| 10 | What upstream's artwork call is given (recorded 2026-12-07, after S8's review) | **A private copy of the checked bytes**: the image check keeps the exact bytes it read (a crate-internal variant of `check_artwork_image` that gives them with the `ArtworkImage`); the SDK writes them to a new file, `image.<ext>` with the image's extension in lower case (as upstream lowers it: `UPPER.JPEG` is filed as `artwork.jpeg`), in a mode-0700 folder of its own under the system's temp directory, and gives that file to `set_artwork_with_undo`, so upstream files exactly the bytes that were checked. It closes the gap between the check and upstream's read, and a file swapped for a FIFO after the check cannot hang upstream's `std::fs::read`. The copy is removed when the call returns, in every outcome the process lives through (a process killed outright, `SIGKILL` or an abort, leaves it in the temp directory). **A marked small departure from rbxport, by the operator's choice**: the app gives the call the chosen file itself. Not taken: the image given straight to the call, as the app does (the read-back would then catch a change after the check, but only after the write). `library-edits.md`, *Artwork* |
 
 ## Chosen in this plan
 
@@ -1956,7 +1962,7 @@ image checks are decision 7, the tag key decision 9.
 
 ## Open decisions
 
-None: decisions 1 to 4 (cycle 1) and 5 to 9 (cycle 2) are taken
+None: decisions 1 to 4 (cycle 1) and 5 to 10 (cycle 2) are taken
 (*Decisions recorded*).
 
 ## Follow-ups

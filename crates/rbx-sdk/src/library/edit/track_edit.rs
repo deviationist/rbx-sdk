@@ -11,12 +11,18 @@
 //! (`messages_are_upstreams`); any other refusal is a failure.
 //!
 //! Every write is upstream's: `Writer::set_field_with_undo`,
-//! `set_rating_with_undo`, `set_color_with_undo`, `set_comment_with_undo` or
-//! `set_analysis_lock`. The edit each `*_with_undo` call returns is read for
-//! whether it is empty, then dropped: no Undo is kept. `set_analysis_lock`
-//! returns no edit and writes the row whether or not the lock changes, so
-//! the lock's `changed` is its bit before and after. The SDK writes no SQL of
-//! its own here.
+//! `set_rating_with_undo`, `set_color_with_undo`, `set_comment_with_undo`,
+//! `set_analysis_lock` or `set_artwork_with_undo`. The edit each
+//! `*_with_undo` call returns is read for whether it is empty, then dropped:
+//! no Undo is kept. `set_analysis_lock` returns no edit and writes the row
+//! whether or not the lock changes, so the lock's `changed` is its bit
+//! before and after. The SDK writes no SQL of its own here.
+//!
+//! The artwork is the one field whose call writes files: upstream's
+//! `set_artwork_with_undo` files the image in the share folder, then writes
+//! the row. Its share guard, the private copy of the checked image upstream
+//! is given, and the read-back of the files are `artwork.rs`
+//! (`docs/library-edits.md`, *Artwork*).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -24,18 +30,21 @@ use std::path::{Path, PathBuf};
 
 use rbl_db::write::{Changed, TrackEdit, TrackField, Writer};
 
+use super::artwork::{self, Listing, PrivateImage, SetAsked, ShareReport};
 use super::model::{
     EditFailure, EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited,
-    FieldEdit, FieldValue,
+    FieldEdit, FieldValue, WrittenFile,
 };
 use super::read::{self, StoredColumn, TableMark};
 use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
 use crate::library::apps::apps_running;
+use crate::library::artwork_image::{check_artwork_image_bytes, ArtworkImage};
 use crate::library::copy::LibraryCopy;
 use crate::library::model::{LibraryOptions, RunningApp, TrackDetails, WriteChecks};
 use crate::library::open::{self, guard};
+use crate::library::share_check::{share_check, ShareProblem, ShareReason};
 use crate::library::tracks::{color_id_stored, color_shown, ANALYSIS_LOCK};
 use crate::version::EDIT_SCHEMA_VERSION;
 
@@ -53,6 +62,10 @@ const OUTSIDE_THE_RANGE: &str = " is outside 0 to ";
 const NOT_A_RATING: &str = " is not a rating between 0 and 5";
 /// A key name no live `djmdKey` row has (`touch_key`).
 const NOT_A_KEY: &str = " is not a key the library knows";
+/// An image whose extension is not `jpg`, `jpeg` or `png` (`set_artwork`).
+/// The SDK's image check refuses it first, with the same message, so it
+/// cannot follow; pinned, so an upstream that changes the rule shows.
+const NOT_JPEG_OR_PNG: &str = " is not a JPEG or PNG";
 
 /// Why the edit stopped.
 #[derive(Debug)]
@@ -127,6 +140,15 @@ fn broken(message: impl Into<String>) -> Stop {
 /// rekordbox leaves it, but for the analysis lock: upstream writes its row
 /// either way, so `changed: false` there says the lock stayed, and the row's
 /// `rb_local_usn` moved. See `docs/library-edits.md`, *Editing a field*.
+///
+/// `artwork` is the one field whose call writes files: a set (an image's
+/// absolute path) needs the copy's share folder, runs the share guard
+/// (`share_missing`, `target_unsafe`) and the image check (`invalid_value`)
+/// before anything is written, files a copy of the checked bytes in the
+/// share and reads the files back (`artwork_files`); a failed set names
+/// what it left there (`share_changed`, `share_files`). A clear (empty)
+/// needs no share folder, writes no file, and is not called for a track
+/// that shows no artwork. See `docs/library-edits.md`, *Artwork*.
 #[must_use]
 pub fn edit_track(
     master_db: &Path,
@@ -139,11 +161,15 @@ pub fn edit_track(
             id,
             edit,
             Err(refuse(EditRefusalReason::ReadOnlyMode, READ_ONLY_MESSAGE)),
+            None,
         );
     }
     let installed = match open::detect_installed() {
         Ok(found) => found,
-        Err(e) => return outcome(id, edit, Err(fail_library(&e, false))),
+        Err(e) => {
+            let report = is_set(edit).then(ShareReport::untouched);
+            return outcome(id, edit, Err(fail_library(&e, false)), report);
+        }
     };
     edit_with(master_db, id, edit, options, &installed, &apps_running)
 }
@@ -156,6 +182,10 @@ pub fn edit_track(
 /// with what the step knows of the library. A panic anywhere else is caught
 /// here too: `failed`, `internal`, and `library_changed: true`, since where
 /// it happened is not known. Nothing unwinds out of `edit_track`.
+///
+/// A failed artwork set reports what it left in the share: the share's
+/// artwork folder is listed again and compared with the listing taken
+/// before upstream's call (`share_changed`, `share_files`).
 pub(crate) fn edit_with(
     master_db: &Path,
     id: &str,
@@ -169,11 +199,35 @@ pub(crate) fn edit_with(
         apps,
         overriding: options.override_write_checks,
     };
-    outcome(
-        id,
-        edit,
-        caught(|| run(master_db, id, edit, options, &checks)),
-    )
+    // An artwork set's listing of the share before upstream's call (step 5).
+    let mut before: Option<Listing> = None;
+    let result = caught(|| run(master_db, id, edit, options, &checks, &mut before));
+    let report = match &result {
+        Err(Stop::Failed {
+            library_changed, ..
+        }) if is_set(edit) => Some(share_report(master_db, before.as_ref(), *library_changed)),
+        _ => None,
+    };
+    outcome(id, edit, result, report)
+}
+
+/// Whether the edit is an artwork set: an image given, not a clear.
+fn is_set(edit: &FieldEdit) -> bool {
+    edit.field == EditField::Artwork && !edit.value.is_empty()
+}
+
+/// What a failed artwork set left in the share. Before upstream's call
+/// nothing is written there; from it on, the listing is taken again and
+/// compared with the one before (decision 6: reported, never removed). A
+/// failure from the call on with no listing before cannot be compared.
+fn share_report(master_db: &Path, before: Option<&Listing>, library_changed: bool) -> ShareReport {
+    if !library_changed {
+        return ShareReport::untouched();
+    }
+    match before {
+        Some(before) => artwork::after_failure(&folder_of(master_db).join("share"), before),
+        None => ShareReport::unknown(),
+    }
 }
 
 /// Runs an edit; a panic that escaped every step's own guard is `failed`
@@ -182,7 +236,12 @@ fn caught(edit: impl FnOnce() -> Result<Edited, Stop>) -> Result<Edited, Stop> {
     guard("editing the track", edit).unwrap_or_else(|e| Err(fail_library(&e, true)))
 }
 
-fn outcome(id: &str, edit: &FieldEdit, result: Result<Edited, Stop>) -> EditOutcome {
+fn outcome(
+    id: &str,
+    edit: &FieldEdit,
+    result: Result<Edited, Stop>,
+    share: Option<ShareReport>,
+) -> EditOutcome {
     match result {
         Ok(edited) => EditOutcome::Edited(edited),
         Err(Stop::Refused { reason, message }) => EditOutcome::Refused(EditRefusal {
@@ -203,6 +262,8 @@ fn outcome(id: &str, edit: &FieldEdit, result: Result<Edited, Stop>) -> EditOutc
             value: edit.value.clone(),
             error,
             library_changed,
+            share_changed: share.as_ref().map(|r| r.changed),
+            share_files: share.and_then(|r| r.files),
         }),
     }
 }
@@ -222,6 +283,60 @@ fn check_target(master_db: &Path, checks: &Checks<'_>) -> Result<WriteChecks, St
         };
         refuse(reason, r.message)
     })
+}
+
+/// Step 2, for an artwork set: the share guard (`share_check`), the same
+/// code as the public read and an add's guard. Run again right before
+/// upstream's call (the end of step 5).
+fn share_refusal(problem: ShareProblem) -> Stop {
+    let reason = match problem.reason {
+        ShareReason::ShareMissing => EditRefusalReason::ShareMissing,
+        ShareReason::TargetUnsafe => EditRefusalReason::TargetUnsafe,
+    };
+    refuse(reason, problem.message)
+}
+
+/// Step 2's last check, for an artwork set: the image check
+/// (`check_artwork_image`), whose refusal is `invalid_value` with its
+/// message. Keeps the bytes it read: those are what upstream is given
+/// (`PrivateImage`), so upstream files exactly what was checked.
+fn checked_image(edit: &FieldEdit, share: PathBuf) -> Result<SetImage, Stop> {
+    let given = PathBuf::from(&edit.value);
+    let (image, bytes) = check_artwork_image_bytes(&given)
+        .map_err(|r| refuse(EditRefusalReason::InvalidValue, r.message))?;
+    // The check took the extension: `jpg`, `jpeg` or `png` in any case.
+    let extension = given
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            fail(
+                ErrorKind::Internal,
+                format!("{} has no extension after the image check", given.display()),
+                false,
+            )
+        })?;
+    Ok(SetImage {
+        share,
+        image,
+        bytes,
+        given,
+        extension,
+    })
+}
+
+/// What an artwork set brings from step 2: the share and the image check.
+struct SetImage {
+    /// The share folder the share guard checked.
+    share: PathBuf,
+    /// What the image check read of the image.
+    image: ArtworkImage,
+    /// The bytes it read and checked.
+    bytes: Vec<u8>,
+    /// The image as given.
+    given: PathBuf,
+    /// Its extension in lower case, as upstream files it.
+    extension: String,
 }
 
 /// Step 2, then the id: a number in its own decimal spelling, as the
@@ -253,6 +368,8 @@ enum Parsed<'a> {
     Colour(Option<&'a str>),
     /// The analysis lock's flag.
     Lock(bool),
+    /// The artwork: an image path (checked at the end of step 2) or empty.
+    Artwork,
 }
 
 impl Parsed<'_> {
@@ -276,6 +393,7 @@ fn check_value(edit: &FieldEdit) -> Result<Parsed<'_>, Stop> {
         UpstreamCall::Rating => Parsed::Stars(stars(&edit.value)?),
         UpstreamCall::Color => Parsed::Colour(colour(&edit.value)?),
         UpstreamCall::AnalysisLock => Parsed::Lock(lock(&edit.value)?),
+        UpstreamCall::Artwork => Parsed::Artwork,
     })
 }
 
@@ -292,6 +410,8 @@ enum UpstreamCall {
     Comment,
     /// `set_analysis_lock`.
     AnalysisLock,
+    /// `set_artwork_with_undo`.
+    Artwork,
 }
 
 /// The call upstream's app makes for `field`.
@@ -315,6 +435,7 @@ fn upstream_call(field: EditField) -> UpstreamCall {
         EditField::Color => return UpstreamCall::Color,
         EditField::Comment => return UpstreamCall::Comment,
         EditField::AnalysisLock => return UpstreamCall::AnalysisLock,
+        EditField::Artwork => return UpstreamCall::Artwork,
     })
 }
 
@@ -398,6 +519,7 @@ fn refuses_the_value(field: EditField, message: &str) -> bool {
         }
         EditField::Rating => message.ends_with(NOT_A_RATING),
         EditField::Key => message.contains(NOT_A_KEY),
+        EditField::Artwork => message.ends_with(NOT_JPEG_OR_PNG),
         _ => false,
     }
 }
@@ -418,8 +540,15 @@ fn wrote((_, track_edit): (Changed, TrackEdit)) -> bool {
 /// exists", made inside its transaction before the commit) is one of them:
 /// it can follow step 4's lookup only through another writer. `parsed` is
 /// the value as step 2 parsed it (`check_value`); one that is not the
-/// field's is `failed`, `internal`, before anything is called.
-fn call(writer: &mut Writer, id: &str, edit: &FieldEdit, parsed: Parsed<'_>) -> Result<bool, Stop> {
+/// field's is `failed`, `internal`, before anything is called. `image` is
+/// the private copy an artwork set gives upstream; `None` clears.
+fn call(
+    writer: &mut Writer,
+    id: &str,
+    edit: &FieldEdit,
+    parsed: Parsed<'_>,
+    image: Option<&Path>,
+) -> Result<bool, Stop> {
     let value = edit.value.as_str();
     let what = format!("editing the {}", edit.field);
     let result = match (upstream_call(edit.field), parsed) {
@@ -437,6 +566,9 @@ fn call(writer: &mut Writer, id: &str, edit: &FieldEdit, parsed: Parsed<'_>) -> 
         }
         (UpstreamCall::AnalysisLock, Parsed::Lock(on)) => {
             guard(&what, || writer.set_analysis_lock(id, on).map(|()| true))
+        }
+        (UpstreamCall::Artwork, Parsed::Artwork) => {
+            guard(&what, || writer.set_artwork_with_undo(id, image).map(wrote))
         }
         _ => {
             return Err(fail(
@@ -512,6 +644,7 @@ fn shown(field: EditField, d: &TrackDetails) -> Option<FieldValue> {
         EditField::Color => text(&d.summary.color),
         EditField::Comment => text(&d.comment),
         EditField::AnalysisLock => Some(lock_shown(d.summary.analysis.locked)),
+        EditField::Artwork => text(&d.artwork_path),
     }
 }
 
@@ -566,6 +699,13 @@ fn shown_in_session(
         }
         EditField::Comment => some_text(&d.comment),
         EditField::AnalysisLock => Some(lock_shown(read::analysed(lib, id)? & ANALYSIS_LOCK != 0)),
+        // The reads' `artwork_path`: upstream's index's `ImagePath` as text,
+        // none for NULL or empty.
+        EditField::Artwork => match read::stored_column(lib, id, field.column())?.value {
+            Some(FieldValue::Text(t)) if !t.is_empty() => Some(FieldValue::Text(t)),
+            Some(FieldValue::Integer(n)) => Some(FieldValue::Text(n.to_string())),
+            _ => None,
+        },
     })
 }
 
@@ -590,9 +730,40 @@ struct Written {
     stored_after: StoredColumn,
     /// For an analysis lock edit.
     lock: Option<LockAsked>,
+    /// For an artwork edit.
+    artwork: Option<ArtworkAsked>,
     /// A mark of every table the field's call is not expected to change
     /// (`tables_written`), before the call.
     others: BTreeMap<String, TableMark>,
+}
+
+/// What an artwork edit's read-back checks beyond the others': the row as
+/// it was, every column, and for a set what the files' read-back needs.
+#[derive(Debug, Clone)]
+struct ArtworkAsked {
+    /// Whether upstream's call was made: not for a clear of a track that
+    /// shows no artwork.
+    called: bool,
+    /// The track's `djmdContent` row before the call, every column.
+    row: BTreeMap<String, Option<String>>,
+    /// `djmdContent`'s highest `rb_local_usn` before the call.
+    content_top: Option<i64>,
+    /// The old artwork's files, share-relative, as found before the call;
+    /// `None` for a track that showed no artwork.
+    kept: Option<Vec<String>>,
+    /// For a set.
+    set: Option<SetBack>,
+}
+
+/// An artwork set, for its read-back.
+#[derive(Debug, Clone)]
+struct SetBack {
+    share: PathBuf,
+    /// The share's artwork folder before the call.
+    before: Listing,
+    image: ArtworkImage,
+    given: PathBuf,
+    extension: String,
 }
 
 /// The tables the upstream call of `field` may write: the track's row, the
@@ -636,13 +807,18 @@ fn read_shown(
 }
 
 /// Steps 3 to 8: everything that writes, and what the writer's session
-/// reads around it. `parsed` is the value as step 2 parsed it.
+/// reads around it. `parsed` is the value as step 2 parsed it; `set` is an
+/// artwork set's checked image (step 2), and `listed` receives its
+/// listing of the share before upstream's call, for a failure's report.
+#[allow(clippy::too_many_lines)] // the steps in order, as documented
 fn write(
     master_db: &Path,
     id: &str,
     edit: &FieldEdit,
     parsed: Parsed<'_>,
     passphrase: Option<&String>,
+    set: Option<&SetImage>,
+    listed: &mut Option<Listing>,
 ) -> Result<Written, Stop> {
     let lock = parsed.lock();
     // Step 3.
@@ -657,7 +833,8 @@ fn write(
     let folder = folder_of(master_db);
     let location = rbl_db::LibraryLocation {
         master_db: master_db.to_path_buf(),
-        // Upstream's location needs one; an edit never writes it.
+        // Where upstream files an artwork set's image; no other edit writes
+        // it.
         share_root: folder.join("share"),
         passphrase,
         // A copy the caller owns: refused above when it is the installed one.
@@ -704,9 +881,103 @@ fn write(
     };
     let others = read::table_marks(writer.library(), tables_written(edit.field))
         .map_err(|e| fail_library(&e, false))?;
+    let mut artwork = if edit.field == EditField::Artwork {
+        Some(ArtworkAsked {
+            // A clear of a track that shows no artwork is not called: its
+            // app offers no Delete Artwork then, and upstream would write
+            // the row for nothing.
+            called: set.is_some() || before.is_some(),
+            row: read::content_row(writer.library(), id).map_err(|e| fail_library(&e, false))?,
+            content_top: read::content_marks(writer.library())
+                .map_err(|e| fail_library(&e, false))?
+                .top_usn,
+            kept: match &before {
+                Some(FieldValue::Text(old)) => {
+                    Some(artwork::kept_files(&folder.join("share"), old))
+                }
+                _ => None,
+            },
+            set: None,
+        })
+    } else {
+        None
+    };
+    if artwork.as_ref().is_some_and(|a| !a.called) {
+        drop(writer);
+        return Ok(Written {
+            title: details.title,
+            stored_path,
+            changed: false,
+            before: before.clone(),
+            after: before,
+            stored_before: stored_before.clone(),
+            stored_after: stored_before,
+            lock: None,
+            artwork,
+            others,
+        });
+    }
+
+    // Step 5, last, for an artwork set: the private copy of the checked
+    // image that upstream reads, the listing of the share's artwork folder,
+    // then the share guard again, last, right before the call.
+    let private = match set {
+        Some(set) => {
+            let private = PrivateImage::new(&set.bytes, &set.extension).map_err(|e| {
+                fail(
+                    ErrorKind::Internal,
+                    format!("writing the private copy of the image: {e}"),
+                    false,
+                )
+            })?;
+            let listing = artwork::list(&set.share).map_err(|e| {
+                refuse(
+                    EditRefusalReason::TargetUnsafe,
+                    format!(
+                        "{} cannot be listed: {e}",
+                        set.share.join(artwork::ARTWORK_FOLDER).display()
+                    ),
+                )
+            })?;
+            *listed = Some(listing.clone());
+            if let Some(a) = artwork.as_mut() {
+                a.set = Some(SetBack {
+                    share: set.share.clone(),
+                    before: listing,
+                    image: set.image.clone(),
+                    given: set.given.clone(),
+                    extension: set.extension.clone(),
+                });
+            }
+            share_check(master_db).map_err(share_refusal)?;
+            Some(private)
+        }
+        None => None,
+    };
 
     // Step 6. From here on the library may have changed.
-    let row_written = call(&mut writer, id, edit, parsed)?;
+    let called = call(
+        &mut writer,
+        id,
+        edit,
+        parsed,
+        private.as_ref().map(PrivateImage::path),
+    );
+    // Upstream's refusal names the file it was given: name the caller's.
+    let called = match (called, &private, set) {
+        (Err(Stop::Refused { reason, message }), Some(private), Some(set)) => Err(Stop::Refused {
+            reason,
+            message: message.replace(
+                &private.path().display().to_string(),
+                &set.given.display().to_string(),
+            ),
+        }),
+        (other, _, _) => other,
+    };
+    if let Some(private) = private {
+        private.remove();
+    }
+    let row_written = called?;
 
     // Step 7.
     let (_, after) = read_shown(&writer, id, edit.field, true)?;
@@ -731,6 +1002,7 @@ fn write(
         stored_before,
         stored_after,
         lock: asked,
+        artwork,
         others,
     })
 }
@@ -744,22 +1016,35 @@ fn show(value: Option<&FieldValue>) -> String {
     }
 }
 
+/// What the read-back gives the outcome.
+#[derive(Debug)]
+struct ReadBack {
+    local_path: String,
+    mapped: Option<bool>,
+    /// The sidecar files left (with the override).
+    left: Vec<String>,
+    /// For an artwork edit, the files its call wrote, read back.
+    artwork_files: Option<Vec<WrittenFile>>,
+    /// For an artwork edit of a track that had artwork, its files, still
+    /// there.
+    artwork_files_kept: Option<Vec<String>>,
+}
+
 /// Step 9: no sidecar file of the database remains (with the override,
 /// those left are recorded instead: a program that holds the file keeps its
 /// own after the writer closes), and the library still opens: a fresh
 /// private copy, `quick_check`, the details and the column as the writer's
 /// session left them; the row not written when nothing changed, and for
-/// the analysis lock its own read-back (`lock_read_back`); and no table
-/// but the ones the field's call writes (`tables_written`) moved. Gives
-/// the track's local path, whether the map matched, and the sidecar files
-/// left.
+/// the analysis lock its own read-back (`lock_read_back`), for the artwork
+/// its own (`artwork_read_back`); and no table but the ones the field's
+/// call writes (`tables_written`) moved.
 fn read_back(
     master_db: &Path,
     id: &str,
     field: EditField,
     options: &EditTrackOptions,
     written: &Written,
-) -> Result<(String, Option<bool>, Vec<String>), Stop> {
+) -> Result<ReadBack, Stop> {
     let left = sidecar_names(master_db).map_err(|e| {
         fail(
             ErrorKind::Unreadable,
@@ -826,7 +1111,126 @@ fn read_back(
             moved.join(", ")
         )));
     }
-    Ok((details.summary.local_path, details.summary.mapped, left))
+    let artwork_files = match &written.artwork {
+        Some(asked) => Some(artwork_read_back(&copy, id, written, asked)?),
+        None => None,
+    };
+    let artwork_files_kept = match written.artwork.as_ref().and_then(|a| a.kept.as_ref()) {
+        Some(kept) => {
+            let share = folder_of(master_db).join("share");
+            if let Err(message) = artwork::still_kept(&share, kept) {
+                return Err(broken(message));
+            }
+            Some(kept.clone())
+        }
+        None => None,
+    };
+    Ok(ReadBack {
+        local_path: details.summary.local_path,
+        mapped: details.summary.mapped,
+        left,
+        artwork_files,
+        artwork_files_kept,
+    })
+}
+
+/// The artwork's read-back, on the reopened copy, after the checks every
+/// field gets (the details show `after`, `ImagePath` as stored is
+/// `stored_after`, no other table moved). Every column of the row as it
+/// was, but, when upstream was called, `ImagePath`, `rb_local_usn` (above
+/// the one before) and `updated_at`; then the counter is the row's
+/// `rb_local_usn` and no other track was written. A clear leaves `""`; a
+/// set leaves upstream's path to the image it filed, and its files are
+/// read back (`artwork::read_back_set`). Gives the files the call wrote:
+/// none for a clear, or when nothing was called.
+fn artwork_read_back(
+    copy: &LibraryCopy,
+    id: &str,
+    written: &Written,
+    asked: &ArtworkAsked,
+) -> Result<Vec<WrittenFile>, Stop> {
+    let row = read::content_row(&copy.db, id).map_err(|e| fail_library(&e, true))?;
+    let bookkeeping = ["ImagePath", "rb_local_usn", "updated_at"];
+    let mut moved: Vec<&str> = row
+        .iter()
+        .filter(|(column, value)| asked.row.get(*column) != Some(*value))
+        .map(|(column, _)| column.as_str())
+        .chain(
+            asked
+                .row
+                .keys()
+                .filter(|column| !row.contains_key(*column))
+                .map(String::as_str),
+        )
+        .collect();
+    if asked.called {
+        moved.retain(|column| !bookkeeping.contains(column));
+    }
+    if !moved.is_empty() {
+        return Err(broken(format!(
+            "after the artwork edit the read-back of {id} has other values in {}",
+            moved.join(", ")
+        )));
+    }
+    if !asked.called {
+        return Ok(Vec::new());
+    }
+    let stored =
+        read::stored_column(&copy.db, id, "ImagePath").map_err(|e| fail_library(&e, true))?;
+    let now = match (usn(&written.stored_before), usn(&stored)) {
+        (Some(was), Some(is)) if is > was => is,
+        (None, Some(is)) => is,
+        _ => {
+            return Err(broken(format!(
+                "the read-back of {id} has rb_local_usn {}, not above {}: upstream writes the \
+                 row on every artwork edit",
+                show_text(stored.rb_local_usn.as_deref()),
+                show_text(written.stored_before.rb_local_usn.as_deref()),
+            )))
+        }
+    };
+    let counter = read::update_counter(&copy.db).map_err(|e| fail_library(&e, true))?;
+    if counter != Some(now) {
+        return Err(broken(format!(
+            "the read-back's update counter is {}, not the track's rb_local_usn {now}",
+            counter.map_or_else(|| "missing".to_string(), |c| c.to_string())
+        )));
+    }
+    let tracks = read::content_written_since(&copy.db, asked.content_top)
+        .map_err(|e| fail_library(&e, true))?;
+    if tracks != [id] {
+        return Err(broken(format!(
+            "after the artwork edit the tracks written are [{}], not [{id}]",
+            tracks.join(", ")
+        )));
+    }
+    let Some(set) = &asked.set else {
+        // A clear.
+        if written.stored_after.value != Some(FieldValue::Text(String::new())) {
+            return Err(broken(format!(
+                "the read-back of {id} has ImagePath {} after a clear, not ``",
+                show(written.stored_after.value.as_ref())
+            )));
+        }
+        return Ok(Vec::new());
+    };
+    let Some(FieldValue::Text(image_path)) = &written.stored_after.value else {
+        return Err(broken(format!(
+            "the read-back of {id} has ImagePath {} after a set",
+            show(written.stored_after.value.as_ref())
+        )));
+    };
+    artwork::read_back_set(
+        &SetAsked {
+            share: &set.share,
+            before: &set.before,
+            image: &set.image,
+            given: &set.given,
+            extension: &set.extension,
+        },
+        image_path,
+    )
+    .map_err(broken)
 }
 
 /// A row's `rb_local_usn` as a number.
@@ -885,12 +1289,36 @@ fn run(
     edit: &FieldEdit,
     options: &EditTrackOptions,
     checks: &Checks<'_>,
+    listed: &mut Option<Listing>,
 ) -> Result<Edited, Stop> {
     let mut found = check_target(master_db, checks)?;
+    let share = if is_set(edit) {
+        Some(share_check(master_db).map_err(share_refusal)?)
+    } else {
+        None
+    };
     check_id(id)?;
     let parsed = check_value(edit)?;
-    let written = write(master_db, id, edit, parsed, options.passphrase.as_ref())?;
-    let (local_path, mapped, left) = read_back(master_db, id, edit.field, options, &written)?;
+    let set = match share {
+        Some(share) => Some(checked_image(edit, share)?),
+        None => None,
+    };
+    let written = write(
+        master_db,
+        id,
+        edit,
+        parsed,
+        options.passphrase.as_ref(),
+        set.as_ref(),
+        listed,
+    )?;
+    let ReadBack {
+        local_path,
+        mapped,
+        left,
+        artwork_files,
+        artwork_files_kept,
+    } = read_back(master_db, id, edit.field, options, &written)?;
     found.merge(WriteChecks {
         sidecars: left,
         ..WriteChecks::default()
@@ -910,6 +1338,8 @@ fn run(
         stored_path: written.stored_path,
         local_path,
         mapped,
+        artwork_files,
+        artwork_files_kept,
         overridden_checks: target::overridden(found, checks.overriding),
     })
 }
@@ -961,7 +1391,7 @@ mod tests {
     #[test]
     fn a_panic_is_a_failure_that_says_the_library_may_have_changed() {
         let result = caught(|| std::panic::panic_any("boom in upstream"));
-        let EditOutcome::Failed(f) = outcome("10000", &genre("Techno"), result) else {
+        let EditOutcome::Failed(f) = outcome("10000", &genre("Techno"), result, None) else {
             panic!("not a failure");
         };
         assert_eq!(f.error.kind, ErrorKind::Internal);
@@ -985,6 +1415,7 @@ mod tests {
                 EditField::Color => UpstreamCall::Color,
                 EditField::Comment => UpstreamCall::Comment,
                 EditField::AnalysisLock => UpstreamCall::AnalysisLock,
+                EditField::Artwork => UpstreamCall::Artwork,
                 _ => {
                     let wire = match field {
                         EditField::TrackNumber => "trackNumber",
@@ -1100,6 +1531,8 @@ mod tests {
                 UpstreamCall::Field(_) | UpstreamCall::Comment => {
                     assert_eq!(parsed.ok(), Some(Parsed::AsGiven), "{field}");
                 }
+                // The image is checked after the id (`checked_image`).
+                UpstreamCall::Artwork => assert_eq!(parsed.ok(), Some(Parsed::Artwork)),
                 _ => assert!(parsed.is_err(), "{field}"),
             }
         }
@@ -1197,6 +1630,10 @@ mod tests {
                 "\"9A\" is not a key the library knows; a new djmdKey row needs its Seq \
                  explained by a diff recording",
             ),
+            (
+                EditField::Artwork,
+                "/srv/covers/cover.gif is not a JPEG or PNG",
+            ),
         ];
         for (field, message) in value {
             assert!(refuses_the_value(field, message), "{field}: {message}");
@@ -1217,6 +1654,15 @@ mod tests {
             // another writer: a failure, not the value's.
             (EditField::AnalysisLock, "Track no longer exists"),
             (EditField::AnalysisLock, "6 is not a rating between 0 and 5"),
+            (
+                EditField::Artwork,
+                "missing or duplicate local update counter",
+            ),
+            (EditField::Artwork, "\"9A\" is not a key the library knows"),
+            (
+                EditField::Title,
+                "/srv/covers/cover.gif is not a JPEG or PNG",
+            ),
         ];
         for (field, message) in other {
             assert!(!refuses_the_value(field, message), "{field}: {message}");
@@ -1260,6 +1706,7 @@ mod tests {
             format!("\"{{n}}{OUTSIDE_THE_RANGE}{{max}}\""),
             format!("\"{{stars}}{NOT_A_RATING}\""),
             format!("\"{{name:?}}{NOT_A_KEY};"),
+            format!("\"{{}}{NOT_JPEG_OR_PNG}\""),
         ] {
             assert!(
                 text.contains(&quoted),
@@ -1310,6 +1757,8 @@ mod tests {
             &edit,
             Parsed::AsGiven,
             options.passphrase.as_ref(),
+            None,
+            &mut None,
         )
         .unwrap();
         assert!(written.changed);
@@ -1321,8 +1770,9 @@ mod tests {
             override_write_checks: true,
             ..granted()
         };
-        let (_, _, left) = read_back(&master, "10000", edit.field, &overridden, &written).unwrap();
-        assert_eq!(left, ["master.db-journal"]);
+        let back = read_back(&master, "10000", edit.field, &overridden, &written).unwrap();
+        assert_eq!(back.left, ["master.db-journal"]);
+        assert_eq!(back.artwork_files, None);
         let result = read_back(&master, "10000", edit.field, &options, &written).map(|_| ());
         let Err(Stop::Failed {
             error,
@@ -1387,6 +1837,8 @@ mod tests {
             &edit,
             Parsed::AsGiven,
             options.passphrase.as_ref(),
+            None,
+            &mut None,
         )
         .unwrap();
         // A new genre: its lookup table is one the call writes.
@@ -1450,6 +1902,8 @@ mod tests {
             &edit,
             Parsed::Lock(true),
             options.passphrase.as_ref(),
+            None,
+            &mut None,
         )
         .unwrap();
         assert!(written.changed);
@@ -1579,5 +2033,147 @@ mod tests {
             }
         }
         assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
+    }
+
+    /// An artwork set with the share folder the add's layout has.
+    fn artwork_library() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let (dir, master) = library();
+        let share = master.parent().unwrap().join("share");
+        fs::create_dir_all(share.join("PIONEER/Artwork")).unwrap();
+        (dir, master, share)
+    }
+
+    /// The private copy (decision 10): upstream files the bytes the image
+    /// check read, whatever the image becomes after the check, other bytes
+    /// or a FIFO in its place, which nothing then opens (the write returns).
+    /// The read-back sees the image changed and fails, naming it, with
+    /// `library_changed: true`.
+    #[cfg(unix)]
+    #[test]
+    fn upstream_files_the_checked_bytes_whatever_the_image_becomes() {
+        for fifo in [false, true] {
+            let (dir, master, share) = artwork_library();
+            let given = dir.path().join("cover.png");
+            let checked = crate::testing::png_image(20, 10);
+            fs::write(&given, &checked).unwrap();
+            let edit = FieldEdit {
+                field: EditField::Artwork,
+                value: given.to_string_lossy().into_owned(),
+            };
+            check_target(&master, &plain()).unwrap();
+            let set = checked_image(&edit, share_check(&master).unwrap()).unwrap();
+            assert_eq!(set.bytes, checked);
+            assert_eq!(set.extension, "png");
+            // The image changes after the check.
+            fs::remove_file(&given).unwrap();
+            if fifo {
+                rustix::fs::mkfifoat(
+                    rustix::fs::CWD,
+                    &given,
+                    rustix::fs::Mode::from_raw_mode(0o600),
+                )
+                .unwrap();
+            } else {
+                fs::write(&given, crate::testing::png_image(30, 30)).unwrap();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (m, e) = (master.clone(), edit.clone());
+            std::thread::spawn(move || {
+                let mut listed = None;
+                let written = write(
+                    &m,
+                    "10001",
+                    &e,
+                    Parsed::Artwork,
+                    Some(&FIXTURE_PASSPHRASE.to_string()),
+                    Some(&set),
+                    &mut listed,
+                );
+                let back = written
+                    .as_ref()
+                    .ok()
+                    .map(|w| read_back(&m, "10001", e.field, &granted(), w).map(|_| ()));
+                let _ = tx.send((written, listed, back));
+            });
+            let (written, listed, back) = rx
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("the write never opens the image given");
+            let written = written.unwrap();
+            assert!(listed.is_some(), "the listing before the call");
+            let Some(FieldValue::Text(path)) = &written.stored_after.value else {
+                panic!("{written:?}");
+            };
+            assert_eq!(
+                fs::read(share.join(&path[1..])).unwrap(),
+                checked,
+                "fifo {fifo}: the checked bytes are filed"
+            );
+            let Some(Err(Stop::Failed {
+                error,
+                library_changed,
+            })) = back
+            else {
+                panic!("fifo {fifo}: the read-back took the changed image: {back:?}");
+            };
+            assert!(library_changed);
+            assert_eq!(error.kind, ErrorKind::Internal);
+            let says = if fifo {
+                "the image given cannot be read again after the set"
+            } else {
+                "changed during the set"
+            };
+            assert!(error.message.contains(says), "{}", error.message);
+        }
+    }
+
+    /// Upstream's extension refusal (pinned, and made before any file or
+    /// row is written) is `invalid_value`, naming the image as given, not
+    /// the private copy upstream was handed. The SDK's check refuses such
+    /// an image first, so the set is made here as if it had passed.
+    #[test]
+    fn upstreams_extension_refusal_names_the_image_given() {
+        let (dir, master, share) = artwork_library();
+        let given = dir.path().join("cover.gif");
+        let set = SetImage {
+            share: share.clone(),
+            image: crate::library::artwork_image::ArtworkImage {
+                schema_version: 1,
+                path: given.to_string_lossy().into_owned(),
+                format: crate::library::artwork_image::ArtworkFormat::Png,
+                size: 6,
+                mtime_ns: 0,
+                sha256: String::new(),
+                width: 1,
+                height: 1,
+            },
+            bytes: b"GIF89a".to_vec(),
+            given: given.clone(),
+            extension: "gif".into(),
+        };
+        let edit = FieldEdit {
+            field: EditField::Artwork,
+            value: given.to_string_lossy().into_owned(),
+        };
+        let bytes = fs::read(&master).unwrap();
+        let mut listed = None;
+        let Err(Stop::Refused { reason, message }) = write(
+            &master,
+            "10001",
+            &edit,
+            Parsed::Artwork,
+            Some(&FIXTURE_PASSPHRASE.to_string()),
+            Some(&set),
+            &mut listed,
+        ) else {
+            panic!("not refused");
+        };
+        assert_eq!(reason, EditRefusalReason::InvalidValue);
+        assert_eq!(message, format!("{}{NOT_JPEG_OR_PNG}", given.display()));
+        assert_eq!(fs::read(&master).unwrap(), bytes, "nothing written");
+        assert_eq!(
+            artwork::list(&share).unwrap(),
+            listed.unwrap(),
+            "no file filed"
+        );
     }
 }

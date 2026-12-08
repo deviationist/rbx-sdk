@@ -281,7 +281,12 @@ fn every_field_is_written_and_read_back() {
         seen.push(field);
     }
     seen.sort();
-    let mut all = EditField::ALL.to_vec();
+    // The artwork writes files and its path is new on every set: its own
+    // tests (`edit_artwork.rs`) make the same checks, the files' too.
+    let mut all: Vec<EditField> = EditField::ALL
+        .into_iter()
+        .filter(|f| *f != EditField::Artwork)
+        .collect();
     all.sort();
     assert_eq!(seen, all, "every field is covered");
 

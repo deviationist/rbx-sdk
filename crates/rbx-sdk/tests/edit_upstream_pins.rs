@@ -16,7 +16,12 @@
 //! `add_tracks_with_undo`, `remove_tracks_with_undo` and
 //! `reorder_with_undo` write (a reorder every entry), the tracks under a
 //! folder, the track named twice and the track held twice they would write,
-//! what they cannot read, and the refusals before any write. A change
+//! what they cannot read, and the refusals before any write; for the
+//! artwork, what `set_artwork_with_undo` files and writes (the bytes as
+//! given, the two sizes, the lowered extension, the files before the row),
+//! that it files bytes that do not decode without the small sizes, that a
+//! clear writes the row on no change, its refusals before any file, and that
+//! its folders follow a linked three-character folder. A change
 //! upstream fails here, loudly, before
 //! it reaches an add, an edit, a My Tag edit, a delete or a playlist edit.
 //! The nightly canary runs it with `write` against each candidate. Feature
@@ -1921,4 +1926,205 @@ fn member_calls_fail_on_what_they_cannot_read() {
             assert_eq!(tables_but(&lib.copy(), &[]), before, "{damage} {what}");
         }
     }
+}
+
+// ---------------------------------------------------------------------
+// The artwork (`set_artwork_with_undo`), on which `edit_track`'s artwork
+// field rests (`docs/library-edits.md`, *Artwork*).
+// ---------------------------------------------------------------------
+
+/// The share's artwork folder, made.
+fn artwork_folder(lib: &Lib) -> std::path::PathBuf {
+    let folder = lib.share.join("PIONEER/Artwork");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// Every file under `dir`, relative, with its bytes.
+fn files_in(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    edit_common::files_under(dir)
+        .into_iter()
+        .filter(|(p, _)| !p.to_string_lossy().ends_with('/'))
+        .map(|(p, bytes)| {
+            (
+                p.strip_prefix(dir).unwrap().to_string_lossy().into_owned(),
+                bytes,
+            )
+        })
+        .collect()
+}
+
+/// An image file in a folder of its own beside the library.
+fn image_file(lib: &Lib, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let folder = lib.root.path().join("images");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// A set files `artwork.<ext>` (the bytes as given, the extension lowered)
+/// with `artwork_m.jpg` (240×240) and `artwork_s.jpg` (80×80) in
+/// `/PIONEER/Artwork/<b>/<uuid>/`, `<b>` the UUID's first three characters,
+/// then writes the row: `ImagePath`, `rb_local_usn`, `updated_at`, the
+/// counter. The edit it returns names the path before and after.
+#[test]
+fn set_artwork_files_the_image_and_two_sizes_then_writes_the_row() {
+    let lib = library(&LibrarySpec::default());
+    let folder = artwork_folder(&lib);
+    for (name, ext) in [("cover.png", "png"), ("COVER.JPEG", "jpeg")] {
+        let bytes = if ext == "png" {
+            rbx_sdk::testing::png_image(300, 100)
+        } else {
+            rbx_sdk::testing::jpeg_image(90, 200)
+        };
+        let image = image_file(&lib, name, &bytes);
+        let before = row(&lib, TRACK);
+        let files_before = files_in(&folder);
+        let (changed, edit) = writer(&lib)
+            .set_artwork_with_undo(TRACK, Some(&image))
+            .unwrap();
+        assert_eq!(changed.rows, 1);
+        let after = row(&lib, TRACK);
+        assert_eq!(
+            moved(&before, &after),
+            ["ImagePath", "rb_local_usn", "updated_at"]
+        );
+        assert_eq!(counter(&lib), changed.usn);
+        let path = after["ImagePath"].clone().unwrap();
+        let rest = path.strip_prefix("/PIONEER/Artwork/").unwrap();
+        let parts: Vec<&str> = rest.split('/').collect();
+        assert_eq!(parts.len(), 3, "{path}");
+        assert_eq!(&parts[1][..3], parts[0], "{path}");
+        assert_eq!(parts[2], format!("artwork.{ext}"));
+        let shown = format!("{edit:?}");
+        assert!(
+            shown.contains("ImagePath") && shown.contains(&path),
+            "{shown}"
+        );
+        assert!(!edit.is_empty());
+        let new: BTreeMap<String, Vec<u8>> = files_in(&folder)
+            .into_iter()
+            .filter(|(p, _)| !files_before.contains_key(p))
+            .collect();
+        let prefix = format!("{}/{}/", parts[0], parts[1]);
+        let names: Vec<&str> = new
+            .keys()
+            .map(|p| p.strip_prefix(&prefix).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                format!("artwork.{ext}").as_str(),
+                "artwork_m.jpg",
+                "artwork_s.jpg"
+            ]
+        );
+        assert_eq!(new[&format!("{prefix}artwork.{ext}")], bytes);
+        for (small, side) in [("artwork_m.jpg", 240), ("artwork_s.jpg", 80)] {
+            let decoded = image::load_from_memory(&new[&format!("{prefix}{small}")]).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (side, side));
+        }
+    }
+}
+
+/// Bytes that do not decode are filed as given, without the small sizes
+/// (`write_artwork_sizes`), and the row is written: why the SDK's image
+/// check refuses them first.
+#[test]
+fn set_artwork_files_bytes_that_do_not_decode_without_the_small_sizes() {
+    let lib = library(&LibrarySpec::default());
+    let folder = artwork_folder(&lib);
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(b"not the rest of a PNG");
+    let image = image_file(&lib, "broken.png", &bytes);
+    let (changed, _) = writer(&lib)
+        .set_artwork_with_undo(TRACK, Some(&image))
+        .unwrap();
+    assert_eq!(changed.rows, 1);
+    let files = files_in(&folder);
+    assert_eq!(files.len(), 1, "{:?}", files.keys());
+    let (name, on_disk) = files.into_iter().next().unwrap();
+    assert!(name.ends_with("/artwork.png"), "{name}");
+    assert_eq!(on_disk, bytes);
+}
+
+/// A clear writes `""` and the row, also on a track that already holds
+/// `""` (the edit it returns is then empty, the row written anyway): why
+/// the SDK does not call it for a track that shows no artwork. From NULL
+/// the edit is not empty. No file is written or removed.
+#[test]
+fn set_artwork_clear_writes_the_row_on_no_change_and_no_file() {
+    let lib = library(&LibrarySpec::default());
+    let folder = artwork_folder(&lib);
+    std::fs::create_dir_all(folder.join("0ab/old")).unwrap();
+    std::fs::write(folder.join("0ab/old/artwork.jpg"), b"old").unwrap();
+    let files = files_in(&folder);
+    for (stored, empty_edit) in [(None, false), (Some(""), true)] {
+        if let Some(stored) = stored {
+            fixture_sql(
+                &lib.master,
+                &format!("UPDATE djmdContent SET ImagePath = '{stored}' WHERE ID = '{TRACK}';"),
+            )
+            .unwrap();
+        }
+        let before = row(&lib, TRACK);
+        assert_eq!(before["ImagePath"].as_deref(), stored);
+        let (changed, edit) = writer(&lib).set_artwork_with_undo(TRACK, None).unwrap();
+        assert_eq!(changed.rows, 1, "{stored:?}");
+        assert_eq!(edit.is_empty(), empty_edit, "{stored:?}");
+        let after = row(&lib, TRACK);
+        assert_eq!(after["ImagePath"].as_deref(), Some(""));
+        assert_ne!(after["rb_local_usn"], before["rb_local_usn"], "{stored:?}");
+        assert_eq!(counter(&lib), changed.usn);
+        assert_eq!(files_in(&folder), files, "no file written or removed");
+    }
+}
+
+/// The extension rule (`jpg`, `jpeg`, `png`, any case), and its message,
+/// before anything is read or written; a track that is not live fails at
+/// its first read, before any file.
+#[test]
+fn set_artwork_refuses_before_any_file() {
+    let lib = library(&LibrarySpec::default());
+    let folder = artwork_folder(&lib);
+    let gif = image_file(&lib, "cover.gif", b"GIF89a");
+    let all = tables_but(&lib.copy(), &[]);
+    let Err(rbl_db::DbError::WriteRefused(message)) =
+        writer(&lib).set_artwork_with_undo(TRACK, Some(&gif))
+    else {
+        panic!("a GIF taken");
+    };
+    assert_eq!(message, format!("{} is not a JPEG or PNG", gif.display()));
+    let png = image_file(&lib, "cover.png", &rbx_sdk::testing::png_image(4, 4));
+    for id in ["424242", ""] {
+        assert!(writer(&lib).set_artwork_with_undo(id, Some(&png)).is_err());
+    }
+    assert_eq!(tables_but(&lib.copy(), &[]), all);
+    assert!(files_in(&folder).is_empty(), "no file written");
+}
+
+/// Upstream makes the artwork folders with a `create_dir_all` that follows
+/// a link: with every three-character name under `Artwork` a link to a
+/// folder outside the share, the image lands outside. Why the share guard
+/// refuses such a link before the call.
+#[cfg(unix)]
+#[test]
+fn set_artwork_follows_a_linked_bucket_out_of_the_share() {
+    let lib = library(&LibrarySpec::default());
+    let folder = artwork_folder(&lib);
+    let outside = lib.root.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    for n in 0..0x1000_u32 {
+        std::os::unix::fs::symlink(&outside, folder.join(format!("{n:03x}"))).unwrap();
+    }
+    let bytes = rbx_sdk::testing::png_image(10, 10);
+    let image = image_file(&lib, "cover.png", &bytes);
+    writer(&lib)
+        .set_artwork_with_undo(TRACK, Some(&image))
+        .unwrap();
+    let landed = files_in(&outside);
+    assert_eq!(landed.len(), 3, "{:?}", landed.keys());
+    assert!(landed.values().any(|b| *b == bytes));
+    assert!(rbx_sdk::share_check(&lib.master).is_err());
 }

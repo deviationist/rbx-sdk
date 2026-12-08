@@ -8,8 +8,10 @@
 //! duplicates), `read` and `summary` (read-only) are built with the feature
 //! `rekordbox`; `target` (the target guard the edits share, which writes
 //! nothing), `add` (`add_track`), `anlz_write` (the analysis files),
-//! `track_edit` (`edit_track`) and `delete` (`delete_tracks`) only with
-//! `write`, and the last four hold every write site of the edit surface.
+//! `track_edit` (`edit_track`), `artwork` (the artwork edit's private image
+//! copy, listing and file read-back) and `delete` (`delete_tracks`) only
+//! with `write`, and the last five hold every write site of the edit
+//! surface.
 //! `my_tags` (`edit_my_tags`, a track's My Tags) and `playlist`
 //! (`edit_playlist`, the playlist tree) are built only with `write` too and
 //! hold those calls' write sites.
@@ -18,6 +20,8 @@
 mod add;
 #[cfg(feature = "write")]
 mod anlz_write;
+#[cfg(feature = "write")]
+mod artwork;
 #[cfg(feature = "write")]
 mod delete;
 mod model;

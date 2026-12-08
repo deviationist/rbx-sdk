@@ -140,6 +140,8 @@ fn edited_mapped() -> Edited {
         stored_path: "/Volumes/Music/set/click 120.aiff".into(),
         local_path: "/local/music/set/click 120.aiff".into(),
         mapped: Some(true),
+        artwork_files: None,
+        artwork_files_kept: None,
         overridden_checks: None,
     }
 }
@@ -208,6 +210,59 @@ fn edited_cleared() -> Edited {
         after: None,
         stored_before: Some(FieldValue::Text("7".into())),
         stored_after: None,
+        ..edited_unchanged()
+    }
+}
+
+const ARTWORK: &str = "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21";
+
+/// An artwork file as an artwork edit reports it.
+fn artwork_file(name: &str, size: u64, digit: char) -> WrittenFile {
+    WrittenFile {
+        path: format!("{ARTWORK}/{name}"),
+        size,
+        sha256: std::iter::repeat_n(digit, 64).collect(),
+    }
+}
+
+/// An artwork set on a track with none (`""` stored): the new path and the
+/// three files upstream wrote, read back.
+fn edited_artwork() -> Edited {
+    Edited {
+        field: EditField::Artwork,
+        value: "/srv/covers/click.png".into(),
+        column: "ImagePath".into(),
+        changed: true,
+        before: None,
+        after: Some(FieldValue::Text(format!("{ARTWORK}/artwork.png"))),
+        stored_before: Some(FieldValue::Text(String::new())),
+        stored_after: Some(FieldValue::Text(format!("{ARTWORK}/artwork.png"))),
+        artwork_files: Some(vec![
+            artwork_file("artwork.png", 48_213, 'a'),
+            artwork_file("artwork_m.jpg", 9120, 'b'),
+            artwork_file("artwork_s.jpg", 2311, 'c'),
+        ]),
+        ..edited_mapped()
+    }
+}
+
+/// An artwork clear: `""` stored, no file written (the old files stay).
+fn edited_artwork_cleared() -> Edited {
+    Edited {
+        field: EditField::Artwork,
+        value: String::new(),
+        column: "ImagePath".into(),
+        changed: true,
+        before: Some(FieldValue::Text(format!("{ARTWORK}/artwork.png"))),
+        after: None,
+        stored_before: Some(FieldValue::Text(format!("{ARTWORK}/artwork.png"))),
+        stored_after: Some(FieldValue::Text(String::new())),
+        artwork_files: Some(Vec::new()),
+        artwork_files_kept: Some(vec![
+            format!("{ARTWORK}/artwork.png"),
+            format!("{ARTWORK}/artwork_m.jpg"),
+            format!("{ARTWORK}/artwork_s.jpg"),
+        ]),
         ..edited_unchanged()
     }
 }
@@ -594,6 +649,75 @@ fn built() -> Value {
                         .into(),
                 },
                 library_changed: true,
+                share_changed: None,
+                share_files: None,
+            }),
+        ),
+        ("edited_artwork", EditOutcome::Edited(edited_artwork())),
+        (
+            "edited_artwork_cleared",
+            EditOutcome::Edited(edited_artwork_cleared()),
+        ),
+        (
+            "edit_refused_share_missing",
+            EditOutcome::Refused(EditRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: EditField::Artwork,
+                value: "/srv/covers/click.png".into(),
+                reason: EditRefusalReason::ShareMissing,
+                message: "/copies/one/share is not a folder: make the library's share folder \
+                          first"
+                    .into(),
+            }),
+        ),
+        (
+            "edit_refused_artwork_image",
+            EditOutcome::Refused(EditRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: EditField::Artwork,
+                value: "/srv/covers/cover.gif".into(),
+                reason: EditRefusalReason::InvalidValue,
+                message: "/srv/covers/cover.gif is not a JPEG or PNG".into(),
+            }),
+        ),
+        (
+            "edit_failed_artwork_share_changed",
+            EditOutcome::Failed(EditFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: EditField::Artwork,
+                value: "/srv/covers/click.png".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "editing the artwork: upstream refused: missing or duplicate local \
+                              update counter"
+                        .into(),
+                },
+                library_changed: true,
+                share_changed: Some(true),
+                share_files: Some(vec![
+                    format!("{ARTWORK}/artwork.png"),
+                    format!("{ARTWORK}/artwork_m.jpg"),
+                    format!("{ARTWORK}/artwork_s.jpg"),
+                ]),
+            }),
+        ),
+        (
+            "edit_failed_artwork_share_unlisted",
+            EditOutcome::Failed(EditFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                id: "123456789".into(),
+                field: EditField::Artwork,
+                value: "/srv/covers/click.png".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "editing the artwork panicked: no message".into(),
+                },
+                library_changed: true,
+                share_changed: Some(true),
+                share_files: None,
             }),
         ),
     ];
@@ -848,6 +972,7 @@ fn built() -> Value {
         EditRefusalReason::AppRunning,
         EditRefusalReason::NotFound,
         EditRefusalReason::InvalidValue,
+        EditRefusalReason::ShareMissing,
     ]
     .iter()
     .map(|r| {
@@ -1010,6 +1135,37 @@ fn an_outcome_written_before_overridden_checks_reads_without_it() {
     );
 }
 
+/// `artwork_files`, `share_changed` and `share_files` came after version 1
+/// was set, as additive fields: absent for every field but `artwork`, and
+/// an outcome written before them reads with `None`.
+#[test]
+fn the_artwork_fields_are_absent_for_other_fields_and_read_without_them() {
+    let edited = serde_json::to_value(EditOutcome::Edited(edited_mapped())).unwrap();
+    assert!(edited.get("artwork_files").is_none(), "{edited}");
+    assert!(edited.get("artwork_files_kept").is_none(), "{edited}");
+    let artwork = serde_json::to_value(EditOutcome::Edited(edited_artwork())).unwrap();
+    assert!(
+        artwork.get("artwork_files_kept").is_none(),
+        "a set on a track with no artwork keeps none: {artwork}"
+    );
+    let mut artwork = serde_json::to_value(EditOutcome::Edited(edited_artwork())).unwrap();
+    artwork
+        .as_object_mut()
+        .unwrap()
+        .remove("artwork_files")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_value::<EditOutcome>(artwork).unwrap(),
+        EditOutcome::Edited(Edited {
+            artwork_files: None,
+            ..edited_artwork()
+        })
+    );
+    let failed = built()["edit"]["edit_failed_after_the_call"].clone();
+    assert!(failed.get("share_changed").is_none(), "{failed}");
+    assert!(failed.get("share_files").is_none(), "{failed}");
+}
+
 #[test]
 fn serialises_to_the_fixture_and_round_trips() {
     let fixture: Value =
@@ -1040,9 +1196,10 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-edit-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // 5 add outcomes, the row snapshot, the summary, 8 edit outcomes, 4
-    // My Tag edit outcomes, 4 delete outcomes and 10 playlist outcomes.
-    assert_eq!(found, 33);
+    // 5 add outcomes, the row snapshot, the summary, 14 edit outcomes (6
+    // of them artwork's), 4 My Tag edit outcomes, 4 delete outcomes and 10
+    // playlist outcomes.
+    assert_eq!(found, 39);
 }
 
 /// A playlist outcome gives each operation's own fields only: `index` for

@@ -210,13 +210,25 @@ fn bucket_folders(folder: &Path, what: &str) -> Result<(), ShareProblem> {
 /// code points HFS+ ignores are removed ([`hfs_ignored`]) and the rest is
 /// compatibility-normalised (NFKC) and lower-cased. A name that is not
 /// UTF-8 is none.
-fn is_bucket_name(name: &std::ffi::OsStr) -> bool {
-    let Some(name) = name.to_str() else {
-        return false;
-    };
-    let kept: String = name.chars().filter(|&c| !hfs_ignored(c)).collect();
-    let compared = kept.nfkc().collect::<String>().to_lowercase();
-    compared.len() == 3 && compared.bytes().all(|b| b.is_ascii_hexdigit())
+pub(crate) fn is_bucket_name(name: &std::ffi::OsStr) -> bool {
+    compared_name(name).is_some_and(|compared| {
+        compared.len() == 3 && compared.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// A name as a file system may compare it: the code points HFS+ ignores
+/// removed ([`hfs_ignored`]), the rest compatibility-normalised (NFKC) and
+/// lower-cased. `None` for a name that is not UTF-8. The artwork write's
+/// read-back finds the folder upstream filed into by it, since on a
+/// case-insensitive file system upstream's `3f2` may be a folder `3F2`
+/// that was there.
+pub(crate) fn compared_name(name: &std::ffi::OsStr) -> Option<String> {
+    let kept: String = name
+        .to_str()?
+        .chars()
+        .filter(|&c| !hfs_ignored(c))
+        .collect();
+    Some(kept.nfkc().collect::<String>().to_lowercase())
 }
 
 /// The code points HFS+ leaves out when it compares names, so that

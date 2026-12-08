@@ -103,8 +103,11 @@ other table moved (`docs/library-edits.md`, `docs/library.md`).
    on test copies first. The second edits one field of one track (title,
    artist, album, genre, label, original artist, composer, remixer,
    lyricist, year, track and disc number, DJ play count, key, rating,
-   colour, comment, the analysis lock) through upstream's own calls
-   (`edit_track`, feature `write`). The third removes tracks from the
+   colour, comment, the analysis lock, the artwork) through upstream's own
+   calls (`edit_track`, feature `write`). An artwork set files a copy of
+   the image in the copy's share folder, so, as an add, it needs that
+   folder and runs the share guard; a clear needs none and leaves the old
+   files. The third removes tracks from the
    collection, rekordbox's Remove from Collection, through upstream's own
    removal (`delete_tracks`, feature `write`): out of every playlist, the
    files left where they are, no Undo. The fourth replaces, adds to or

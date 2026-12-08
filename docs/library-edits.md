@@ -40,9 +40,11 @@ only, as the tag write types do.
 caller owns**, in a folder of its own. For an add, the library's share
 folder is beside it: `<folder of master_db>/share`, which the caller makes.
 The analysis and artwork files go there, at the share-relative paths the
-library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An edit, a
-My Tag edit, a delete or a playlist edit writes no share folder and needs
-none.
+library stores (`/PIONEER/USBANLZ/...`, `/PIONEER/Artwork/...`). An
+artwork set (`edit_track` of `artwork` with an image, *Artwork*) files its
+image there too, so it needs the share folder as an add does. Any other
+edit, an artwork clear, a My Tag edit, a delete or a playlist edit writes no
+share folder and needs none.
 
 Refused before anything is written, by the guard the edits share
 (`library/edit/target.rs`, which only lists, stats, compares paths and
@@ -84,8 +86,8 @@ programs that have the file open), in this order, after read-only mode
 | `target_unsafe` | the target is not a plain copy the caller owns (step 2) |
 | `app_running` | tier 2: a program running. The message names each one found, and the programs that have the file open: "rekordbox is running on this machine and may have this library open, though no program of yours on this machine has it open now: quit it, or override the write checks" (`rekordbox's agent`, `rbxport` likewise; "rekordbox and rbxport are running ... quit them, ...") |
 
-And for a write into the share folder (an add), after the guard, **the
-share guard**: `share_check` (`library/share_check.rs`, built with
+And for a write into the share folder (an add, an artwork set), after the
+guard, **the share guard**: `share_check` (`library/share_check.rs`, built with
 `rekordbox`, which only lists and stats), the same code as the public read
 of that name (`library.md`, *Share check*), so a caller that checks first
 and the write cannot disagree:
@@ -111,7 +113,8 @@ The add's read-back does not look where the import filed a cover, so the
 second share guard is what keeps a link made during the analysis from
 taking it. This follows upstream, which checks before every
 transaction. An edit and a delete open the writer right after the guard
-and check once.
+and check once; an artwork set runs the share guard again right before
+upstream's call (*Artwork*).
 
 Upstream's `Writer` is opened on the copy with automatic backups off (the
 copy is the backup) and `is_real_install: false`; nothing renames over a
@@ -469,6 +472,7 @@ upstream's:
 | `rating` | `set_rating_with_undo` | `Rating` | 0 to 5 stars |
 | `color` | `set_color_with_undo` | `ColorID` | `1` to `8`, the ids upstream's app offers (named in the library's `djmdColor`); `0` or empty is No Color, sent as `"0"`, as upstream's app sends it (never NULL). A track whose colour is NULL already shows none, so it is not written. `LibraryCopy::colors` lists the ids, 0 first, with their names. A track's `color_id` in the reads is its id here: `--set color=<color_id>` (its decimal text) leaves the track as it is (`changed: false`). Two stored values are not that decimal text. An id outside 0 to 8 (only a hand-edited library stores one) reads as 0, so it is then written as `"0"` (`changed: true`; the track shows no colour before and after). A real number reads as its whole part, as upstream's index reads it (`"3.7"` is 3), in the reads and in the edit alike, so an edit to that id leaves it as stored (`changed: false`, `"3.7"` kept); a whole part outside 0 to 8 (`"9.5"`, `"-1.5"`) is the case before |
 | `comment` | `set_comment_with_undo` | `Commnt` | stored as given |
+| `artwork` | `set_artwork_with_undo` | `ImagePath` | an image's absolute path (a JPEG or PNG the image check takes, *Artwork*): a copy of it filed in the share, `ImagePath` upstream's path to it; empty clears to `""` (the files stay). Never mapped: the image is a file on this machine |
 | `analysis_lock` | `set_analysis_lock` | `Analysed`, bit 7 | `1` locks, `0` or empty unlocks (trimmed); every other bit is kept. `Analysed` as stored must be NULL (read as 0) or a whole number 0 to 255: upstream's call keeps only bits 0 to 6 of the stored value (`& 127`) and sets or clears bit 7, so any other value (above 255, negative, a real, text, a blob) would lose bits, a fraction or its type, and is refused `invalid_value`, naming the stored value, before the call. The reads show the lock as `analysis.locked` (`library.md`, *Analysis state*), and `before` and `after` are that, as `1` or `0`. Upstream writes the row whether or not the lock changes (below) |
 
 `EditField::column` names the column, `EditField::parse` and `as_str` the
@@ -537,8 +541,9 @@ Not editable upstream, so not here: the album artist (it lives on the
 shared album row), the mix name, the "Message" and "Publish track
 information" fields. A typed BPM is upstream's app's alone (its grid editor
 retimes the grid), so not here either. A track's My Tags are a set, not a
-value: they have their own call (*My Tags*). Artwork and Reload Tag are
-upstream crate calls, left for later rounds.
+value: they have their own call (*My Tags*). The artwork is a field, the
+one whose call writes files (*Artwork*); Reload Tag is an upstream crate
+call of its own, left for a later slice.
 
 Refused before anything is written:
 
@@ -546,10 +551,11 @@ Refused before anything is written:
 |---|---|
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
 | `not_at_rest` | tier 1 of the write checks: the database's own sidecar files beside it (*The target and the write checks*); not with the override |
-| `target_unsafe` | *The target and the write checks* |
+| `target_unsafe` | *The target and the write checks*; for an artwork set also the share guard's (*Artwork*) |
 | `app_running` | tier 2 of the write checks: rekordbox, its agent or rbxport running on this machine; not with the override |
+| `share_missing` | an artwork set: `<folder of master_db>/share` is not a folder (the share guard, *Artwork*). New in `0.12.0` |
 | `not_found` | the id is not a number in its own decimal spelling (checked with the target, before upstream's writer opens the copy: the library reads address a track by its id as a number, so such an edit could not be read back); or no live track has the id (looked up as given, after the writer opens the copy and before any write) |
-| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8`, or `analysis_lock` is not `1`, `0` or empty (all three checked with the id, before the writer opens the copy, so before the track is looked up), or the track's `Analysed` is not NULL or a whole number 0 to 255 for an `analysis_lock` edit (read in the writer's session, step 5) |
+| `invalid_value` | upstream refuses the value (its pinned messages, above), or `rating` is not a number, or `color` is not empty, `0` or `1` to `8`, or `analysis_lock` is not `1`, `0` or empty (all three checked with the id, before the writer opens the copy, so before the track is looked up), or the track's `Analysed` is not NULL or a whole number 0 to 255 for an `analysis_lock` edit (read in the writer's session, step 5), or the image check refuses an artwork set's image (its reason's message, with the id, before the writer opens the copy, *Artwork*) |
 
 The steps, in order. The library does not change before step 6; every
 refusal comes before it. From step 6 on, a failure is `failed` with
@@ -564,7 +570,9 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    of stars, a `color` that is not empty, `0` or `1` to `8`, an
    `analysis_lock` that is not `1`, `0` or empty. Each is `refused`,
    `invalid_value`, also before anything is opened, so before the track
-   is looked up. What was parsed is given on to the call.
+   is looked up. What was parsed is given on to the call. For an artwork
+   set the share guard runs after the target's (`share_missing`,
+   `target_unsafe`), and the image check after the id (*Artwork*).
 3. Upstream's `Writer` on the copy, automatic backups off.
 4. The id is not a live track (`Writer::has_track`, the id as given):
    `refused`, `not_found`. This is after the writer opens the copy and
@@ -578,6 +586,9 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    `Analysed` as stored that is not NULL or a whole number 0 to 255 is
    `refused`, `invalid_value` here, before any write. And a mark of every
    table the field's call does not write (*Read-back*, *Other tables*).
+   For the artwork, its own reads before the call, the clear that is not
+   called, and for a set the share guard again, the listing of the share
+   and the private copy of the image (*Artwork*).
 6. The upstream call (the table above). Its refusal of the value (the pinned
    messages, above) is `refused`, `invalid_value`, with upstream's message;
    upstream makes those before it writes anything. Any other refusal is
@@ -600,7 +611,8 @@ refusal comes before it. From step 6 on, a failure is `failed` with
    writes moved: `djmdContent`, the update counter's `agentRegistry`, and
    for a name field its lookup table (`djmdArtist` for `artist`,
    `original_artist`, `composer` and `remixer`; `djmdAlbum`, `djmdGenre`,
-   `djmdLabel`). A mismatch is `failed`, `internal`,
+   `djmdLabel`). For the artwork, its own read-back of the row and the
+   files (*Artwork*). A mismatch is `failed`, `internal`,
    `library_changed: true`.
 10. `edited`.
 
@@ -634,11 +646,172 @@ audio file). `title` is the track's title before the edit.
 
 | May change | Must not change |
 |---|---|
-| the track's `djmdContent` row: the field's column (for `analysis_lock`, bit 7 of `Analysed` only), `rb_local_usn`, `updated_at`; a new `djmdArtist`, `djmdAlbum`, `djmdGenre` or `djmdLabel` row for a new name (it stays, as upstream leaves it, if the track is edited again); `agentRegistry.localUpdateCount` | every other row and table; the share folder; every audio file |
+| the track's `djmdContent` row: the field's column (for `analysis_lock`, bit 7 of `Analysed` only), `rb_local_usn`, `updated_at`; a new `djmdArtist`, `djmdAlbum`, `djmdGenre` or `djmdLabel` row for a new name (it stays, as upstream leaves it, if the track is edited again); `agentRegistry.localUpdateCount`; for an artwork set, one new folder `share/PIONEER/Artwork/<b>/<uuid>/` (and `<b>` when new) with its three files | every other row and table; the share folder (but an artwork set's new folder), the old artwork's files included; the image given; every audio file |
 
 Besides the target, an edit writes only the library reads' private
 temporary copies (the read-back's), under the system's temp directory, and
-removes them when it is done.
+removes them when it is done; an artwork set also writes the private copy
+of its image there (*Artwork*), removed when upstream's call returns.
+
+### Artwork
+
+`artwork` sets a track's artwork from an image file, as upstream's app's
+Add Artwork does, or clears it, as its Delete Artwork does
+(`src-tauri/src/details.rs:542`, `:573`), through the call they make:
+`Writer::set_artwork_with_undo` (`crates/rbl-db/src/write.rs:5032`). It
+reads the row's `ImagePath` (a track that is not live fails there, before
+any file), then `set_artwork` (`:5013`): for an image, the extension
+(`jpg`, `jpeg` or `png` in any case, else `<path> is not a JPEG or PNG`),
+the whole file read, a new UUID, and `write_artwork_sizes` (`:6903`):
+`artwork.<ext>` (the extension in lower case) with the bytes as given and,
+when they decode, `artwork_m.jpg` (240×240) and `artwork_s.jpg` (80×80)
+cut to the middle square, each written through `rbl_core::durable::write`
+into `share/PIONEER/Artwork/<b>/<uuid>/`, `<b>` the UUID's first three
+characters; **then** the row: `ImagePath` `/PIONEER/Artwork/<b>/<uuid>/artwork.<ext>`,
+a new `rb_local_usn`, `updated_at`, the counter, in one transaction. A
+clear writes `ImagePath` `""` and no file.
+
+**The value** is an image's absolute path (a set) or empty (a clear). It
+is never mapped: the image is a file on this machine, not a library path.
+A relative path is refused (`invalid_value`, `not_absolute`); rb joins it
+to its working directory first.
+
+**A set, before anything is written** (each `refused`, nothing written,
+in the database or the share):
+
+1. Read-only mode, the target and the write checks, as for every field.
+2. **The share guard** (`share_check`, *The target and the write checks*):
+   `share_missing`, `target_unsafe`. Upstream picks `<b>` inside its call
+   and makes the folders with a `create_dir_all` that follows a link, so
+   every three-character entry of `share/PIONEER/Artwork` must be a plain
+   folder.
+3. The id, then **the image check** (`check_artwork_image`, `library.md`,
+   *Artwork*): not absolute, not `jpg`, `jpeg` or `png`, not a regular file
+   (a FIFO is never opened), over 32 MiB, bytes that are not the
+   extension's format, or an image upstream's `image` crate does not
+   decode. Any refusal is `invalid_value` with the check's message.
+   **Knowingly stricter than rbxport, by the operator's choice**
+   (`plans/more-edits.md`, decision 7): the app passes the chosen file
+   straight to the call, which checks only the extension and files bytes
+   that do not decode as given, without the small sizes.
+4. In the writer's session: the track is live (`not_found`); its row,
+   every column, and `djmdContent`'s highest `rb_local_usn`; for a track
+   with artwork, the old artwork's files (below).
+5. The private copy of the image (below); then a listing of
+   `share/PIONEER/Artwork`: every entry, and every entry of each plain
+   three-character folder, with its type (never followed), and the
+   folder's own identity (device and inode). A folder that cannot be
+   listed is `target_unsafe`. Then, last, right before the call, **the
+   share guard again**, so the window between the guard and upstream's
+   call is as short as it can be.
+
+**The private copy (decision 10).** The image check keeps the exact bytes
+it read; the SDK writes them to a new file, `image.<ext>` (the image's
+extension in lower case, as upstream lowers it: `UPPER.JPEG` is filed as
+`artwork.jpeg`), in a mode-0700 folder of its own under the system's temp
+directory, and gives that file to `set_artwork_with_undo`. So upstream
+files exactly the bytes that were checked: a file changed or replaced
+after the check (other bytes, a FIFO, a device) is never read by
+upstream, and cannot hang its `std::fs::read`. The copy and its folder are
+removed when the call returns, in every outcome the process lives through
+(an error, a refusal after the copy is made, a panic). A process killed
+outright (`SIGKILL`, an abort) leaves them in the temp directory, for the
+system's temp cleaning; a removal that fails is not reported (the SDK has
+no log, and the library is not affected), and leaves them there too. **A
+small departure from rbxport, by the operator's choice**: the app gives
+the call the chosen file itself. What upstream files is the same bytes
+either way; only the moment they are read differs. Upstream's own
+extension refusal would name the private copy, so the SDK names the image
+given in its place; it cannot follow the image check, and stays pinned.
+
+**The call.** From here on a failure is `failed`, `library_changed: true`.
+
+**The read-back** (after the field's own, on the reopened copy):
+
+- `quick_check`; the details' `artwork_path` and `ImagePath` as stored are
+  `after`;
+- every other column of the row as it was, `rb_local_usn` above the one
+  before, the update counter the row's `rb_local_usn`, no other track
+  written, no other table moved;
+- `ImagePath` is `/PIONEER/Artwork/<b>/<uuid>/artwork.<ext>`: a plain
+  share-relative path, `<uuid>` in upstream's shape (8-4-4-4-12 lower-case
+  hex), `<b>` its first three characters, `<ext>` the extension given in
+  lower case;
+- `share/PIONEER/Artwork` is the folder listed before (the same device
+  and inode), so a share or an artwork folder put in its place shows;
+- the listing is the one before plus `<b>/<uuid>` (and `<b>` when it was
+  not there): nothing gone, nothing else new, and `<b>/<uuid>` was not
+  there before (a write into a folder that existed is not a new one).
+  Which first-level folder `<b>` is, is decided from the disk after the
+  call: `<b>` itself when the listing after holds `<b>/<uuid>`, or holds a
+  `<b>` that was not there. Only when it holds neither is another
+  spelling taken, the one folder whose name compares equal to `<b>` (as
+  the share guard compares names) and that holds `<uuid>`: on a
+  case-insensitive file system upstream's `3f2` is a `3F2` that was there.
+  On a case-sensitive one an existing `3F2` never stands in for the `3f2`
+  upstream makes;
+- `<b>/<uuid>` resolves to a folder two levels under the share's canonical
+  `PIONEER/Artwork` (no link on the way), and holds exactly
+  `artwork.<ext>`, `artwork_m.jpg` and `artwork_s.jpg`, each a regular file
+  with one link (an unusual FUSE or network mount that reports a link
+  count of 0 would fail this check after a correct write: `failed`,
+  `library_changed: true`);
+- `artwork.<ext>` holds the bytes the image check read (size and
+  SHA-256); `artwork_m.jpg` and `artwork_s.jpg` decode as JPEG at 240×240
+  and 80×80;
+- the image given has the size, SHA-256 and modification time the check
+  saw (read again without blocking; a FIFO in its place fails here).
+
+The outcome's `artwork_files` names the three files, share-relative, in
+name order, with their size and SHA-256 as read back.
+
+**The old artwork's files** (decision 8: rb names them): for a set or a
+clear of a track that has artwork, the outcome's `artwork_files_kept`
+names them, share-relative, in name order: the file `ImagePath` named
+before the call and, beside it, its `<stem>_m.jpg` and `<stem>_s.jpg`
+(the sizes upstream and rekordbox keep), each where it is a regular file.
+Only those names are stat'ed, never opened and never the whole folder (an
+old folder may hold other tracks' artwork). The read-back checks each is
+still there. Empty when none is there (a copy without the share's files,
+or without a share folder: a clear needs none); absent for a track that
+had no artwork.
+
+**A clear** needs no share folder and no share guard, and writes no file.
+A clear of a track that shows no artwork (`ImagePath` NULL or `""`) **is
+not called**: `changed: false`, nothing written (upstream's app offers no
+Delete Artwork for one track without artwork, and its call would write
+the row for nothing). A clear of a track with artwork writes `""`; its
+read-back is the row's (every other column as it was, the row written,
+the counter, no other track) and `ImagePath` `""`. `artwork_files` is
+empty.
+
+| Edit | Called | `changed` | The row |
+|---|---|---|---|
+| A set, also of the image the track shows | yes | `true`: a new folder and a new path every time | written |
+| A clear of a track with artwork | yes | `true` | written (`""`) |
+| A clear of a track without (NULL or `""`) | no | `false` | not written; no file |
+
+**The old artwork's files stay** where they are, on a set and on a clear,
+as upstream leaves them; `before` names the old path. The SDK never
+removes a file of the share: another track may name it, and the share is
+the library's.
+
+**A failure** from the call on (upstream writes the files before the
+row, so a failure in between leaves files no row names): `failed`,
+`library_changed: true`; discard the copy. For a set the SDK lists
+`share/PIONEER/Artwork` again and compares it with the listing before:
+`share_changed` is `true` when an entry is new, gone or of another type,
+or the listing cannot be taken; `share_files` names every file the new
+entries hold, share-relative (absent when the listing or a walk of a new
+folder failed). They are reported, never removed (decision 6). A failed
+set before the call has `share_changed: false` and `share_files: []`; a
+clear and every other field have neither.
+
+**What an artwork edit cannot see**: a link made in the share after the
+second share guard and before upstream's call, by another program on the
+same copy. The read-back then finds the new folder outside the share's
+canonical artwork folder, the listing not as expected, or another artwork
+folder, and fails, naming it.
 
 ### The key tag on a key edit
 
@@ -1221,7 +1394,13 @@ its field edit calls; no SQL of its own), `library/edit/my_tags.rs`
 (upstream's `Writer` and its My Tag call; no SQL of its own),
 `library/edit/delete.rs` (upstream's `Writer` and its removal; no SQL of
 its own) and `library/edit/playlist.rs` (upstream's `Writer` and its
-playlist calls; no SQL of its own). The shared target guard
+playlist calls; no SQL of its own). `track_edit.rs`'s artwork call writes
+files into the copy's share folder, inside upstream's
+`set_artwork_with_undo` (as an add's import files a cover), after the
+share guard; `library/edit/artwork.rs` writes the private copy of the
+checked image (a new file in a mode-0700 temp folder of its own, removed
+when the call returns) and otherwise only lists, stats and reads the
+share. The shared target guard
 (`library/edit/target.rs`) is built only with `write` and writes nothing;
 the folder listing it shares with the in-use read (`library/in_use.rs`) is
 built with `rekordbox` and only lists, and the process check
