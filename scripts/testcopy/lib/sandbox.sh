@@ -384,7 +384,7 @@ tc_marker_get() { # <file> <key>
 }
 
 # tc_marker_count <file> <key>: a count in the marker (adds, edits,
-# deletes, playlists); a working copy made before the key existed has none, which is 0.
+# deletes, playlists, artworks); a working copy made before the key existed has none, which is 0.
 # Exits 1 on a value that is not a whole number.
 tc_marker_count() {
   local v

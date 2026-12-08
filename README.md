@@ -285,7 +285,7 @@ read a dependency's `.cargo/config.toml`.
   keys, duplicates and spelling, the field edits, the removal and what it
   leaves, the read-back; the test copies (the dev tool `rbx-addtrack`, the scripts in
   `scripts/testcopy/` and their sandbox, the fixture bases, the edit,
-  playlist and delete acceptance, the end-to-end fixture flow) and the
+  playlist, artwork and delete acceptance, the end-to-end fixture flow) and the
   operator's check on the rekordbox machine
 - `docs/helper.md`: the `rbx-analyze` helper executable (JSON Lines contract,
   `scripts/build-helper.sh`, the targets (Apple Silicon, Intel Mac, Windows

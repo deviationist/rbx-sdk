@@ -25,10 +25,12 @@
 //!
 //! So does the end-to-end fixture flow on the populated base
 //! (`--shape default`): add (the analysed click tracks), edit (the fields,
-//! the analysis lock, My Tags), playlists, delete, each followed by the
-//! tool's `quick-check` and `readback`, then `readback` and `diff` against
-//! the base (docs/plans/edit-delete-tracks.md, *The end-to-end flow*;
-//! docs/plans/more-edits.md, *Test copies and the end-to-end flow*).
+//! the analysis lock, My Tags), playlists, artwork (with an inotify watch on
+//! the working copy's `audio/` and `images/`, which must see no write),
+//! delete, each followed by the tool's `quick-check` and `readback`, then
+//! `readback` and `diff` against the base (docs/plans/edit-delete-tracks.md,
+//! *The end-to-end flow*; docs/plans/more-edits.md, *Test copies and the
+//! end-to-end flow* and its cycle 2).
 //!
 //! Linux only. Needs `setpriv` with Landlock: without it the scripts exit 30
 //! and this test fails; it does not skip.
@@ -1166,9 +1168,12 @@ impl World {
 /// edit set, the key tag, the analysis lock, My Tags, the in-use case),
 /// playlist.sh (a folder, a playlist in it and one before it, two added
 /// tracks and a base track added, reordered, one removed, the playlist
-/// renamed, the refusals, the folder deleted, the in-use case), delete.sh
-/// (an added track and a base track in a playlist and a history session,
-/// then the same ids again, and the in-use case), with `quick-check` and
+/// renamed, the refusals, the folder deleted, the in-use case), artwork.sh
+/// (the PNG on an added track twice, `UPPER.JPEG` on the base's first
+/// track, cleared and cleared again, the refused images, the link in the
+/// share, the in-use case; `audio/` and `images/` watched), delete.sh (an
+/// added track and a base track in a playlist and a history session, then
+/// the same ids again, and the in-use case), with `quick-check` and
 /// `readback` after each; then `readback` and `diff` against the base;
 /// discard-work. Nothing outside the root is written, and no output names
 /// the live stand-in or the music folder.
@@ -1182,7 +1187,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
 
     // 1. The populated base; 2. a working copy of it.
     let base = w.fixture_base_shaped("populated", "default");
-    let made = snapshot(&base);
+    let base_made = snapshot(&base);
     let base_json = json(&base.join("base.json"));
     let base_ids: Vec<String> = base_json["made_by"]["track_ids"]
         .as_array()
@@ -1399,7 +1404,105 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         "{marker}"
     );
 
-    // 6. delete.sh: an added track with analysis files and a base track in a
+    // 6. artwork.sh, with audio/ and images/ watched: an image given is only
+    // read, and so is every audio file. Then quick-check and readback: the
+    // added track shows the second folder's PNG, the base track none.
+    let quiet = [
+        Watch::new(&work.join("audio"), &work.join("-")),
+        Watch::new(&work.join("images"), &work.join("-")),
+    ];
+    let out = w.script("artwork.sh", &["--work", w_str, "--tool", TOOL]);
+    outputs.push(text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    for q in &quiet {
+        assert_eq!(q.events(), Vec::<String>::new(), "watched {:?}", q.folders);
+    }
+    let art = json(&work.join("reports/artwork-report.json"));
+    assert_eq!(art["ok"], true, "{art:#}");
+    let steps: Vec<&str> = art["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "image-checks",
+            "in-use",
+            "set",
+            "set-again",
+            "upper",
+            "clear",
+            "clear-again",
+            "refusals",
+            "trap"
+        ]
+    );
+    assert_eq!(art["tracks"]["added"], wav, "{art:#}");
+    assert_eq!(art["tracks"]["base"], base_ids[0].as_str(), "{art:#}");
+    assert!(!work.join("library/master.db-journal").exists());
+    assert!(fs::read_dir(work.join("trap")).unwrap().next().is_none());
+    let outcome = |step: usize| &art["steps"][step]["outcomes"][0];
+    let second = outcome(3)["after"].as_str().unwrap();
+    assert!(second.ends_with("/artwork.png"), "{second}");
+    assert_ne!(outcome(2)["after"], outcome(3)["after"], "a new folder");
+    assert!(
+        outcome(4)["after"]
+            .as_str()
+            .unwrap()
+            .ends_with("/artwork.jpeg"),
+        "{art:#}"
+    );
+    assert_eq!(outcome(6)["changed"], false, "{art:#}");
+    let refused: Vec<&str> = art["steps"][7]["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(refused, ["invalid_value"; 8], "{art:#}");
+    assert_eq!(outcome(8)["reason"], "target_unsafe", "{art:#}");
+    let links: Vec<PathBuf> = snapshot(&work.join("library/share"))
+        .into_keys()
+        .filter(|p| p.is_symlink())
+        .collect();
+    assert!(links.is_empty(), "{links:?}");
+    assert_eq!(w.quick_check(db, pass), 48);
+    let back = w.readback(db, pass, &[wav, &base_ids[0]], 0);
+    assert_eq!(back[wav]["details"]["artwork_path"], second);
+    let files: Vec<(&str, u64, u64)> = back[wav]["artwork"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap(),
+                f["width"].as_u64().unwrap(),
+                f["height"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("artwork.png", 300, 100),
+            ("artwork_m.jpg", 240, 240),
+            ("artwork_s.jpg", 80, 80)
+        ]
+    );
+    assert_eq!(
+        back[&base_ids[0]]["details"]["artwork_path"],
+        Value::Null,
+        "cleared"
+    );
+    let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
+    assert!(
+        marker.contains("state=ready") && marker.contains("artworks=4"),
+        "{marker}"
+    );
+
+    // 7. delete.sh: an added track with analysis files and a base track in a
     // playlist and a history session (not one edit.sh edited); then
     // quick-check and readback.
     let gone_added = added
@@ -1454,9 +1557,10 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert!(dat.is_file(), "{}", dat.display());
     assert!(Path::new(removed["tracks"][0]["local_path"].as_str().unwrap()).is_file());
 
-    // 7. readback and diff against the base: the base's tracks and the added
+    // 8. readback and diff against the base: the base's tracks and the added
     // ones, less the two removed; every other table as the base had it, but
-    // for the rows the steps may change.
+    // for the rows the steps may change; in the share's artwork tree, the
+    // three folders the sets made and nothing else.
     let mut live: Vec<&str> = base_ids.iter().map(String::as_str).collect();
     live.extend(&added_ids);
     live.retain(|id| *id != gone_added && *id != gone_base);
@@ -1479,6 +1583,22 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         ),
         1,
     );
+    let made: Vec<&str> = diff["artwork"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(made.len(), 9, "{:#}", diff["artwork"]);
+    let mut folders: Vec<&str> = made.iter().map(|p| p.rsplit_once('/').unwrap().0).collect();
+    folders.dedup();
+    assert_eq!(folders.len(), 3, "{made:?}");
+    assert!(
+        made.iter().all(|p| p.starts_with("/PIONEER/Artwork/")),
+        "{made:?}"
+    );
+    assert_eq!(diff["artwork"]["removed"], serde_json::json!([]));
+    assert_eq!(diff["artwork"]["changed"], serde_json::json!([]));
     let tables: BTreeMap<&str, &Value> = diff["tables"]
         .as_array()
         .unwrap()
@@ -1641,9 +1761,10 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert_eq!(removed_at, 2, "the removed base track was second");
     assert_eq!(moved, after, "{entries:#?}");
     eprintln!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         fs::read_to_string(work.join("reports/edit-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/playlist-report.txt")).unwrap(),
+        fs::read_to_string(work.join("reports/artwork-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/delete-report.txt")).unwrap()
     );
 
@@ -1661,11 +1782,11 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         }
     }
 
-    // 8. discard-work; the base stays as made.
+    // 9. discard-work; the base stays as made.
     let out = w.script("discard-work.sh", &["--work", w_str]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(!work.exists());
-    assert_eq!(snapshot(&base), made);
+    assert_eq!(snapshot(&base), base_made);
 
     // Nothing outside the root was written; every run's temp folder is gone.
     assert_eq!(

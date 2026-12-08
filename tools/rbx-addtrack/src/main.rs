@@ -3,10 +3,13 @@
 //! `add_track`, edits and removes them with `edit_track` and `delete_tracks`
 //! (`edit.rs`), changes a track's My Tags with `edit_my_tags` (`my_tags.rs`)
 //! and the playlist tree and a playlist's tracks with `edit_playlist`
-//! (`playlist.rs`), writes and reads the key in a test audio file's tag
-//! (`write_key`, `read_key`), reads tracks back, and checks and diffs
-//! library copies; it also makes the fixture libraries a fixture base starts
-//! from (`fixture.rs`). Never published; the plans are
+//! (`playlist.rs`), sets and clears a track's artwork through `edit_track`'s
+//! `artwork` field, makes the image and share checks an artwork set makes
+//! (`artwork.rs`), writes and reads the key in a test audio file's tag
+//! (`write_key`, `read_key`), reads tracks back (with their artwork
+//! folder's files), and checks and diffs library copies (the artwork tree
+//! of their share folders too); it also makes the fixture libraries a
+//! fixture base starts from (`fixture.rs`). Never published; the plans are
 //! `docs/plans/add-track.md`, `docs/plans/edit-delete-tracks.md` and
 //! `docs/plans/more-edits.md`, the procedure `docs/library-edits.md` (*Test
 //! copies*).
@@ -21,6 +24,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod artwork;
 mod diff;
 mod edit;
 mod fixture;
@@ -61,7 +65,9 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   readback     --db <file> [--passphrase-file <file>] <id>...
   diff         --db <file> --against <file> [--passphrase-file <file>]
   edit         --db <file> --id <id> --set <field=value>... [--path-map <from=to;...>]
-               [--passphrase-file <file>]
+               [--passphrase-file <file>]   (artwork=<absolute image path> sets, artwork= clears)
+  artwork-check --image <file>
+  share-check  --db <file>
   delete       --db <file> [--path-map <from=to;...>] [--passphrase-file <file>] <id>...
   my-tags      --db <file> --id <id> --op replace|add|remove [--path-map <from=to;...>]
                [--passphrase-file <file>] <tag id>...
@@ -85,6 +91,8 @@ struct Args {
     db: Option<PathBuf>,
     dir: Option<PathBuf>,
     file: Option<PathBuf>,
+    /// `--image` of `artwork-check`.
+    image: Option<PathBuf>,
     work: Option<PathBuf>,
     id: Option<String>,
     key: Option<String>,
@@ -125,6 +133,8 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
     Some(match command {
         "source-check" => &["--db", "--settle-secs", "--partial-suffixes"],
         "quick-check" | "keys" | "readback" => &["--db", "--passphrase-file"],
+        "artwork-check" => &["--image"],
+        "share-check" => &["--db"],
         "add" => &[
             "--db",
             "--path-map",
@@ -195,6 +205,7 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             "--db" => args.db = Some(PathBuf::from(value)),
             "--dir" => args.dir = Some(PathBuf::from(value)),
             "--file" => args.file = Some(PathBuf::from(value)),
+            "--image" => args.image = Some(PathBuf::from(value)),
             "--work" => args.work = Some(PathBuf::from(value)),
             "--id" => args.id = Some(value),
             "--key" => args.key = Some(value),
@@ -241,6 +252,11 @@ fn check(command: &str, args: &Args) -> Result<(), String> {
                 }
             }
         }
+        "artwork-check" => {
+            if args.image.is_none() {
+                return Err("artwork-check needs --image".into());
+            }
+        }
         "write-key" | "read-key" => {
             if args.file.is_none() {
                 return Err(format!("{command} needs --file"));
@@ -265,7 +281,11 @@ fn check(command: &str, args: &Args) -> Result<(), String> {
         "playlist" => playlist::check(args)?,
         _ => {}
     }
-    if matches!(command, "fixture" | "write-key" | "read-key" | "edit") && !args.rest.is_empty() {
+    if matches!(
+        command,
+        "fixture" | "write-key" | "read-key" | "edit" | "artwork-check" | "share-check"
+    ) && !args.rest.is_empty()
+    {
         return Err(format!("{command} takes no other argument"));
     }
     Ok(())
@@ -418,6 +438,11 @@ fn readback(args: &Args, db: &Path) -> Result<u8, String> {
         entry.insert("id", json!(id));
         match library.track(id) {
             Ok(details) => {
+                // The files of the track's artwork folder, as the copy's
+                // share holds them.
+                if let Some(path) = details.artwork_path.as_deref() {
+                    entry.insert("artwork", artwork::readback(&share, path));
+                }
                 entry.insert(
                     "details",
                     serde_json::to_value(&details).map_err(|e| e.to_string())?,
@@ -467,6 +492,10 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
         "quick-check" => quick_check(args, &db),
         "add" => add(args, &db),
         "keys" => keys::run(&open(&db, passphrase(args)?.as_deref())?, &db),
+        "artwork-check" => Ok(artwork::check(
+            args.image.as_deref().unwrap_or(Path::new("")),
+        )),
+        "share-check" => Ok(artwork::share(&db)),
         "readback" => readback(args, &db),
         "edit" => edit::edit(args, &db),
         "delete" => edit::delete(args, &db),
@@ -613,6 +642,40 @@ mod tests {
             &argv(&["--db", "x", "--id", "1", "--set", "genre=a", "extra"])
         )
         .is_err());
+    }
+
+    #[test]
+    fn the_artwork_reads_take_an_image_or_a_library() {
+        let a = parse("artwork-check", &argv(&["--image", "/i/a.png", "--json"])).unwrap();
+        assert_eq!(a.image.as_deref(), Some(Path::new("/i/a.png")));
+        assert!(parse("artwork-check", &argv(&[])).is_err(), "--image");
+        assert!(parse("artwork-check", &argv(&["--db", "x", "--image", "a"])).is_err());
+        assert!(parse("artwork-check", &argv(&["--image", "a", "b"])).is_err());
+        let s = parse("share-check", &argv(&["--db", "x"])).unwrap();
+        assert_eq!(s.db.as_deref(), Some(Path::new("x")));
+        assert!(parse("share-check", &argv(&[])).is_err(), "--db");
+        assert!(parse(
+            "share-check",
+            &argv(&["--db", "x", "--passphrase-file", "p"])
+        )
+        .is_err());
+        assert!(parse("share-check", &argv(&["--db", "x", "extra"])).is_err());
+        let e = parse(
+            "edit",
+            &argv(&[
+                "--db",
+                "x",
+                "--id",
+                "1",
+                "--set",
+                "artwork=/i/a.png",
+                "--set",
+                "artwork=",
+            ]),
+        )
+        .unwrap();
+        assert_eq!(e.edits[0].field, EditField::Artwork);
+        assert_eq!(e.edits[1].value, "");
     }
 
     #[test]

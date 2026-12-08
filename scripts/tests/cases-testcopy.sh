@@ -110,6 +110,17 @@ if cmd == "my-tags" and "--list" in args:
 if cmd == "playlist" and "list" in args:
     print(json.dumps({"playlists": []}))
     sys.exit(0)
+# The artwork reads: every image refused (the stub reads none), and a share
+# an artwork set may write into, unless ctl/share_unsafe.
+if cmd == "artwork-check":
+    print(json.dumps({"image": flag("--image"), "status": "refused", "reason": "stub", "message": "stub"}))
+    sys.exit(1)
+if cmd == "share-check":
+    if on("share_unsafe"):
+        print(json.dumps({"db": db, "ok": False, "reason": "target_unsafe", "message": "stub"}))
+        sys.exit(1)
+    print(json.dumps({"db": db, "ok": True, "share": os.path.join(os.path.dirname(db), "share")}))
+    sys.exit(0)
 # edit, delete, my-tags and playlist: with ctl/write_mode ignore_journal, a
 # library in use is not refused; refuse_and_change refuses and still
 # changes master.db. Otherwise a -journal beside the copy is refused
@@ -120,6 +131,11 @@ if cmd in ("edit", "delete", "my-tags", "playlist"):
     in_use = os.path.exists(db + "-journal") and mode != "ignore_journal"
     if os.path.exists(db + "-journal") and on("kill_in_use"):
         # The script is stopped while its in-use file is there.
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM)
+    art = os.path.join(os.path.dirname(db), "share", "PIONEER", "Artwork")
+    if on("kill_on_link") and os.path.isdir(art) and any(os.path.islink(os.path.join(art, n)) for n in os.listdir(art)):
+        # The script is stopped while its link in the share is there.
         import signal
         os.kill(os.getppid(), signal.SIGTERM)
     if mode == "refuse_and_change":
@@ -1065,14 +1081,252 @@ case_tc_playlist_in_use_not_refused_or_a_refusal_that_writes() {
   eq "$(marker state)" ready "nothing was marked"
 }
 
+case_tc_new_work_makes_the_images() {
+  tc_world
+  tc_work
+  local I="$W/images"
+  eq "$(marker artworks)" 0 "no artwork edits yet"
+  eq "$(stat -c %a "$I")" 700 "images/ is 0700"
+  eq "$(head -c 8 "$I/wide.png" | od -An -tx1 | tr -d ' \n')" 89504e470d0a1a0a "a PNG"
+  eq "$(head -c 3 "$I/small.jpg" | od -An -tx1 | tr -d ' \n')" ffd8ff "a JPEG"
+  if cmp -s "$I/small.jpg" "$I/UPPER.JPEG"; then pass; else fail "UPPER.JPEG is the JPEG"; fi
+  if cmp -s "$I/wide.png" "$I/png-bytes.jpg"; then pass; else fail "png-bytes.jpg holds the PNG's bytes"; fi
+  eq "$(readlink "$I/link.jpg")" small.jpg "link.jpg is a link to the JPEG"
+  if [ -p "$I/fifo.jpg" ]; then pass; else fail "fifo.jpg is a FIFO"; fi
+  eq "$(stat -c %s "$I/huge.png")" 33554433 "huge.png is 32 MiB and one byte"
+  if [ "$(stat -c %b "$I/huge.png")" -lt 64 ]; then pass; else fail "huge.png is sparse"; fi
+  eq "$(head -c 6 "$I/cover.gif")" GIF89a "cover.gif is a GIF"
+  # A second fill writes nothing; an image that is not what it should be is named.
+  local before
+  before=$(stat -c '%n %i %Y' "$I"/* | sort)
+  python3 -I -B "$TCS/lib/tc.py" gen-images "$I"
+  eq "$?" 0 "a second fill passes"
+  eq "$(stat -c '%n %i %Y' "$I"/* | sort)" "$before" "and writes nothing"
+  printf 'x' >>"$I/small.jpg"
+  OUT=$(python3 -I -B "$TCS/lib/tc.py" gen-images "$I" 2>&1)
+  eq "$?" 1 "a changed image is refused"
+  has "$OUT" "small.jpg is there, but is not the image it should be" "it says which"
+}
+
+case_tc_artwork_runs_its_steps_with_snapshots_and_marks() {
+  tc_world
+  tc_work
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "artwork.sh needs add.sh's report"; has "$OUT" "run add.sh first" "it says why"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool" --base-track x1
+  eq "$RC" 2 "a base track that is not a number is a usage error"
+  tc_report
+  local before calls
+  before=$(marker master_sha256)
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  # The stub reads no image and edits nothing: the steps that would write are
+  # mismatches, and the run goes on to the end.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "image-checks: MISMATCH" "the image checks run first"
+  has "$OUT" "in-use: ok" "the in-use case is refused and checked"
+  has "$OUT" "trap" "every step runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker master_sha256)" "$before" "the digest as it was"
+  eq "$(marker artworks)" 0 "nothing written, none counted"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  eq "$(find "$W/library/share" -type l | wc -l)" 0 "the link in the share is removed"
+  eq "$(ls -A "$W/trap")" "" "and trap/ is empty"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'artwork-*' | wc -l)" 8 "one snapshot per step"
+  eq "$(stat -c %a "$W/snapshots/artwork-00-in-use")" 700 "snapshot folders are 0700"
+  eq "$(find "$W/snapshots/artwork-07-trap/share" -type l | wc -l)" 1 "the trap's snapshot holds the link"
+  calls=$(cat "$TCR/stub-calls.log")
+  eq "$(grep -c '^artwork-check ' <<<"$calls")" 12 "the image check on each image, a relative and a missing path"
+  has "$calls" "^artwork-check --image images/wide.png --json\$" "the relative path as given"
+  eq "$(grep -c '^share-check ' <<<"$calls")" 2 "the share check first, and with the link"
+  has "$calls" "^edit --db .* --id 101 --set artwork=$W/images/wide.png --json\$" "a set on the added WAV, the PNG"
+  has "$calls" "^edit --db .* --id 102 --set artwork=$W/images/UPPER.JPEG " "UPPER.JPEG on the key track (a copy base)"
+  has "$calls" "^edit --db .* --id 102 --set artwork= " "a clear of it"
+  has "$calls" "--set artwork=$W/images/fifo.jpg --set artwork=$W/images/cover.gif --set artwork=images/wide.png --set artwork=$W/images/missing.png " "the refusals in one call"
+  if [ -f "$W/reports/artwork-report.json" ] && [ -f "$W/reports/artwork-report.txt" ]; then pass; else fail "the report is written"; fi
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the artwork acceptance" "it says why"
+  # The base track given; a working copy made before images/ and the
+  # artworks= count: both are made, and the run is not taken for a second.
+  tcrun new-work.sh --base b1 --label b
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  rm -rf "$W/images"
+  sed -i '/^artworks=/d' "$W/.rbx-work"
+  : >"$TCR/stub-calls.log"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool" --base-track 555
+  hasnt "$OUT" "already ran" "a marker without an artworks= line is not taken for a run"
+  if [ -p "$W/images/fifo.jpg" ] && [ -f "$W/images/wide.png" ]; then pass; else fail "images/ is made when missing"; fi
+  has "$(cat "$TCR/stub-calls.log")" "^edit --db .* --id 555 --set artwork=$W/images/UPPER.JPEG " "UPPER.JPEG on the base track given"
+  # A share an artwork set may not write into: stopped before any step.
+  tcrun new-work.sh --base b1 --label s
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  : >"$TC/ctl/share_unsafe"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/share_unsafe"
+  eq "$RC" 1 "an unsafe share stops the run"; has "$OUT" "not one an artwork set writes into" "it says why"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'artwork-*' | wc -l)" 0 "before any step"
+}
+
+case_tc_artwork_in_use_not_refused_or_a_refusal_that_writes() {
+  tc_world
+  tc_accepted
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" artworking "the working copy stays marked artworking"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a working copy marked artworking is refused"; has "$OUT" "marked 'artworking'" "it says why"
+  tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
+  eq "$RC" 1 "and playlist.sh refuses it too"; has "$OUT" "marked 'artworking'" "named"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "an artwork edit that wrote nothing changed library/master.db" "it says why"
+  eq "$(marker state)" artworking "and leaves artworking"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  # A journal already beside the copy: refused before anything.
+  tcrun new-work.sh --base b1 --label j
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  : >"$W/library/master.db-journal"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a library already in use is refused"; has "$OUT" "the library is in use" "it says why"
+  eq "$(marker state)" ready "nothing was marked"
+  # Stopped while the link is in the share: the link goes too.
+  tcrun new-work.sh --base b1 --label k
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  : >"$TC/ctl/kill_on_link"
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/kill_on_link"
+  eq "$RC" 143 "artwork.sh stopped by a signal while its link is in the share"
+  eq "$(find "$W/library/share" -type l | wc -l)" 0 "the link is removed on the way out"
+  eq "$(marker state)" artworking "the working copy stays marked artworking"
+}
+
+# tc_checker_artwork <dir> [mutation]: the reports of one artwork set step
+# (the PNG on track 10, which showed no artwork), as artwork.sh leaves them.
+tc_checker_artwork() {
+  python3 -I -B - "$@" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+mutation = sys.argv[2] if len(sys.argv) > 2 else ""
+os.makedirs(d, exist_ok=True)
+def w(name, value):
+    with open(os.path.join(d, name), "w") as f:
+        json.dump(value, f)
+def table(name, **parts):
+    t = {"name": name, "columns_added": [], "columns_removed": [], "rows_added": [], "rows_removed": [], "rows_changed": []}
+    t.update(parts)
+    return t
+moved = {"db": "2", "against": "1"}
+counter = table("agentRegistry", rows_changed=[{"key": "localUpdateCount", "columns": {"int_1": moved, "updated_at": moved}}])
+image = "/w/images/wide.png"
+folder = "/PIONEER/Artwork/3f2/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21"
+files = [{"path": f"{folder}/artwork.png", "size": 100, "sha256": "aa"},
+         {"path": f"{folder}/artwork_m.jpg", "size": 50, "sha256": "bb"},
+         {"path": f"{folder}/artwork_s.jpg", "size": 20, "sha256": "cc"}]
+o = {"status": "edited", "id": "10", "field": "artwork", "value": image, "column": "ImagePath", "changed": True,
+     "before": None, "after": files[0]["path"], "stored_before": None, "stored_after": files[0]["path"],
+     "artwork_files": files}
+step = {"index": 0, "name": "set", "kind": "set", "id": "10", "about": "a set", "values": [image],
+        "expect": {"status": "edited", "changed": True, "image": "wide.png"}}
+content = table("djmdContent", rows_changed=[{"key": "10", "row": {}, "columns": {
+    "ImagePath": {"db": files[0]["path"], "against": None}, "rb_local_usn": moved, "updated_at": moved}}])
+diff = {"identical": False, "tables_only_in_db": [], "tables_only_in_against": [], "analysis": [],
+        "tables": [counter, content], "artwork": {"added": [dict(f, kind="file") for f in files],
+                                                   "removed": [], "changed": []}}
+share = {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"}
+after = dict(share, **{f["path"].lstrip("/"): f["sha256"] for f in files})
+sizes = {"artwork.png": (300, 100), "artwork_m.jpg": (240, 240), "artwork_s.jpg": (80, 80)}
+back_files = [{"name": f["path"].rsplit("/", 1)[1], "kind": "file", "size": f["size"], "sha256": f["sha256"],
+               "width": sizes[f["path"].rsplit("/", 1)[1]][0], "height": sizes[f["path"].rsplit("/", 1)[1]][1]}
+              for f in files]
+back = {"id": "10", "details": {"artwork_path": files[0]["path"]},
+        "artwork": {"path": files[0]["path"], "folder": folder, "present": True, "files": back_files}}
+images = {"wide.png": "aa", "fifo.jpg": "fifo"}
+facts = {"format": "png", "size": 100, "sha256": "aa", "width": 300, "height": 100}
+if mutation == "other-table":
+    diff["tables"].append(table("djmdCue", rows_changed=[{"key": "c1", "row": {}, "columns": {"InMsec": moved}}]))
+elif mutation == "other-column":
+    content["rows_changed"][0]["columns"]["Title"] = moved
+elif mutation == "other-row":
+    content["rows_changed"].append({"key": "11", "row": {}, "columns": {"ImagePath": moved}})
+elif mutation == "extra-file":
+    after["PIONEER/Artwork/abc/x/artwork.png"] = "dd"
+elif mutation == "old-file":
+    share["PIONEER/Artwork/0aa/y/artwork.jpg"] = "ee"
+elif mutation == "not-the-image":
+    facts["sha256"] = "ff"
+elif mutation == "small-size":
+    back_files[1]["width"] = 239
+elif mutation == "readback-path":
+    back["details"]["artwork_path"] = None
+elif mutation == "bad-path":
+    o["after"] = o["stored_after"] = "/PIONEER/Artwork/abc/3f2a9c1e-8d4b-4c2a-9e1f-0b7d5a6c4e21/artwork.png"
+elif mutation == "images":
+    images["wide.png"] = "00"
+elif mutation == "kept":
+    o["artwork_files_kept"] = []
+elif mutation == "tree":
+    diff["artwork"]["removed"] = [{"path": "/PIONEER/Artwork/0aa/y/artwork.jpg", "kind": "file"}]
+w("plan.json", {"images": "/w/images", "tracks": {"added": "10", "base": "20"},
+                "checks": [{"name": "wide.png", "path": image, "expect": "ok"}], "steps": [step]})
+w("artwork-check-0.json", {"image": image, "status": "ok", "facts": facts})
+w("artwork-0.json", {"outcomes": [o]})
+w("artwork-0-quick.json", {"ok": True, "quick_check": ["ok"]})
+w("artwork-0-diff.json", diff)
+w("artwork-0-readback-before.json", {"tracks": [{"id": "10", "details": {"artwork_path": None}}]})
+w("artwork-0-readback-after.json", {"tracks": [back]})
+w("artwork-0-share-before.json", share)
+w("artwork-0-share-after.json", after)
+w("artwork-0-images-before.json", {"wide.png": "aa", "fifo.jpg": "fifo"})
+w("artwork-0-images-after.json", images)
+PY
+}
+
+case_tc_check_artwork_catches_what_an_artwork_set_may_not_change() {
+  local d="$T/chk/artwork" m why out rc case
+  tc_checker_artwork "$d/ok"
+  out=$(python3 -I -B "$TCS/lib/tc.py" check-artwork "$d/ok/plan.json" 0 "$d/ok" 2>&1); rc=$?
+  eq "$rc" 0 "check-artwork passes the set as made ($out)"
+  # <mutation>:<what check-artwork must say>
+  for case in "other-table:djmdCue changed: an artwork edit may not change it" \
+    "other-column:\['ImagePath', 'Title', 'rb_local_usn', 'updated_at'\] changed" \
+    "other-row:rows \['10', '11'\] changed" \
+    "extra-file:the share's new files are" "old-file:files of the share changed or went" \
+    "not-the-image:artwork.png is not the image byte for byte" \
+    "small-size:artwork_m.jpg is 239x240, expected 240x240" \
+    "readback-path:the track reads back artwork_path None" \
+    "bad-path:is not /PIONEER/Artwork/<b>/<uuid>/artwork.png" \
+    "images:a file under images/ changed" "kept:artwork_files_kept \[\], the old files are None" \
+    "tree:the diff's artwork tree"; do
+    m=${case%%:*} why=${case#*:}
+    tc_checker_artwork "$d/$m" "$m"
+    out=$(python3 -I -B "$TCS/lib/tc.py" check-artwork "$d/$m/plan.json" 0 "$d/$m" 2>&1); rc=$?
+    eq "$rc" 1 "check-artwork catches $m ($out)"
+    has "$out" "$why" "and says why ($m)"
+  done
+}
+
 case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tc_world
   tc_work
   echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
   local mark
   # Each mark on its own refuses, before anything is packed.
-  for mark in edits=1 deletes=2 playlists=3 snapshots reports/edit-plan.json reports/delete-ids.txt \
-    reports/playlist-ids.txt; do
+  for mark in edits=1 deletes=2 playlists=3 artworks=4 snapshots reports/edit-plan.json reports/delete-ids.txt \
+    reports/playlist-ids.txt reports/artwork-plan.json; do
     case $mark in
       *=*) tc_marker_set_here "${mark%%=*}" "${mark#*=}" ;;
       snapshots) mkdir "$W/snapshots" ;;
@@ -1093,7 +1347,7 @@ case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tcrun pack.sh --work "$W"
   eq "$RC" 1 "a count that is not a number is refused"; has "$OUT" "edits=x, which is not a count" "named"
   # An older marker with no counts is 0: past the edit marks.
-  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d' "$W/.rbx-work"
+  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d; /^artworks=/d' "$W/.rbx-work"
   tcrun pack.sh --work "$W"
   hasnt "$OUT" "was edited" "a marker without counts is not refused as edited"
   hasnt "$OUT" "not a count" "nor as malformed"
@@ -1561,5 +1815,11 @@ case_tc_in_use_file_removed_when_the_run_is_stopped() {
   tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
   eq "$RC" 143 "playlist.sh stopped by a signal during its in-use case"
   if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "playlist.sh removes the in-use file on the way out"; fi
+  tcrun new-work.sh --base b1 --label a
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  tcrun artwork.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 143 "artwork.sh stopped by a signal during its in-use case"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "artwork.sh removes the in-use file on the way out"; fi
   rm "$TC/ctl/kill_in_use"
 }
