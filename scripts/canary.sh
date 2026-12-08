@@ -368,17 +368,20 @@ eval_candidate() {
     return 0
   fi
   # The write build: the library's own tests, the access tests, the edit
-  # tests (add, field edits, removal, My Tags, playlists) and the key-tag
-  # tests. An upstream change to what the import, the analysis files, the
-  # key rows, a field edit, a removal, a My Tag or playlist edit or the
-  # key-tag writer look like fails them, and the pins test names what moved
+  # tests (add, field edits, removal, My Tags, playlists, artwork, with the
+  # share guard and the image check, Reload Tag) and the key-tag tests. An
+  # upstream change to what the import, the analysis files, the key rows, a
+  # field edit, a removal, a My Tag, playlist or artwork edit, a reload or
+  # the key-tag writer look like fails them, and the pins test names what moved
   # (docs/library-edits.md, docs/tags.md). On fixtures only.
   if ! run_in_tree "$tree" "$chan" "$LOGF" env RBXPORT_TEST=1 cargo test --locked -p rbx-sdk \
     --features rekordbox,test-support,write --lib --test write_access --test write_access_no_events \
     --test edit_add --test edit_add_no_events --test edit_names --test edit_upstream_pins \
     --test edit_track --test edit_track_no_events --test edit_delete --test edit_delete_no_events \
     --test schema_edit --test edit_my_tags --test edit_my_tags_no_events \
-    --test edit_playlist --test edit_playlist_no_events --test key_tag --test schema_tags; then
+    --test edit_playlist --test edit_playlist_no_events --test library_share_check \
+    --test library_artwork --test edit_artwork --test edit_artwork_no_events \
+    --test edit_reload --test edit_reload_no_events --test key_tag --test schema_tags; then
     CAUSE="cargo test (write: the library, access, edit and key-tag tests) failed"
     return 0
   fi

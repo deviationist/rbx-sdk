@@ -5,8 +5,9 @@
 # Nothing renames over a master.db. A working copy of a fixture base
 # (fixture=1 in .rbx-work, a base.json that says fixture, or a
 # fixture.passphrase in it) is refused: rekordbox cannot open it. So is an
-# edited or deleted one, or one whose playlists were changed (edits, deletes
-# or playlists in .rbx-work, snapshots/, or the edit, delete or playlist
+# edited or deleted one, or one whose playlists or artwork were changed or
+# whose tracks were reloaded (edits, deletes, playlists, artworks or reloads
+# in .rbx-work, snapshots/, or the edit, delete, playlist, artwork or reload
 # acceptance's first report): this round packs adds only.
 #   pack.sh --work <dir>
 # Prints the outbox's path. docs/library-edits.md, *Test copies*.
@@ -53,21 +54,26 @@ fi
 [ "$(tc_marker_get "$M" state)" = ready ] || tc_die 1 "$WORK is marked '$(tc_marker_get "$M" state)', not ready"
 [ "$(tc_sha "$DB")" = "$(tc_marker_get "$M" master_sha256)" ] ||
   tc_die 1 "library/master.db changed outside these scripts; discard the working copy"
-# An edited or deleted working copy, or one whose playlists were changed,
-# by any of its marks (a count missing from an older marker is 0).
-edits_done=$(tc_marker_count "$M" edits) || exit
-deletes_done=$(tc_marker_count "$M" deletes) || exit
-playlists_done=$(tc_marker_count "$M" playlists) || exit
+# An edited or deleted working copy, or one whose playlists or artwork were
+# changed or whose tracks were reloaded, by any of its marks (a count missing from an older marker is 0).
+# Each acceptance after add.sh counts in the marker, makes snapshots/ and
+# writes its first report before its first step.
 edited=""
-if [ "$edits_done" != 0 ] || [ "$deletes_done" != 0 ] || [ "$playlists_done" != 0 ]; then
-  edited="its .rbx-work counts $edits_done edits, $deletes_done deletes and $playlists_done playlist changes"
+for count in edits deletes playlists artworks reloads; do
+  n=$(tc_marker_count "$M" "$count") || exit
+  [ "$n" = 0 ] || edited="${edited:+$edited, }$count=$n"
+done
+if [ -n "$edited" ]; then
+  edited="its .rbx-work counts $edited"
 elif [ -e "$W/snapshots" ] || [ -L "$W/snapshots" ]; then
   edited="it holds snapshots/"
-elif [ -e "$R/edit-plan.json" ] || [ -e "$R/delete-ids.txt" ] || [ -e "$R/playlist-ids.txt" ]; then
-  edited="it holds the edit, delete or playlist acceptance's reports"
+else
+  for first in edit-plan.json delete-ids.txt playlist-ids.txt artwork-plan.json reload-ids.txt; do
+    if [ -e "$R/$first" ] || [ -L "$R/$first" ]; then edited="it holds reports/$first"; fi
+  done
 fi
 [ -z "$edited" ] ||
-  tc_die 1 "$WORK was edited or had tracks deleted ($edited): edits, deletes and playlist changes are not packed for the rekordbox machine in this round (no rekordbox session; docs/library-edits.md, Test copies)"
+  tc_die 1 "$WORK was edited or had tracks deleted ($edited): edits, deletes, playlist changes, artwork edits and reloads are not packed for the rekordbox machine in this round (no rekordbox session; docs/library-edits.md, Test copies)"
 [ -f "$R/accept-report.json" ] || tc_die 1 "no reports/accept-report.json: run add.sh first"
 [ "$(tc_py field "$R/accept-report.json" ok)" = true ] || tc_die 1 "the acceptance found mismatches: nothing to take to the rekordbox machine"
 [ ! -e "$O" ] || tc_die 1 "$O exists; discard the working copy and start again to pack anew"

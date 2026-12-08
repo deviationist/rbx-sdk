@@ -51,16 +51,52 @@ Commands:
                                          one step against its expectations; exit 1 on a mismatch
   playlist-report <plan> <results> <sums-before> <sums-after> <report> <summary> <work> <commit>
                                          the playlist report; exit 1 on any mismatch
+  gen-images <images>                    fill images/ with the artwork set's images (each new, or checked
+                                         to be what it should be: a second call writes nothing)
+  tree-sums <folder> <out>               every entry under a folder but folders: a file's SHA-256, a
+                                         link's target, a FIFO by its kind (nothing followed or opened)
+  trap-name <artwork folder>             a three-character name no entry has, in any letter case
+  trap-listing <folder> <out>            the entries of the folder artwork.sh's link points at
+  artwork-tracks <accept-report> <base.json or -> <base track or ->
+                                         the two tracks the artwork set edits, one per line
+  artwork-plan <accept-report> <base.json or -> <base track or -> <images> <readback> <out>
+                                         the artwork acceptance set (artwork.sh) and its expectations
+  artwork-steps <plan>                   <index> TAB <name> TAB <kind> TAB <id> per step
+  artwork-args <plan> <index>            the step's --set values (artwork=<path>), one per line
+  artwork-check-paths <plan>             <index> TAB <path> per image the check is run on
+  check-images <plan> <reports>          the image check's answers against the images; exit 1 on a mismatch
+  artwork-status <outcome>               <status> TAB <1 when an edit changed the track> of a step
+  check-artwork <plan> <index> <reports> one step against its expectations; exit 1 on a mismatch
+  artwork-report <plan> <results> <audio-before> <audio-after> <images-before> <images-after>
+                 <report> <summary> <work> <commit>
+                                         the artwork report; exit 1 on any mismatch
+  gen-reload <audio/reload> <keys> <manifest>
+                                         the reload track and the key track (reload.sh), each new
+  reload-files <manifest>                the two files, one per line
+  file-facts <file> <out>                a file's size, times, inode and SHA-256
+  watch <folder> <armed> <out>           an inotify watch for writes, from <armed> until SIGTERM
+  reload-plan <manifest> <reports> <ids> <readback> <prefix or -> <audio> <out>
+                                         the reload acceptance set (reload.sh) and its expectations
+  reload-steps <plan>                    <index> TAB <name> TAB <kind> TAB <id> per step
+  reload-prep <plan> <index>             the step's edits before its reload (--set values), one per line
+  reload-status <outcome>                the status of a reload
+  check-reload <plan> <index> <reports>  one step against its expectations; exit 1 on a mismatch
+  reload-report <plan> <results> <audio-before> <audio-after> <watch> <report> <summary> <work> <commit>
+                                         the reload report; exit 1 on any mismatch
 """
+import base64
 import hashlib
 import json
 from array import array
 import math
 import os
+import re
+import stat
 import struct
 import sys
 import unicodedata
 import wave
+import zlib
 
 RATE = 44100
 SECONDS = 90
@@ -757,10 +793,22 @@ def counter_problems(tables):
     return []
 
 
-def shape_problems(diff, allowed, what):
+def artwork_tree_problems(diff):
+    """The diff's artwork tree (`share/PIONEER/Artwork` on both sides): the
+    same, as every write but an artwork set leaves it."""
+    art = diff.get("artwork") or {}
+    if art.get("error"):
+        return [f"the artwork tree could not be compared: {art['error']}"]
+    moved = sorted(e.get("path") for part in ("added", "removed", "changed") for e in art.get(part) or [])
+    return [f"the artwork files changed: {moved}"] if moved else []
+
+
+def shape_problems(diff, allowed, what, artwork=False):
     """What every write's diff must hold: the same tables with the same
-    columns, the analysis files as they were, and no table but `allowed`."""
-    problems = []
+    columns, the analysis files as they were, no table but `allowed`, and
+    (unless `artwork`: an artwork set's new files are checked by its
+    caller) the artwork tree as it was."""
+    problems = [] if artwork else artwork_tree_problems(diff)
     for side in ("tables_only_in_db", "tables_only_in_against"):
         if diff.get(side):
             problems.append(f"{side}: {diff[side]}")
@@ -1097,6 +1145,7 @@ def check_diff(step, edited, diff):
             names = [t["name"] for t in diff["tables"]] or ["the analysis files"]
             problems.append(f"the library changed, but nothing was to be written: {', '.join(names)}")
         return problems
+    problems += artwork_tree_problems(diff)
     for side in ("tables_only_in_db", "tables_only_in_against"):
         if diff.get(side):
             problems.append(f"{side}: {diff[side]}")
@@ -1394,6 +1443,7 @@ def check_delete_diff(ids, deleted, diff):
     problems = []
     if "tables" not in diff:
         return [f"no diff ({diff.get('error', 'the tool printed no tables')})"]
+    problems += artwork_tree_problems(diff)
     for side in ("tables_only_in_db", "tables_only_in_against"):
         if diff.get(side):
             problems.append(f"{side}: {diff[side]}")
@@ -1923,6 +1973,876 @@ def cmd_playlist_report(plan_path, results_path, sums_before, sums_after, out, s
     sys.exit(0 if not problems else 1)
 
 
+# ---- images and artwork (new-work.sh, artwork.sh) -----------------------------------
+
+# A 48x32 baseline JPEG (a gradient), its bytes in the script so the set
+# needs no image library.
+SMALL_JPEG = base64.b64decode("""
+/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIf
+IiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7
+Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAgADADASIA
+AhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAMF/8QAFRABAQAAAAAAAAAAAAAAAAAAABL/xAAW
+AQEBAQAAAAAAAAAAAAAAAAAABgT/xAAWEQEBAQAAAAAAAAAAAAAAAAAAFGH/2gAMAwEAAhEDEQA/
+AMiy0bLZYlRWtZaNlkRWtZaNlkRWhZaFlrGNK16vZaFlkZXq9loWWRlev//Z
+""")
+SMALL_JPEG_SIZE = (48, 32)
+# A 1x1 GIF: a picture upstream does not take (not a JPEG or PNG).
+TINY_GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# The image check reads at most this many bytes (the SDK's MAX_ARTWORK_BYTES).
+MAX_ARTWORK_BYTES = 32 * 1024 * 1024
+WIDE_PNG_SIZE = (300, 100)
+
+
+def png_chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+
+def png_bytes(width, height):
+    """An RGB PNG of a gradient (so a crop shows), standard library only."""
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # filter: none
+        for x in range(width):
+            rows += bytes((x * 255 // width, y * 255 // height, (x + y) % 256))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return PNG_SIGNATURE + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", zlib.compress(bytes(rows), 9)) \
+        + png_chunk(b"IEND", b"")
+
+
+# The images of images/, by name: what each is, and what the SDK's image
+# check (`artwork-check`) gives it: "ok" or the refusal's reason.
+IMAGES = [
+    ("wide.png", "png", "ok"),
+    ("small.jpg", "jpeg", "ok"),
+    ("UPPER.JPEG", "jpeg", "ok"),
+    ("link.jpg", "link", "ok"),
+    ("png-bytes.jpg", "png_named_jpg", "wrong_signature"),
+    ("text.png", "text", "wrong_signature"),
+    ("broken.png", "broken_png", "undecodable"),
+    ("huge.png", "sparse", "too_large"),
+    ("fifo.jpg", "fifo", "not_a_file"),
+    ("cover.gif", "gif", "not_jpeg_or_png"),
+]
+
+
+def image_bytes(kind):
+    return {
+        "png": lambda: png_bytes(*WIDE_PNG_SIZE),
+        "jpeg": lambda: SMALL_JPEG,
+        "png_named_jpg": lambda: png_bytes(*WIDE_PNG_SIZE),
+        "text": lambda: b"rbx-sdk test copy: text, not an image\n",
+        "broken_png": lambda: PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR not a PNG after its signature\n",
+        "gif": lambda: TINY_GIF,
+    }[kind]()
+
+
+def cmd_gen_images(images):
+    """Fills images/ (new-work.sh; artwork.sh for a working copy made before
+    it): each image made new, or, when it is there, checked to be what it
+    should be (by type, then bytes, or the link's target, or the sparse
+    file's size), so a second call writes nothing. Nothing is followed."""
+    for name, kind, _ in IMAGES:
+        path = os.path.join(images, name)
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            st = None
+        if kind == "link":
+            if st is None:
+                os.symlink("small.jpg", path)
+            elif not stat.S_ISLNK(st.st_mode) or os.readlink(path) != "small.jpg":
+                die(f"images/{name} is there, but is not the link to small.jpg")
+        elif kind == "fifo":
+            if st is None:
+                os.mkfifo(path, 0o600)
+            elif not stat.S_ISFIFO(st.st_mode):
+                die(f"images/{name} is there, but is not a FIFO")
+        elif kind == "sparse":
+            if st is None:
+                with open(path, "xb") as f:
+                    f.truncate(MAX_ARTWORK_BYTES + 1)
+            elif not stat.S_ISREG(st.st_mode) or st.st_size != MAX_ARTWORK_BYTES + 1:
+                die(f"images/{name} is there, but is not a file of {MAX_ARTWORK_BYTES + 1} bytes")
+        else:
+            data = image_bytes(kind)
+            if st is None:
+                with open(path, "xb") as f:
+                    f.write(data)
+            elif not stat.S_ISREG(st.st_mode) or sha_file(path) != hashlib.sha256(data).hexdigest():
+                die(f"images/{name} is there, but is not the image it should be")
+
+
+def tree_entry(path):
+    """A file by its SHA-256; a link by its target; anything else by its
+    kind. Nothing is followed, and a FIFO is never opened."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        return f"link:{os.readlink(path)}"
+    if stat.S_ISREG(st.st_mode):
+        return sha_file(path)
+    return "fifo" if stat.S_ISFIFO(st.st_mode) else "other"
+
+
+def cmd_tree_sums(top, out):
+    """Every entry under a folder but folders, as `tree_entry` gives it: the
+    sums of images/ and of the share around an artwork step (a link is
+    listed, never followed)."""
+    sums = {}
+    for here, dirs, files in os.walk(top):
+        dirs.sort()
+        for name in sorted(dirs):
+            if os.path.islink(os.path.join(here, name)):
+                files.append(name)
+        for name in sorted(files):
+            path = os.path.join(here, name)
+            sums[os.path.relpath(path, top)] = tree_entry(path)
+    dump(out, sums)
+
+
+def cmd_trap_name(artwork):
+    """A three-character hexadecimal name no entry of the artwork folder has,
+    in any letter case: where artwork.sh puts its link."""
+    taken = {n.lower() for n in os.listdir(artwork)} if os.path.isdir(artwork) else set()
+    print(next(f"{n:03x}" for n in range(0xFFF, -1, -1) if f"{n:03x}" not in taken))
+
+
+ARTWORK_COLUMNS = {"ImagePath", "rb_local_usn", "updated_at"}
+ARTWORK_TABLES = ("djmdContent", COUNTER[0])
+SMALL_SIZES = {"artwork_m.jpg": 240, "artwork_s.jpg": 80}
+UUID_SHAPE = re.compile(r"^/PIONEER/Artwork/([0-9a-f]{3})/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+                        r"/artwork\.(jpg|jpeg|png)$")
+
+
+def artwork_tracks(report_path, base_json_path, base_track):
+    """The tracks the artwork set edits: an analysed added WAV (with no
+    artwork), and the base track: the one given, a fixture base's first, or
+    on a copy base without one the key track. With why the second."""
+    report = load(report_path)
+    if not report.get("ok"):
+        die("the add acceptance did not pass (reports/accept-report.json): run artwork.sh after a passing add.sh")
+    tracks = report.get("tracks", [])
+    added = next((t for t in tracks if not t.get("row_only") and t["stored_path"].lower().endswith(".wav")), None)
+    keyed = next((t for t in tracks if "/keys/" in t["stored_path"]), None)
+    if not (added and keyed):
+        die("the add report lacks an analysed WAV or the key track")
+    if base_track != "-":
+        return added, base_track, "the base track given"
+    if base_json_path != "-":
+        ids = [str(i) for i in (load(base_json_path).get("made_by") or {}).get("track_ids", [])]
+        if not ids:
+            die("the fixture base's record lists no track: give --base-track")
+        return added, ids[0], "the base's first track"
+    return added, keyed["id"], "the key track (a copy base, no --base-track)"
+
+
+def cmd_artwork_tracks(report_path, base_json_path, base_track):
+    added, base, _ = artwork_tracks(report_path, base_json_path, base_track)
+    print(f"{added['id']}\n{base}")
+
+
+def cmd_artwork_plan(report_path, base_json_path, base_track, images, readback_path, out):
+    """The artwork acceptance set (docs/library-edits.md, artwork.sh), from
+    add.sh's report, a fixture base's record (`-` for a copy base), the base
+    track given (`-` for none) and the read-back of the tracks it edits.
+    Each step is one `edit` call whose outcome is known in advance; the
+    images' own facts come from `artwork-check` (`check-images`)."""
+    added, base, base_about = artwork_tracks(report_path, base_json_path, base_track)
+    back = readback_by_id(load(readback_path))
+    for t in (added["id"], base):
+        if (back.get(t) or {}).get("details") is None:
+            die(f"{t} is no track of this library")
+    if back[added["id"]]["details"].get("artwork_path"):
+        die(f"the added track {added['id']} has artwork already: the set starts on a track with none")
+
+    def path(name):
+        return os.path.join(images, name)
+
+    checks = [{"name": n, "path": path(n), "expect": want} for n, _, want in IMAGES]
+    checks += [{"name": "relative", "path": "images/wide.png", "expect": "not_absolute"},
+               {"name": "missing", "path": path("missing.png"), "expect": "not_a_file"}]
+    refused = [c for c in checks if c["expect"] != "ok"]
+
+    def step(name, kind, track, about, values, **expect):
+        return {"name": name, "kind": kind, "id": track, "about": about, "values": values, "expect": expect}
+
+    steps = [
+        step("in-use", "in_use", added["id"], "an empty master.db-journal beside the copy: the library is in use",
+             [path("wide.png")], status="refused", reason="not_at_rest"),
+        step("set", "set", added["id"], "the PNG on an added track with no artwork: a new folder, three files",
+             [path("wide.png")], status="edited", changed=True, image="wide.png"),
+        step("set-again", "set", added["id"], "the same image again: a second folder, the first stays",
+             [path("wide.png")], status="edited", changed=True, image="wide.png"),
+        step("upper", "set", base, f"UPPER.JPEG on {base_about}: filed as artwork.jpeg",
+             [path("UPPER.JPEG")], status="edited", changed=True, image="UPPER.JPEG"),
+        step("clear", "clear", base, "a clear of that track: \"\", its files stay",
+             [""], status="edited", changed=True),
+        step("clear-again", "clear_none", base, "the same again: a track without artwork, nothing written",
+             [""], status="edited", changed=False),
+        step("refusals", "refusals", added["id"], "each image the check refuses: invalid_value, nothing written",
+             [c["path"] for c in refused], status="refused", reason="invalid_value"),
+        step("trap", "trap", added["id"], "a link among Artwork's three-character folders: target_unsafe, "
+             "and the folder it points at still empty", [path("wide.png")], status="refused", reason="target_unsafe"),
+    ]
+    for i, s in enumerate(steps):
+        s["index"] = i
+        for v in s["values"]:
+            one_line(v)
+    dump(out, {"images": images, "tracks": {"added": added["id"], "base": base}, "checks": checks, "steps": steps})
+
+
+def cmd_artwork_steps(plan_path):
+    for s in load(plan_path)["steps"]:
+        print(f"{s['index']}\t{s['name']}\t{s['kind']}\t{s['id']}")
+
+
+def cmd_artwork_args(plan_path, index):
+    for v in load(plan_path)["steps"][int(index)]["values"]:
+        print(f"artwork={v}")
+
+
+def cmd_artwork_check_paths(plan_path):
+    for i, c in enumerate(load(plan_path)["checks"]):
+        print(f"{i}\t{c['path']}")
+
+
+def image_checks(plan, reports):
+    """Each check's printed answer, by its path."""
+    return {c["path"]: load_opt(os.path.join(reports, f"artwork-check-{i}.json"))
+            for i, c in enumerate(plan["checks"])}
+
+
+def cmd_check_images(plan_path, reports):
+    """The SDK's image check on each image of images/ (and a relative and a
+    missing path): taken, with the facts tc.py made it with, or refused for
+    the reason expected."""
+    plan = load(plan_path)
+    answers = image_checks(plan, reports)
+    problems = []
+    for c in plan["checks"]:
+        got = answers[c["path"]]
+        if c["expect"] == "ok":
+            facts = got.get("facts") or {}
+            if got.get("status") != "ok":
+                problems.append(f"{c['name']}: refused {got.get('reason')} ({got.get('message')}), expected taken")
+                continue
+            kind = dict((n, k) for n, k, _ in IMAGES).get(c["name"])
+            want = {"png": ("png", WIDE_PNG_SIZE, png_bytes(*WIDE_PNG_SIZE))}.get(
+                kind, ("jpeg", SMALL_JPEG_SIZE, SMALL_JPEG))
+            if (facts.get("format"), (facts.get("width"), facts.get("height")), facts.get("sha256"), facts.get("size")) \
+                    != (want[0], want[1], hashlib.sha256(want[2]).hexdigest(), len(want[2])):
+                problems.append(f"{c['name']}: the check read {facts}, the image is a {want[0]} {want[1]}")
+        elif (got.get("status"), got.get("reason")) != ("refused", c["expect"]):
+            problems.append(f"{c['name']}: {got.get('status')} {got.get('reason') or ''}, expected refused {c['expect']}")
+    entry = {"step": "image-checks", "name": "image-checks", "about": "the image check on each image",
+             "outcomes": [{"status": answers[c["path"]].get("status"), "value": c["name"],
+                           "reason": answers[c["path"]].get("reason")} for c in plan["checks"]],
+             "problems": problems}
+    with open(os.path.join(reports, "artwork-results.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(f"image-checks: {'ok' if not problems else 'MISMATCH: ' + '; '.join(problems)}")
+    sys.exit(0 if not problems else 1)
+
+
+def cmd_artwork_status(path):
+    """<status> TAB <1 when an edit changed the track, else 0> of a step."""
+    outcomes, _ = outcomes_of(path)
+    statuses = {o.get("status") for o in outcomes} or {"none"}
+    status = "failed" if "failed" in statuses else "refused" if "refused" in statuses else statuses.pop()
+    print(f"{status}\t{int(any(o.get('changed') for o in outcomes))}")
+
+
+def kept_files(before):
+    """The old artwork's files an artwork edit names as kept, from the
+    read-back before the step: the file the track shows and its `_m.jpg`
+    and `_s.jpg`, where the copy's share holds them; None for a track that
+    shows no artwork."""
+    art = (before.get("details") or {}).get("artwork_path")
+    if not art:
+        return None
+    folder, name = art.rsplit("/", 1)
+    stem = name.rsplit(".", 1)[0]
+    present = {f.get("name") for f in (before.get("artwork") or {}).get("files") or [] if f.get("kind") == "file"}
+    return sorted(f"{folder}/{n}" for n in (name, f"{stem}_m.jpg", f"{stem}_s.jpg") if n in present)
+
+
+def check_artwork_set(step, o, image, before, after, diff, share_before, share_after):
+    """An artwork set: the new path, the three files (the image byte for
+    byte, the small sizes), nothing else new in the share, and the
+    read-back."""
+    problems = []
+    ext = os.path.splitext(step["expect"]["image"])[1][1:].lower()
+    m = UUID_SHAPE.match(o.get("after") or "")
+    if not m or m.group(1) != m.group(2)[:3] or m.group(3) != ext:
+        return [f"the new path {o.get('after')!r} is not /PIONEER/Artwork/<b>/<uuid>/artwork.{ext}"]
+    folder = o["after"].rsplit("/", 1)[0]
+    if o.get("stored_after") != o.get("after"):
+        problems.append(f"stored {o.get('stored_after')!r}, the outcome's path is {o.get('after')!r}")
+    shown = (before.get("details") or {}).get("artwork_path")
+    if o.get("before") != shown:
+        problems.append(f"before is {o.get('before')!r}, the track showed {shown!r}")
+    files = o.get("artwork_files") or []
+    names = [f"artwork.{ext}", "artwork_m.jpg", "artwork_s.jpg"]
+    if [f.get("path") for f in files] != [f"{folder}/{n}" for n in names]:
+        return problems + [f"artwork_files {[f.get('path') for f in files]}, expected {names} in {folder}"]
+    if (files[0].get("size"), files[0].get("sha256")) != (image.get("size"), image.get("sha256")):
+        problems.append(f"{names[0]} is not the image byte for byte ({files[0]} against {image})")
+    if o.get("artwork_files_kept") != kept_files(before):
+        problems.append(f"artwork_files_kept {o.get('artwork_files_kept')}, the old files are {kept_files(before)}")
+    # The share: every file as it was, and the three new ones the outcome names.
+    new = {k: v for k, v in share_after.items() if k not in share_before}
+    gone = [k for k in share_before if share_after.get(k) != share_before[k]]
+    if gone:
+        problems.append(f"files of the share changed or went: {gone}")
+    if new != {f["path"].lstrip("/"): f["sha256"] for f in files}:
+        problems.append(f"the share's new files are {sorted(new)}, the outcome names {[f['path'] for f in files]}")
+    art = diff.get("artwork") or {}
+    made = sorted((e.get("path"), e.get("sha256")) for e in art.get("added") or [])
+    if made != sorted((f["path"], f["sha256"]) for f in files) or art.get("removed") or art.get("changed") \
+            or art.get("error"):
+        problems.append(f"the diff's artwork tree: {art}")
+    # The read-back: the path, and the folder's three files at their sizes.
+    shows = (after.get("details") or {}).get("artwork_path")
+    if shows != o["after"]:
+        problems.append(f"the track reads back artwork_path {shows!r}, the outcome says {o['after']!r}")
+    folder_back = after.get("artwork") or {}
+    by_name = {f.get("name"): f for f in folder_back.get("files") or []}
+    if not folder_back.get("present") or sorted(by_name) != sorted(names):
+        problems.append(f"the read-back finds {sorted(by_name)} in {folder_back.get('folder')}, expected {names}")
+    else:
+        for f in files:
+            n = f["path"].rsplit("/", 1)[1]
+            if (by_name[n].get("size"), by_name[n].get("sha256")) != (f["size"], f["sha256"]):
+                problems.append(f"{n} reads back as {by_name[n]}, the outcome says {f}")
+        sizes = {names[0]: (image.get("width"), image.get("height")),
+                 **{n: (side, side) for n, side in SMALL_SIZES.items()}}
+        for n, (w, h) in sizes.items():
+            if (by_name[n].get("width"), by_name[n].get("height")) != (w, h):
+                problems.append(f"{n} is {by_name[n].get('width')}x{by_name[n].get('height')}, expected {w}x{h}")
+    return problems
+
+
+def check_artwork_row(step, o, diff):
+    """The row: ImagePath and the bookkeeping of the track, the counter;
+    no other row, table, or analysis file."""
+    problems = shape_problems(diff, ARTWORK_TABLES, "an artwork edit", artwork=True)
+    tables = {t["name"]: t for t in diff.get("tables", [])}
+    problems += counter_problems(tables)
+    content = tables.get("djmdContent", {})
+    rows = {str(c["key"]): c["columns"] for c in content.get("rows_changed", [])}
+    if content.get("rows_added") or content.get("rows_removed") or list(rows) != [step["id"]]:
+        return problems + [f"djmdContent: rows {sorted(rows)} changed, added or removed; expected track {step['id']}"]
+    columns = rows[step["id"]]
+    if set(columns) != ARTWORK_COLUMNS:
+        problems.append(f"djmdContent {step['id']}: {sorted(columns)} changed, expected {sorted(ARTWORK_COLUMNS)}")
+    path = columns.get("ImagePath") or {}
+    if (path.get("against"), path.get("db")) != (text_of(o.get("stored_before")), text_of(o.get("stored_after"))):
+        problems.append(f"ImagePath {path}, the outcome says {o.get('stored_before')!r} -> {o.get('stored_after')!r}")
+    return problems
+
+
+def cmd_check_artwork(plan_path, index, reports):
+    plan = load(plan_path)
+    i = int(index)
+    step = plan["steps"][i]
+    want, kind = step["expect"], step["kind"]
+    at = lambda name: load_opt(os.path.join(reports, f"artwork-{i}{name}.json"))
+    outcomes, printed = outcomes_of(os.path.join(reports, f"artwork-{i}.json"))
+    quick, diff = at("-quick"), at("-diff")
+    before = readback_by_id(at("-readback-before")).get(step["id"]) or {}
+    after = readback_by_id(at("-readback-after")).get(step["id"]) or {}
+    share_before, share_after = at("-share-before"), at("-share-after")
+    problems = []
+    if len(outcomes) != len(step["values"]):
+        problems.append(f"{len(outcomes)} outcomes for {len(step['values'])} values "
+                        f"({printed.get('error', '')})".rstrip(" ()"))
+    answers = image_checks(plan, reports)
+    for v, o in zip(step["values"], outcomes):
+        label = f"artwork={v!r}"
+        if o.get("status") != want["status"]:
+            detail = o.get("reason") or (o.get("error") or {}).get("message", "")
+            problems.append(f"{label}: expected {want['status']}, got {o.get('status')} {detail}".rstrip())
+            continue
+        if (o.get("id"), o.get("field"), o.get("value")) != (step["id"], "artwork", v):
+            problems.append(f"{label}: the outcome names {o.get('id')} {o.get('field')}={o.get('value')!r}")
+        if "reason" in want and o.get("reason") != want["reason"]:
+            problems.append(f"{label}: expected reason {want['reason']}, got {o.get('reason')}")
+        if kind == "refusals" and o.get("message") != answers.get(v, {}).get("message"):
+            problems.append(f"{label}: the message {o.get('message')!r} is not the image check's "
+                            f"{answers.get(v, {}).get('message')!r}")
+        if "changed" in want and o.get("changed") != want["changed"]:
+            problems.append(f"{label}: changed is {o.get('changed')}, expected {want['changed']}")
+    if not quick.get("ok"):
+        problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
+    if at("-images-before") != at("-images-after") or not os.path.exists(os.path.join(reports, f"artwork-{i}-images-after.json")):
+        problems.append("a file under images/ changed (an image given is only read)")
+    o = outcomes[0] if len(outcomes) == 1 else {}
+    if "tables" not in diff:
+        problems.append(f"no diff ({diff.get('error', 'the tool printed no tables')})")
+    elif want["status"] == "edited" and want.get("changed") and o.get("status") == "edited":
+        problems += check_artwork_row(step, o, diff)
+        if kind == "set":
+            image = (answers.get(step["values"][0]) or {}).get("facts") or {}
+            problems += check_artwork_set(step, o, image, before, after, diff, share_before, share_after)
+        else:
+            if o.get("after") is not None or o.get("stored_after") != "" or o.get("artwork_files") != []:
+                problems.append(f"a clear gives after {o.get('after')!r}, stored {o.get('stored_after')!r}, "
+                                f"files {o.get('artwork_files')}")
+            if o.get("before") != (before.get("details") or {}).get("artwork_path"):
+                problems.append(f"before is {o.get('before')!r}, the track showed "
+                                f"{(before.get('details') or {}).get('artwork_path')!r}")
+            if o.get("artwork_files_kept") != kept_files(before):
+                problems.append(f"artwork_files_kept {o.get('artwork_files_kept')}, the old files are {kept_files(before)}")
+            if share_before != share_after:
+                problems.append("the share folder changed: a clear writes no file (the old files stay)")
+            if (after.get("details") or {}).get("artwork_path") is not None:
+                problems.append(f"the track reads back artwork_path {(after.get('details') or {}).get('artwork_path')!r}")
+    else:
+        if not diff.get("identical"):
+            names = [t["name"] for t in diff.get("tables", [])] or ["the share's files"]
+            problems.append(f"the library changed, but nothing was to be written: {', '.join(names)}")
+        if share_before != share_after:
+            problems.append("the share folder changed, but nothing was to be written")
+        if kind == "clear_none" and o.get("status") == "edited":
+            if o.get("artwork_files") != [] or o.get("artwork_files_kept") is not None or o.get("after") is not None:
+                problems.append(f"a clear of none gives files {o.get('artwork_files')}, kept {o.get('artwork_files_kept')}")
+    if kind == "trap":
+        trap = load_opt(os.path.join(reports, f"artwork-{i}-trap.json"))
+        if trap.get("entries") != []:
+            problems.append(f"the folder the link points at holds {trap.get('entries')}: something was written through it")
+    entry = {"step": i, "name": step["name"], "about": step["about"], "id": step["id"],
+             "outcomes": [{k: o.get(k) for k in ("status", "value", "changed", "before", "after", "reason", "message",
+                                                 "artwork_files", "artwork_files_kept")} for o in outcomes],
+             "problems": problems}
+    with open(os.path.join(reports, "artwork-results.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(f"{step['name']}: {'ok' if not problems else 'MISMATCH: ' + '; '.join(problems)}")
+    sys.exit(0 if not problems else 1)
+
+
+def cmd_trap_listing(folder, out):
+    """The entries of the folder artwork.sh's link points at."""
+    dump(out, {"folder": folder, "entries": sorted(os.listdir(folder))})
+
+
+def cmd_artwork_report(plan_path, results_path, audio_before, audio_after, images_before, images_after,
+                       out, summary, work, commit):
+    plan, results = load(plan_path), load_lines(results_path)
+    problems = [f"{r['name']}: {p}" for r in results for p in r["problems"]]
+    if [r["name"] for r in results] != ["image-checks"] + [s["name"] for s in plan["steps"]]:
+        problems.append(f"the steps that ran: {[r['name'] for r in results]}")
+    if load(audio_before) != load(audio_after):
+        problems.append("a file under audio/ changed")
+    if load(images_before) != load(images_after):
+        problems.append("a file under images/ changed")
+    report = {"work": work, "commit": commit, "tracks": plan["tracks"], "steps": results, "problems": problems,
+              "ok": not problems}
+    dump(out, report)
+    lines = [f"artwork acceptance of {work} at {commit}: {'OK' if not problems else 'MISMATCH'}"]
+    for r in results:
+        lines.append(f"  {r['name']}{' (track ' + r['id'] + ')' if r.get('id') else ''}: {r['about']}")
+        for o in r["outcomes"]:
+            if o.get("status") == "edited":
+                what = (f"{o.get('before') or '-'} -> {o.get('after') or '-'}" if o.get("changed")
+                        else "unchanged (no artwork; nothing written)")
+                if o.get("artwork_files"):
+                    what += f" ({len(o['artwork_files'])} files)"
+            else:
+                what = f"{o.get('status')} {o.get('reason') or ''}".rstrip()
+            lines.append(f"    {o.get('value')!r}: {what}")
+    lines += [f"  PROBLEM: {p}" for p in problems]
+    text = "\n".join(lines) + "\n"
+    write_text(summary, text)
+    sys.stdout.write(text)
+    sys.exit(0 if not problems else 1)
+
+
+# ---- Reload Tag (reload.sh) ---------------------------------------------------------
+
+RELOAD_SECONDS = 20
+# The columns a reload may write besides the bookkeeping (docs/library-edits.md,
+# Reload Tag: the reload set), and the lookup tables it may add rows to.
+RELOAD_SET = {"Title", "Commnt", "Subtitle", "Lyricist", "ISRC", "ArtistID", "GenreID", "LabelID", "OrgArtistID",
+              "ComposerID", "RemixerID", "AlbumID", "KeyID", "ReleaseYear", "ReleaseDate", "TrackNo", "DiscNo",
+              "FileType", "BPM", "ImagePath"}
+RELOAD_LOOKUPS = ("djmdArtist", "djmdAlbum", "djmdGenre", "djmdLabel", "djmdKey")
+RELOAD_EDITS = [("title", "rbx-reload edited title"), ("artist", "rbx-reload Edited Artist"),
+                ("genre", "rbx-reload Edited Genre")]
+# A watch's events: every kind of write (inotify(7)).
+IN_WRITES = {0x2: "modify", 0x4: "attrib", 0x8: "close_write", 0x40: "moved_from", 0x80: "moved_to",
+             0x100: "create", 0x200: "delete", 0x400: "delete_self", 0x800: "move_self"}
+
+
+def id3_frames(frames):
+    """An ID3v2.4 tag of raw frames: (id, payload bytes)."""
+    body = b""
+    for frame_id, payload in frames:
+        body += frame_id.encode("ascii") + synchsafe(len(payload)) + b"\x00\x00" + payload
+    return b"ID3\x04\x00\x00" + synchsafe(len(body)) + body
+
+
+def reload_tag(tags, cover):
+    """The reload track's tag: UTF-8 text frames, a comment, and a front
+    cover when one is given."""
+    text = lambda t: b"\x03" + t.encode("utf-8")
+    frames = [("TIT2", text(tags["title"])), ("TPE1", text(tags["artist"])), ("TALB", text(tags["album"])),
+              ("TCON", text(tags["genre"])), ("TKEY", text(tags["key"])),
+              ("COMM", b"\x03eng\x00" + tags["comment"].encode("utf-8"))]
+    if cover:
+        frames.append(("APIC", b"\x03image/jpeg\x00\x03\x00" + cover))
+    return id3_frames(frames)
+
+
+def pick_reload_key(keys):
+    """A key the library holds by one row's name, and its spelling in the
+    other notation, which no row has: the reload track's tag spells it as
+    the row is named (no new row), the key track's the other way (a new
+    djmdKey row, as upstream makes it: decision 9)."""
+    names = {r["name"] for r in keys.get("rows", [])}
+    for r in keys.get("rows", []):
+        if not r.get("classic") or not r.get("camelot"):
+            continue
+        other = r["camelot"] if r["name"] == r["classic"] else r["classic"]
+        if other not in names and r["name"] in (r["classic"], r["camelot"]):
+            return {"name": r["name"], "other": other}
+    die("the library holds no key by a name whose other spelling no row has: the key step needs one "
+        "(run reload.sh after a passing add.sh, which makes the key track's row)")
+
+
+def cmd_gen_reload(folder, keys_path, manifest):
+    """The reload set's two AIFF files in audio/reload/ (reload.sh), each
+    new: the reload track (title, artist, album, genre, comment, the key as
+    the library names it, the JPEG as front cover) and the key track (the
+    same key spelled in the other notation, no picture)."""
+    key = pick_reload_key(load(keys_path))
+    tracks = []
+    for name, spelled, cover in (("reload", key["name"], SMALL_JPEG), ("key", key["other"], None)):
+        tags = {"title": f"rbx {name} track", "artist": "rbx-reload Artist", "album": "rbx-reload Album",
+                "genre": "rbx-reload Genre", "comment": f"rbx-reload comment ({name})", "key": spelled}
+        path = os.path.join(folder, f"rbx {name}.aiff")
+        samples = click_pcm(122.0, RELOAD_SECONDS)
+        comm = struct.pack(">hIh", 1, len(samples), 16) + bytes([0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0])
+        ssnd = struct.pack(">II", 0, 0) + ordered(samples, True)
+        body = b"AIFF"
+        for cid, chunk in ((b"COMM", comm), (b"SSND", ssnd), (b"ID3 ", reload_tag(tags, cover))):
+            body += cid + struct.pack(">I", len(chunk)) + chunk + (b"\x00" if len(chunk) % 2 else b"")
+        with open(path, "xb") as f:
+            f.write(b"FORM" + struct.pack(">I", len(body)) + body)
+        tracks.append({"name": name, "file": path, "tags": tags,
+                       "cover": hashlib.sha256(cover).hexdigest() if cover else None,
+                       "cover_size": len(cover) if cover else None})
+    dump(manifest, {"key": key, "tracks": tracks})
+
+
+def cmd_reload_files(manifest):
+    for t in load(manifest)["tracks"]:
+        print(t["file"])
+
+
+def cmd_file_facts(path, out):
+    """A file's size, times, inode and SHA-256: what a reload must leave."""
+    st = os.stat(path)
+    dump(out, {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns, "inode": st.st_ino,
+               "links": st.st_nlink, "sha256": sha_file(path)})
+
+
+def cmd_watch(folder, armed, out):
+    """An inotify watch on a folder, for every kind of write to it or to
+    anything in it, from when `armed` is written until SIGTERM; then the
+    events seen go to `out`. reload.sh runs it in the background through
+    its reloads (Linux; ctypes over the C library, standard library only)."""
+    import ctypes
+    import select
+    import signal
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        die(f"inotify_init1: {os.strerror(ctypes.get_errno())}")
+    mask = sum(IN_WRITES)
+    if libc.inotify_add_watch(fd, os.fsencode(folder), mask) < 0:
+        die(f"inotify_add_watch {folder}: {os.strerror(ctypes.get_errno())}")
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    events = []
+
+    def drain():
+        while True:
+            try:
+                data = os.read(fd, 65536)
+            except BlockingIOError:
+                return
+            at = 0
+            while at + 16 <= len(data):
+                _, ev_mask, _, n = struct.unpack_from("iIII", data, at)
+                name = data[at + 16:at + 16 + n].rstrip(b"\x00").decode("utf-8", "replace")
+                kinds = [v for k, v in IN_WRITES.items() if ev_mask & k]
+                events.append({"name": name, "events": kinds})
+                at += 16 + n
+
+    write_text(armed, "armed\n")
+    while not stop:
+        try:
+            select.select([fd], [], [], 0.2)
+        except InterruptedError:
+            pass
+        drain()
+    drain()
+    dump(out, {"folder": folder, "events": events})
+
+
+def readback_details(path):
+    return {t.get("id"): t for t in load_opt(path).get("tracks") or []}
+
+
+def cmd_reload_plan(manifest_path, adds_dir, ids_path, readback_path, prefix, audio, out):
+    """The reload acceptance set (docs/library-edits.md, reload.sh), from the
+    two files it made and added (their adds in adds_dir), the track ids given
+    (whose files are not here), and the read-back of every id, the one the
+    set takes as unknown among them. `prefix` is add.sh's library prefix
+    (`-` without one): the path map that names the local path in a
+    refusal."""
+    manifest = load(manifest_path)
+    added = {}
+    for t in manifest["tracks"]:
+        o = (load_opt(os.path.join(adds_dir, f"reload-add-{t['name']}.json")).get("outcomes") or [{}])[0]
+        if o.get("status") != "added":
+            die(f"the {t['name']} track was not added: {o.get('reason') or o.get('error')}")
+        if o.get("stored_path") != t["file"]:
+            die(f"the {t['name']} track is stored as {o.get('stored_path')!r}, not its local path {t['file']!r}: "
+                "Reload Tag reads the stored path")
+        added[t["name"]] = dict(t, id=o["id"])
+    given = read_ids(ids_path)
+    back = readback_details(readback_path)
+    for i in given:
+        if (back.get(i) or {}).get("details") is None:
+            die(f"{i} is no track of this library")
+    unknown = next((i for i in back if i not in given and i not in {a["id"] for a in added.values()}), None)
+    if unknown is None or (back.get(unknown) or {}).get("details") is not None:
+        die("the read-back lacks the id the set takes as unknown, or it is a track")
+    main, key = added["reload"], added["key"]
+
+    def step(name, kind, track, about, **expect):
+        return {"name": name, "kind": kind, "id": track["id"] if isinstance(track, dict) else track,
+                "track": track["name"] if isinstance(track, dict) else None, "about": about, "expect": expect}
+
+    steps = [
+        step("in-use", "in_use", main, "an empty master.db-journal beside the copy: the library is in use",
+             status="refused", reason="not_at_rest"),
+        step("reload", "reload", main, "the reload track as added: its row already holds its tags",
+             status="reloaded", changed=False, cover="kept", new_rows=[]),
+        step("after-edits", "edits", main, "its title, artist (a new name) and genre edited, then reloaded: "
+             "the tags' values back, the edit's new artist row stays", status="reloaded", changed=True,
+             cover="kept", new_rows=[], columns=["ArtistID", "GenreID", "Title"]),
+        step("after-clear", "clear", main, "its artwork cleared, then reloaded: the file's picture filed",
+             status="reloaded", changed=True, cover="written", new_rows=[], columns=["ImagePath"]),
+        step("key", "reload", key, f"the key track, its tag {key['tags']['key']!r} where the library names the key "
+             f"{manifest['key']['name']!r}: a new djmdKey row (decision 9)", status="reloaded", changed=True,
+             cover="none", new_rows=[["djmdKey", key["tags"]["key"]]]),
+    ]
+    for i in given:
+        steps.append(step(f"unreachable-{i}", "unreachable", i, "a track whose file is not here: refused, "
+                          "the path map's local path named, not read", status="refused", reason="file_unreachable"))
+    steps.append(step("unknown", "unknown", unknown, "an id no live track has", status="refused", reason="not_found"))
+    for n, s in enumerate(steps):
+        s["index"] = n
+    dump(out, {"key": manifest["key"], "tracks": added, "given": given, "unknown": unknown,
+               "prefix": None if prefix == "-" else prefix, "audio": audio, "steps": steps})
+
+
+def cmd_reload_steps(plan_path):
+    for s in load(plan_path)["steps"]:
+        print(f"{s['index']}\t{s['name']}\t{s['kind']}\t{s['id']}")
+
+
+def cmd_reload_prep(plan_path, index):
+    """The edits a step makes before its reload, `--set` values one per line."""
+    kind = load(plan_path)["steps"][int(index)]["kind"]
+    if kind == "edits":
+        print("\n".join(f"{f}={v}" for f, v in RELOAD_EDITS))
+    elif kind == "clear":
+        print("artwork=")
+
+
+def cmd_reload_status(path):
+    o = load_opt(path).get("outcome") or {}
+    print(o.get("status", "none"))
+
+
+def reload_row_problems(step, o, diff):
+    """A reload's diff: the track's row (the reload set, the bookkeeping,
+    each change the outcome names), the counter, and new lookup rows exactly
+    the outcome's new_rows; nothing else."""
+    cover = o.get("cover")
+    problems = shape_problems(diff, ("djmdContent", COUNTER[0], *RELOAD_LOOKUPS), "a reload",
+                              artwork=cover == "written")
+    tables = {t["name"]: t for t in diff.get("tables", [])}
+    problems += counter_problems(tables)
+    content = tables.get("djmdContent", {})
+    rows = {str(c["key"]): c["columns"] for c in content.get("rows_changed", [])}
+    if content.get("rows_added") or content.get("rows_removed") or list(rows) != [step["id"]]:
+        return problems + [f"djmdContent: rows {sorted(rows)} changed, added or removed; expected track {step['id']}"]
+    columns = rows[step["id"]]
+    for c in ROW_BOOKKEEPING:
+        if c not in columns:
+            problems.append(f"djmdContent {step['id']}: {c} did not move (a reload always writes the row)")
+    moved = set(columns) - set(ROW_BOOKKEEPING)
+    if moved - RELOAD_SET:
+        problems.append(f"djmdContent {step['id']}: {sorted(moved - RELOAD_SET)} changed, not in the reload set")
+    changes = {c.get("column"): c for c in o.get("changes") or []}
+    if moved != set(changes):
+        problems.append(f"djmdContent {step['id']}: {sorted(moved)} changed, the outcome names {sorted(changes)}")
+    for name in sorted(moved & set(changes)):
+        got, c = columns[name], changes[name]
+        if (got.get("against"), got.get("db")) != (text_of(c.get("before")), text_of(c.get("after"))):
+            problems.append(f"{name} is {got}, the outcome says {c.get('before')!r} -> {c.get('after')!r}")
+    made = sorted((t, r.get("ID"), r.get("ScaleName") if t == "djmdKey" else r.get("Name"))
+                  for t in RELOAD_LOOKUPS for r in tables.get(t, {}).get("rows_added", []))
+    named = sorted((r.get("table"), r.get("id"), r.get("name")) for r in o.get("new_rows") or [])
+    if made != named:
+        problems.append(f"lookup rows made {made}, the outcome's new_rows {named}")
+    for t in RELOAD_LOOKUPS:
+        if tables.get(t, {}).get("rows_changed") or tables.get(t, {}).get("rows_removed"):
+            problems.append(f"{t}: a row there before changed or went")
+    return problems
+
+
+def cmd_check_reload(plan_path, index, reports):
+    plan = load(plan_path)
+    i = int(index)
+    step = plan["steps"][i]
+    want, kind = step["expect"], step["kind"]
+    at = lambda name: load_opt(os.path.join(reports, f"reload-{i}{name}.json"))
+    printed = at("")
+    o = printed.get("outcome") or {}
+    quick, diff = at("-quick"), at("-diff")
+    after = readback_details(os.path.join(reports, f"reload-{i}-readback-after.json")).get(step["id"]) or {}
+    share_before, share_after = at("-share-before"), at("-share-after")
+    problems = []
+    if o.get("status") != want["status"]:
+        detail = o.get("reason") or (o.get("error") or {}).get("message") or printed.get("error") or ""
+        problems.append(f"expected {want['status']}, got {o.get('status')} {detail}".rstrip())
+    if o.get("id") != step["id"]:
+        problems.append(f"the outcome names track {o.get('id')}")
+    for k in ("reason", "changed", "cover"):
+        if k in want and o.get(k) != want[k]:
+            problems.append(f"{k} is {o.get(k)!r}, expected {want[k]!r}")
+    if not quick.get("ok"):
+        problems.append(f"quick-check: {quick.get('quick_check') or quick.get('error') or 'no answer'}")
+    # Every reload file as it was: a reload only reads.
+    for t in plan["tracks"].values():
+        b, a = (load_opt(os.path.join(reports, f"reload-{i}-file-{t['name']}-{n}.json")) for n in ("before", "after"))
+        if not b or b != a:
+            problems.append(f"{t['file']} changed (size, times, inode or SHA-256): {b} -> {a}")
+    track = plan["tracks"].get(step["track"]) if step.get("track") else None
+    if "tables" not in diff:
+        problems.append(f"no diff ({diff.get('error', 'the tool printed no tables')})")
+    elif want["status"] == "reloaded" and o.get("status") == "reloaded":
+        problems += reload_row_problems(step, o, diff)
+        if not o.get("columns_written"):
+            problems.append("columns_written is 0: a reload writes every column the tags fill")
+        if (o.get("file"), o.get("stored_path")) != (track["file"], track["file"]):
+            problems.append(f"it read {o.get('file')!r} (stored {o.get('stored_path')!r}), the file is {track['file']!r}")
+        if "columns" in want and sorted(c.get("column") for c in o.get("changes") or []) != sorted(want["columns"]):
+            problems.append(f"the columns changed are {[c.get('column') for c in o.get('changes') or []]}, "
+                            f"expected {want['columns']}")
+        if sorted([r.get("table"), r.get("name")] for r in o.get("new_rows") or []) != sorted(want["new_rows"]):
+            problems.append(f"new_rows {o.get('new_rows')}, expected {want['new_rows']}")
+        # The row reads back as the file's tags.
+        details = after.get("details") or {}
+        for k, v in track["tags"].items():
+            if details.get(k) != v:
+                problems.append(f"{k} reads back as {details.get(k)!r}, the tag is {v!r}")
+        files = o.get("artwork_files") or []
+        if o.get("cover") == "written":
+            folder = (o.get("artwork_files") or [{}])[0].get("path", "").rsplit("/", 1)[0]
+            names = ["artwork.jpg", "artwork_m.jpg", "artwork_s.jpg"]
+            if [f.get("path") for f in files] != [f"{folder}/{n}" for n in names]:
+                problems.append(f"artwork_files {[f.get('path') for f in files]}, expected {names} in one new folder")
+            elif (files[0].get("sha256"), files[0].get("size")) != (track["cover"], track["cover_size"]):
+                problems.append("artwork.jpg is not the file's picture byte for byte")
+            new = {k: v for k, v in share_after.items() if k not in share_before}
+            if [k for k in share_before if share_after.get(k) != share_before[k]] or \
+                    new != {f["path"].lstrip("/"): f["sha256"] for f in files}:
+                problems.append(f"the share's files: new {sorted(new)}, the outcome names {[f.get('path') for f in files]}")
+            art = diff.get("artwork") or {}
+            if sorted((e.get("path"), e.get("sha256")) for e in art.get("added") or []) != \
+                    sorted((f.get("path"), f.get("sha256")) for f in files) or art.get("removed") or art.get("changed"):
+                problems.append(f"the diff's artwork tree: {art}")
+            back = {f.get("name"): (f.get("width"), f.get("height")) for f in (after.get("artwork") or {}).get("files") or []}
+            if back != {"artwork.jpg": SMALL_JPEG_SIZE, "artwork_m.jpg": (240, 240), "artwork_s.jpg": (80, 80)}:
+                problems.append(f"the cover's folder reads back as {back}")
+            if details.get("artwork_path") != f"{folder}/artwork.jpg":
+                problems.append(f"the track reads back artwork_path {details.get('artwork_path')!r}")
+        else:
+            if files:
+                problems.append(f"artwork_files {files} for cover {o.get('cover')!r}")
+            if share_before != share_after:
+                problems.append("the share folder changed, but no cover was filed")
+    else:
+        if not diff.get("identical"):
+            names = [t["name"] for t in diff.get("tables", [])] or ["the share's files"]
+            problems.append(f"the library changed, but nothing was to be written: {', '.join(names)}")
+        if share_before != share_after:
+            problems.append("the share folder changed, but nothing was to be written")
+        if kind == "unreachable" and o.get("status") == "refused":
+            if not o.get("file") or o["file"] not in (o.get("message") or ""):
+                problems.append(f"the refusal does not name the file it would read ({o.get('file')!r})")
+            prefix = plan.get("prefix")
+            if prefix and (o.get("file") or "").startswith(prefix + "/"):
+                local = plan["audio"] + o["file"][len(prefix):]
+                if local not in (o.get("message") or ""):
+                    problems.append(f"the refusal does not name the path map's local path {local}")
+    if kind in ("edits", "clear"):
+        prep = load_opt(os.path.join(reports, f"reload-{i}-prep.json")).get("outcomes") or []
+        if len(prep) != (len(RELOAD_EDITS) if kind == "edits" else 1) or \
+                any(p.get("status") != "edited" or not p.get("changed") for p in prep):
+            problems.append(f"the edits before the reload: {[(p.get('field'), p.get('status')) for p in prep]}")
+    entry = {"step": i, "name": step["name"], "about": step["about"], "id": step["id"],
+             "outcome": {k: o.get(k) for k in ("status", "reason", "message", "changed", "columns_written", "changes",
+                                               "new_rows", "cover", "artwork_files", "file")},
+             "problems": problems}
+    with open(os.path.join(reports, "reload-results.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    print(f"{step['name']}: {'ok' if not problems else 'MISMATCH: ' + '; '.join(problems)}")
+    sys.exit(0 if not problems else 1)
+
+
+def cmd_reload_report(plan_path, results_path, audio_before, audio_after, watch_path, out, summary, work, commit):
+    plan, results = load(plan_path), load_lines(results_path)
+    problems = [f"{r['name']}: {p}" for r in results for p in r["problems"]]
+    if [r["name"] for r in results] != [s["name"] for s in plan["steps"]]:
+        problems.append(f"the steps that ran: {[r['name'] for r in results]}")
+    if load(audio_before) != load(audio_after):
+        problems.append("a file under audio/ changed")
+    watch = load_opt(watch_path)
+    if "events" not in watch:
+        problems.append("no inotify watch of audio/reload/ through the reloads")
+    elif watch["events"]:
+        problems.append(f"audio/reload/ was written during the reloads: {watch['events']}")
+    report = {"work": work, "commit": commit, "key": plan["key"], "tracks": plan["tracks"], "steps": results,
+              "watch": watch, "problems": problems, "ok": not problems}
+    dump(out, report)
+    lines = [f"reload acceptance of {work} at {commit}: {'OK' if not problems else 'MISMATCH'}"]
+    for r in results:
+        o = r["outcome"]
+        lines.append(f"  {r['name']} (track {r['id']}): {r['about']}")
+        if o.get("status") == "reloaded":
+            changes = ", ".join(f"{c['column']} {c.get('before_name') or c.get('before')!r} -> "
+                                f"{c.get('after_name') or c.get('after')!r}" for c in o.get("changes") or [])
+            new = ", ".join(f"{n['table']} {n['name']!r}" for n in o.get("new_rows") or [])
+            lines.append(f"    {'changed' if o.get('changed') else 'unchanged'} ({o.get('columns_written')} columns "
+                         f"written), cover {o.get('cover')}{': ' + changes if changes else ''}"
+                         f"{'; new rows ' + new if new else ''}")
+        else:
+            lines.append(f"    {o.get('status')} {o.get('reason') or ''}".rstrip())
+    lines.append(f"  watch of audio/reload/: {len(watch.get('events') or [])} write events")
+    lines += [f"  PROBLEM: {p}" for p in problems]
+    text = "\n".join(lines) + "\n"
+    write_text(summary, text)
+    sys.stdout.write(text)
+    sys.exit(0 if not problems else 1)
+
+
 COMMANDS = {
     "field": (cmd_field, 2),
     "same-source": (cmd_same_source, 2),
@@ -1953,6 +2873,29 @@ COMMANDS = {
     "playlist-status": (cmd_playlist_status, 1),
     "check-playlist": (cmd_check_playlist, 3),
     "playlist-report": (cmd_playlist_report, 8),
+    "gen-images": (cmd_gen_images, 1),
+    "tree-sums": (cmd_tree_sums, 2),
+    "trap-name": (cmd_trap_name, 1),
+    "trap-listing": (cmd_trap_listing, 2),
+    "artwork-tracks": (cmd_artwork_tracks, 3),
+    "artwork-plan": (cmd_artwork_plan, 6),
+    "artwork-steps": (cmd_artwork_steps, 1),
+    "artwork-args": (cmd_artwork_args, 2),
+    "artwork-check-paths": (cmd_artwork_check_paths, 1),
+    "check-images": (cmd_check_images, 2),
+    "artwork-status": (cmd_artwork_status, 1),
+    "check-artwork": (cmd_check_artwork, 3),
+    "artwork-report": (cmd_artwork_report, 10),
+    "gen-reload": (cmd_gen_reload, 3),
+    "reload-files": (cmd_reload_files, 1),
+    "file-facts": (cmd_file_facts, 2),
+    "watch": (cmd_watch, 3),
+    "reload-plan": (cmd_reload_plan, 7),
+    "reload-steps": (cmd_reload_steps, 1),
+    "reload-prep": (cmd_reload_prep, 2),
+    "reload-status": (cmd_reload_status, 1),
+    "check-reload": (cmd_check_reload, 3),
+    "reload-report": (cmd_reload_report, 9),
 }
 
 

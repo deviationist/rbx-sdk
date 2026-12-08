@@ -2,7 +2,9 @@
 //! table (`contentFile`, `djmdMixerParam`, `djmdKey`, `agentRegistry` and
 //! `djmdProperty` included), and the analysis files of every track whose
 //! `.DAT` is in either library's share folder (in a working copy, only the
-//! added tracks have files there). Read-only.
+//! added tracks have files there), and the tree of each share's
+//! `PIONEER/Artwork` (`artwork.rs`: each file by path and SHA-256, new,
+//! gone or changed). Read-only.
 //!
 //! Rows are matched by their `ID` column, or the first column when a table
 //! has none; a table whose key values repeat is compared as a bag of rows. A
@@ -18,6 +20,7 @@ use rbx_sdk::library::TableDump;
 use rbx_sdk::summarize_analysis;
 use serde_json::{json, Value};
 
+use crate::artwork::under;
 use crate::{open, sha256, share_of, NO, YES};
 
 /// The analysis files compared byte for byte, beside the `.DAT`.
@@ -159,20 +162,6 @@ fn analysis_paths(tables: &[TableDump]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// A share-relative path under `share`, or `None` when it is not a plain one.
-fn under(share: &Path, relative: &str) -> Option<std::path::PathBuf> {
-    let rel = relative.trim_start_matches('/');
-    if rel.is_empty()
-        || rel.contains('\\')
-        || rel
-            .split('/')
-            .any(|n| n.is_empty() || n == "." || n == "..")
-    {
-        return None;
-    }
-    Some(share.join(rel))
-}
-
 fn file_facts(path: &Path) -> Value {
     match fs::read(path) {
         Ok(bytes) => json!({ "size": bytes.len(), "sha256": sha256::sha256_hex(&bytes) }),
@@ -254,8 +243,12 @@ pub fn run(db: &Path, against: &Path, passphrase: Option<&str>) -> Result<u8, St
         &analysis_paths(&a),
         &analysis_paths(&b),
     );
-    let identical =
-        tables.is_empty() && only_db.is_empty() && only_against.is_empty() && files_same;
+    let (artwork, artwork_same) = crate::artwork::diff(&share_of(db), &share_of(against));
+    let identical = tables.is_empty()
+        && only_db.is_empty()
+        && only_against.is_empty()
+        && files_same
+        && artwork_same;
     crate::print(&json!({
         "db": crate::shown(db),
         "against": crate::shown(against),
@@ -265,6 +258,7 @@ pub fn run(db: &Path, against: &Path, passphrase: Option<&str>) -> Result<u8, St
         "tables_only_in_against": only_against,
         "tables": tables,
         "analysis": analysis,
+        "artwork": artwork,
     }));
     Ok(if identical { YES } else { NO })
 }
@@ -340,14 +334,5 @@ mod tests {
         let d = table_diff(&a, &b).unwrap();
         assert_eq!(d["rows_added"].as_array().unwrap().len(), 1);
         assert!(table_diff(&a, &a).is_none());
-    }
-
-    #[test]
-    fn a_path_that_leaves_the_share_is_not_followed() {
-        let share = Path::new("/s");
-        assert!(under(share, "/PIONEER/USBANLZ/a/b/ANLZ0000.DAT").is_some());
-        assert!(under(share, "/PIONEER/../x").is_none());
-        assert!(under(share, "").is_none());
-        assert!(under(share, "a\\b").is_none());
     }
 }
