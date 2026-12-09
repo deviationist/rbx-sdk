@@ -35,8 +35,9 @@
 //! collection (`delete_tracks`) and editing the playlist tree
 //! (`edit_playlist`), need `write` as well; their options, outcome and
 //! read-back types need `rekordbox` only (`docs/library-edits.md`).
-//! So do the My Tag edit of one track (`edit_my_tags`) and Reload Tag of
-//! one track (`reload_tags`).
+//! So do the My Tag edit of one track (`edit_my_tags`), Reload Tag of
+//! one track (`reload_tags`) and the cue edit (`edit_cue`: one change to a
+//! track's hot cues and memory cues, addressed by the track or the cue).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
@@ -65,6 +66,8 @@ pub use analyze::{analyze_file, analyze_files, analyze_samples};
 pub use error::{AnalyzeError, ErrorInfo, ErrorKind};
 #[cfg(feature = "rekordbox")]
 pub use error::{LibraryError, TagError};
+#[cfg(feature = "write")]
+pub use library::edit_cue;
 #[cfg(feature = "write")]
 pub use library::edit_my_tags;
 #[cfg(feature = "write")]
@@ -100,7 +103,8 @@ pub use library::{
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{
-    BeatLoop, CueChange, CueCheck, CueInfo, CueInfoKind, CueOp, CuePad, CueRefusalReason, PadShift,
+    BeatLoop, CueChange, CueCheck, CueEdited, CueFailure, CueInfo, CueInfoKind, CueOp, CueOutcome,
+    CuePad, CueRefusal, CueRefusalReason, CueTrack, EditCueOptions, PadShift,
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{

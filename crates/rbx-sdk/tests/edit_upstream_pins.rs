@@ -1,5 +1,5 @@
-//! What `add_track`, `edit_track`, `edit_my_tags`, `delete_tracks` and
-//! `edit_playlist` rely on in upstream, pinned: the columns `Writer::import_file` writes, the shape of
+//! What `add_track`, `edit_track`, `edit_my_tags`, `delete_tracks`,
+//! `edit_playlist` and `edit_cue` rely on in upstream, pinned: the columns `Writer::import_file` writes, the shape of
 //! `analysis_data_path_for`, the columns `set_analysis` changes, the key row
 //! a tag's import makes, the layout `author_with_rekordbox_waves` gives and
 //! what `share_tree_ppth` names; the column each field edit writes, the
@@ -26,9 +26,17 @@
 //! update number of its own (also on no change), takes the title from the
 //! file name, makes a key row named as the tag spells it, files its cover
 //! before its transaction commits (a failure after leaves the files), and
-//! its refusals before any write. A change upstream fails here, loudly,
-//! before it reaches an add, an edit, a My Tag edit, a reload, a delete or
-//! a playlist edit.
+//! its refusals before any write; for `edit_cue`, the columns `add_cue`
+//! writes, what the crate writes that upstream's app's rules refuse (a
+//! second cue on a pad, an eleventh memory entry, a cue past the track's
+//! end, a hot cue colour the app's picker does not offer), the four calls
+//! that write the update counter for a cue that is not there, the calls
+//! that write nothing (a pad move to its own pad, an Active Loop in the
+//! state it has) and those that write on no change (a colour, a comment),
+//! the rows a pad move and an Active Loop write, and the refusals before
+//! any write. A change upstream fails here, loudly, before it reaches an
+//! add, an edit, a My Tag edit, a reload, a delete, a playlist edit or a
+//! cue edit.
 //! The nightly canary runs it with `write` against each candidate. Feature
 //! `write`; fixture libraries in temp folders.
 #![cfg(feature = "write")]
@@ -2293,4 +2301,296 @@ fn reload_refuses_before_any_write() {
             .collect::<BTreeMap<_, _>>()
     };
     assert_eq!(content(&all_now), content(&all), "nothing written");
+}
+
+// ------------------------------------------------------------------ cues
+
+/// The track's cue rows and every other table, by `ID`: what a cue call
+/// that writes nothing leaves.
+fn cue_state(lib: &Lib) -> BTreeMap<String, Vec<Vec<Option<String>>>> {
+    tables_but(&lib.copy(), &[])
+}
+
+/// One `djmdCue` row by its id, every column as text.
+fn cue(lib: &Lib, id: &str) -> BTreeMap<String, Option<String>> {
+    rows_by_id(&lib.copy(), "djmdCue").remove(id).unwrap()
+}
+
+/// What `add_cue` writes, every column (`edit_cue`'s read-back checks it
+/// column for column): a decimal id below 2^32, a new version 4 UUID, the
+/// track by id and by `UUID`, the start, frames 0, no end, the kind,
+/// `Color` 255 (memory) or -1 (hot), `ColorTableIndex` 0, `ActiveLoop` 0,
+/// an empty comment, no beats, NULL for the two columns it does not name,
+/// and the counter's next number.
+#[test]
+fn add_cue_writes_these_columns() {
+    let lib = library(&LibrarySpec::default());
+    let uuid = row(&lib, "10003")["UUID"].clone();
+    for (kind, color) in [(0_u8, "255"), (1, "-1"), (17, "-1")] {
+        let mut w = writer(&lib);
+        let id = w.add_cue("10003", kind, 1234).unwrap();
+        drop(w);
+        let n: u64 = id.parse().unwrap();
+        assert!(n > 0 && n < 1 << 32 && n.to_string() == id);
+        let r = cue(&lib, &id);
+        let usn = counter(&lib).to_string();
+        let kind = kind.to_string();
+        let expected: BTreeMap<&str, Option<&str>> = BTreeMap::from([
+            ("ID", Some(id.as_str())),
+            ("ContentID", Some("10003")),
+            ("InMsec", Some("1234")),
+            ("InFrame", Some("0")),
+            ("InMpegFrame", Some("0")),
+            ("InMpegAbs", Some("0")),
+            ("OutMsec", None),
+            ("OutFrame", None),
+            ("OutMpegFrame", None),
+            ("OutMpegAbs", None),
+            ("Kind", Some(kind.as_str())),
+            ("Color", Some(color)),
+            ("ColorTableIndex", Some("0")),
+            ("ActiveLoop", Some("0")),
+            ("Comment", Some("")),
+            ("BeatLoopSize", None),
+            ("CueMicrosec", None),
+            ("InPointSeekInfo", None),
+            ("OutPointSeekInfo", None),
+            ("ContentUUID", uuid.as_deref()),
+            ("rb_data_status", Some("0")),
+            ("rb_local_data_status", Some("0")),
+            ("rb_local_deleted", Some("0")),
+            ("rb_local_synced", Some("0")),
+            ("usn", None),
+            ("rb_local_usn", Some(usn.as_str())),
+        ]);
+        for (column, value) in &r {
+            match column.as_str() {
+                "UUID" => {
+                    let u = value.as_deref().unwrap();
+                    assert_eq!((u.len(), &u[14..15]), (36, "4"), "{u}");
+                    assert_eq!(u, u.to_lowercase());
+                }
+                "created_at" | "updated_at" => {
+                    assert!(value.is_some());
+                    assert_eq!(value, &r["created_at"]);
+                }
+                _ => assert_eq!(value.as_deref(), expected[column.as_str()], "{column}"),
+            }
+        }
+        assert_eq!(r.len(), expected.len() + 3, "every column named");
+    }
+}
+
+/// The holes `edit_cue` closes, as upstream's app's rules: the crate adds
+/// a second cue on a pad that holds one, an eleventh memory entry, a cue
+/// past the track's end, and takes a hot cue colour the app's picker does
+/// not offer (21). An upstream that refuses one itself shows up here.
+#[test]
+fn the_crate_writes_what_the_apps_rules_refuse() {
+    let lib = library(&LibrarySpec::default());
+    let mut w = writer(&lib);
+    // Track 10000 holds hot cue A (9001).
+    let second = w.add_cue("10000", 1, 3000).unwrap();
+    // Track 10003 is 291 seconds long.
+    let late = w.add_cue("10003", 0, 900_000).unwrap();
+    for n in 0..11 {
+        w.add_cue("10004", 0, 1000 * (n + 1)).unwrap();
+    }
+    w.set_cue_colour("9002", Some(21)).unwrap();
+    drop(w);
+    let rows = rows_by_id(&lib.copy(), "djmdCue");
+    assert_eq!(rows[&second]["Kind"].as_deref(), Some("1"));
+    assert_eq!(rows["9001"]["Kind"].as_deref(), Some("1"));
+    assert_eq!(rows[&late]["InMsec"].as_deref(), Some("900000"));
+    let memory = rows
+        .values()
+        .filter(|r| r["ContentID"].as_deref() == Some("10004"))
+        .count();
+    assert_eq!(memory, 11);
+    assert_eq!(rows["9002"]["ColorTableIndex"].as_deref(), Some("21"));
+}
+
+/// Four calls write the update counter though they match no live row: a
+/// comment, a delete, a move (each `rows: 0`) and a colour's update, whose
+/// first read of a missing cue fails ("no rows") before it. So `edit_cue`
+/// finds the cue live before it calls any of them.
+#[test]
+fn cue_calls_on_a_missing_cue_write_the_counter() {
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdCue SET rb_local_deleted = 1 WHERE ID = '9002';",
+    )
+    .unwrap();
+    for gone in ["424242", "9002"] {
+        for call in ["comment", "delete", "move"] {
+            let before = counter(&lib);
+            let cues = rows_by_id(&lib.copy(), "djmdCue");
+            let mut w = writer(&lib);
+            let changed = match call {
+                "comment" => w.set_cue_comment(gone, "x"),
+                "delete" => w.delete_cue(gone),
+                _ => w.move_cue(gone, 10),
+            }
+            .unwrap();
+            drop(w);
+            assert_eq!(changed.rows, 0, "{call} {gone}");
+            assert!(counter(&lib) > before, "{call} {gone}: the counter written");
+            assert_eq!(rows_by_id(&lib.copy(), "djmdCue"), cues, "{call} {gone}");
+        }
+        let before = cue_state(&lib);
+        let mut w = writer(&lib);
+        let e = w.set_cue_colour(gone, Some(1)).unwrap_err();
+        drop(w);
+        assert!(e.to_string().contains("no rows"), "{gone}: {e}");
+        assert_eq!(cue_state(&lib), before, "{gone}");
+    }
+}
+
+/// What writes nothing, and what writes on no change: a hot cue moved to
+/// its own pad and an Active Loop set to the state it has write nothing (no
+/// row, not the counter); a colour and a comment the cue holds already are
+/// written again, the row's update number and the counter moved.
+#[test]
+fn cue_calls_on_no_change() {
+    let lib = library(&LibrarySpec::default());
+    let before = cue_state(&lib);
+    let mut w = writer(&lib);
+    assert_eq!(w.move_hot_cue("9003", 5).unwrap().usn, 0);
+    assert_eq!(w.set_active_loop("9006", true).unwrap().rows, 0);
+    assert_eq!(w.set_active_loop("9005", false).unwrap().rows, 0);
+    drop(w);
+    assert_eq!(cue_state(&lib), before, "nothing written");
+    for (call, column) in [("colour", "ColorTableIndex"), ("comment", "Comment")] {
+        let was = cue(&lib, "9001");
+        let count = counter(&lib);
+        let mut w = writer(&lib);
+        let changed = if call == "colour" {
+            w.set_cue_colour("9001", None).unwrap()
+        } else {
+            w.set_cue_comment("9001", "").unwrap()
+        };
+        drop(w);
+        assert_eq!(changed.rows, 1, "{call}");
+        let now = cue(&lib, "9001");
+        assert_eq!(now[column], was[column], "{call}");
+        assert_eq!(now["rb_local_usn"], Some(changed.usn.to_string()), "{call}");
+        assert_eq!(counter(&lib), changed.usn);
+        assert!(changed.usn > count);
+        assert_ne!(now["updated_at"], was["updated_at"], "{call}");
+    }
+}
+
+/// `move_hot_cue` shifts every live hot cue of the track between the two
+/// pads one pad toward the one the cue left, two cues on one pad both;
+/// `set_active_loop` on clears every other `Kind` 4 cue of the track and
+/// leaves the `ActiveLoop` column. One update number a call.
+#[test]
+fn pad_moves_and_active_loops_write_these_rows() {
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, Color, ColorTableIndex, \
+         ActiveLoop, Comment, BeatLoopSize, rb_local_deleted, created_at, updated_at) VALUES \
+         ('9100', '10000', 1500, -1, 2, -1, 0, 0, '', 0, 0, '2026-01-01', '2026-01-01'), \
+         ('9101', '10001', 50000, 52000, 4, -1, 0, 0, '', 0, 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    let mut w = writer(&lib);
+    let changed = w.move_hot_cue("9003", 1).unwrap();
+    drop(w);
+    assert_eq!(changed.rows, 4);
+    let kinds: Vec<(&str, Option<String>)> = ["9001", "9002", "9003", "9100"]
+        .into_iter()
+        .map(|id| (id, cue(&lib, id)["Kind"].clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("9001", Some("2".into())),
+            ("9002", Some("3".into())),
+            ("9003", Some("1".into())),
+            ("9100", Some("3".into())),
+        ]
+    );
+    let mut w = writer(&lib);
+    let changed = w.set_active_loop("9005", true).unwrap();
+    drop(w);
+    assert_eq!(changed.rows, 3);
+    for (id, kind, active) in [("9005", "4", "0"), ("9006", "0", "1"), ("9101", "0", "0")] {
+        let r = cue(&lib, id);
+        assert_eq!(r["Kind"].as_deref(), Some(kind), "{id}");
+        assert_eq!(r["ActiveLoop"].as_deref(), Some(active), "{id}");
+        assert_eq!(r["rb_local_usn"], Some(changed.usn.to_string()), "{id}");
+    }
+}
+
+/// The refusals `edit_cue` tells apart, as upstream gives them, each before
+/// it writes: an add's kind and track; a pad move's slot, cue and kind; a
+/// colour past its kind's range; an Active Loop's cue and kind.
+#[test]
+fn cue_calls_refuse_before_they_write() {
+    let lib = library(&LibrarySpec::default());
+    fixture_sql(
+        &lib.master,
+        "UPDATE djmdContent SET UUID = NULL WHERE ID = '10004';",
+    )
+    .unwrap();
+    let before = cue_state(&lib);
+    let mut w = writer(&lib);
+    let refused = |r: rbl_db::Result<String>| match r {
+        Err(rbl_db::DbError::WriteRefused(message)) => message,
+        other => panic!("not refused: {other:?}"),
+    };
+    let refused_changed = |r: rbl_db::Result<rbl_db::write::Changed>| match r {
+        Err(rbl_db::DbError::WriteRefused(message)) => message,
+        other => panic!("not refused: {other:?}"),
+    };
+    assert_eq!(
+        refused(w.add_cue("10003", 4, 1)),
+        "4 is not a cue kind rekordbox uses"
+    );
+    assert_eq!(
+        refused(w.add_cue("10003", 18, 1)),
+        "18 is not a cue kind rekordbox uses"
+    );
+    for track in ["424242", "10004"] {
+        assert_eq!(refused(w.add_cue(track, 0, 1)), format!("no track {track}"));
+    }
+    assert_eq!(
+        refused_changed(w.move_hot_cue("9001", 4)),
+        "4 is not a hot cue slot rekordbox has"
+    );
+    assert_eq!(
+        refused_changed(w.move_hot_cue("424242", 1)),
+        "no cue 424242"
+    );
+    assert_eq!(
+        refused_changed(w.move_hot_cue("9004", 1)),
+        "a memory cue has no hot cue slot"
+    );
+    assert_eq!(
+        refused_changed(w.move_hot_cue("9006", 1)),
+        "cue 9006 is not in a hot cue slot"
+    );
+    assert_eq!(
+        refused_changed(w.set_cue_colour("9004", Some(8))),
+        "cue colour is outside rekordbox's palette"
+    );
+    assert_eq!(
+        refused_changed(w.set_cue_colour("9001", Some(65))),
+        "cue colour is outside rekordbox's palette"
+    );
+    assert_eq!(
+        refused_changed(w.set_active_loop("424242", true)),
+        "no cue 424242"
+    );
+    for cue in ["9001", "9004"] {
+        assert_eq!(
+            refused_changed(w.set_active_loop(cue, true)),
+            "only a memory loop can be the Active Loop"
+        );
+    }
+    drop(w);
+    assert_eq!(cue_state(&lib), before, "nothing written");
 }

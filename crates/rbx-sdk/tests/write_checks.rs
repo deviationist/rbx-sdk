@@ -1,8 +1,9 @@
 //! The write checks on fixture copies, for each of `add_track`, `edit_track`
 //! (a field, and an artwork set, which writes into the share),
 //! `delete_tracks`, `edit_my_tags`, `reload_tags` (a track pointed at a
-//! tagged file in the temp folder) and `edit_playlist` (the tree, and the
-//! members: add, reorder, remove in turn): the database's own
+//! tagged file in the temp folder), `edit_playlist` (the tree, and the
+//! members: add, reorder, remove in turn) and `edit_cue` (a cue's comment):
+//! the database's own
 //! sidecar files (tier 1), a program running (tier 2, the process check
 //! stood in for), the override and what
 //! it never lifts, a real connection holding the copy open, and the
@@ -39,12 +40,14 @@ use edit_common::{
 use edit_common::{
     add_tracks, create, edit_playlist, playlist_granted, remove_tracks, rename, reorder,
 };
+use edit_common::{cue_granted, edit_cue};
 use rbx_sdk::testing::{with_apps_running, LibrarySpec, FIXTURE_PASSPHRASE};
 use rbx_sdk::{
     write_checks, AccessMode, AddOutcome, AddTrackOptions, DeleteOutcome, DeleteTracksOptions,
     EditField, EditOutcome, EditTrackOptions, ErrorInfo, Holder, LibraryError, RunningApp,
     WriteChecks,
 };
+use rbx_sdk::{CueChange, CueOutcome, EditCueOptions};
 use rbx_sdk::{EditPlaylistOptions, NewPlaylistKind, PlaylistOutcome};
 use rbx_sdk::{MyTagOp, MyTagsOutcome, ReloadOutcome, TagField};
 
@@ -67,9 +70,10 @@ enum Write {
     Members,
     Artwork,
     Reload,
+    Cue,
 }
 
-const WRITES: [Write; 8] = [
+const WRITES: [Write; 9] = [
     Write::Add,
     Write::Edit,
     Write::Delete,
@@ -78,11 +82,16 @@ const WRITES: [Write; 8] = [
     Write::Members,
     Write::Artwork,
     Write::Reload,
+    Write::Cue,
 ];
 
 /// The track the member writes move: added to `Loose` (duplicates
 /// allowed, so always a new entry), put first, taken out, in turn.
 const MEMBER: &str = "10009";
+
+/// The cue a cue write names: track 10000's hot cue A, whose comment each
+/// write sets to `c<n>`.
+const CUE: &str = "9001";
 
 /// The tag a My Tag write `n` puts on the track, alone (a Replace): Peak
 /// for an odd `n`, Warm-up for an even one, so the next write is a new set.
@@ -430,6 +439,42 @@ impl Write {
                     },
                 }
             }
+            Write::Cue => {
+                let comment = format!("c{n}");
+                let options = EditCueOptions {
+                    access,
+                    override_write_checks: override_checks,
+                    ..cue_granted()
+                };
+                let change = CueChange::Comment {
+                    cue: CUE.into(),
+                    comment: comment.clone(),
+                };
+                let outcome = if nothing_running {
+                    edit_cue(master, &change, &options)
+                } else {
+                    rbx_sdk::edit_cue(master, &change, &options)
+                };
+                match outcome {
+                    CueOutcome::Edited(e) => {
+                        assert_eq!(
+                            e.after.as_ref().map(|c| c.comment.as_str()),
+                            Some(&*comment)
+                        );
+                        let shown = t.lib.copy().cues("10000").unwrap();
+                        assert!(shown.iter().any(|c| c.id == CUE && c.comment == comment));
+                        Got::Written(e.overridden_checks)
+                    }
+                    CueOutcome::Refused(r) => Got::Refused {
+                        reason: r.reason.to_string(),
+                        message: r.message,
+                    },
+                    CueOutcome::Failed(f) => Got::Failed {
+                        error: f.error,
+                        changed: f.library_changed,
+                    },
+                }
+            }
             Write::Members => {
                 // Each a write: an add (duplicates allowed), a reorder
                 // (every entry written), a remove of the track added.
@@ -646,9 +691,10 @@ fn a_program_running_refuses_and_the_override_writes() {
 /// `target_unsafe` (a symlink, two hard links), the add's `share_missing`,
 /// `not_absolute`, `unsupported_format` and `already_in_library`, the
 /// edit's and the My Tag edit's `not_found` and `invalid_value`, the
-/// playlist edit's `not_found`, `wrong_kind` and `invalid_value`, and a
-/// delete with no ids and a member edit with no track refuse (or fail)
-/// exactly as without it, with nothing written.
+/// playlist edit's `not_found`, `wrong_kind` and `invalid_value`, the cue
+/// edit's `not_found`, `pad_taken`, `wrong_kind` and `invalid_value`, and a
+/// delete with no ids, a member edit with no track and a cue edit's loop
+/// add refuse (or fail) exactly as without it, with nothing written.
 #[test]
 fn the_override_lifts_nothing_else() {
     let running = [RunningApp::Rbxport];
@@ -823,6 +869,68 @@ fn the_override_lifts_nothing_else() {
     }
     assert_eq!(t.master(), before, "nothing written");
 
+    // The cue edit's own refusals: a cue no row has, a taken pad, a
+    // memory cue moved to a pad, a colour outside the cue's list; and a
+    // loop add, not taken.
+    let options = EditCueOptions {
+        override_write_checks: true,
+        ..cue_granted()
+    };
+    for (change, want) in [
+        (
+            CueChange::Delete {
+                cue: "424242".into(),
+            },
+            "not_found",
+        ),
+        (
+            CueChange::Add {
+                track: "10000".into(),
+                pad: rbx_sdk::CuePad::Hot('A'),
+                position_ms: 3000,
+            },
+            "pad_taken",
+        ),
+        (
+            CueChange::Pad {
+                cue: "9004".into(),
+                pad: 'C',
+            },
+            "wrong_kind",
+        ),
+        (
+            CueChange::Color {
+                cue: CUE.into(),
+                color: Some(21),
+            },
+            "invalid_value",
+        ),
+    ] {
+        match with_apps_running(&running, || {
+            rbx_sdk::edit_cue(&t.lib.master, &change, &options)
+        }) {
+            CueOutcome::Refused(r) => assert_eq!(r.reason.to_string(), want, "{}", r.message),
+            other => panic!("expected refused {want}, got {other:#?}"),
+        }
+    }
+    let change = CueChange::AddLoop {
+        track: "10000".into(),
+        pad: rbx_sdk::CuePad::Memory,
+        in_ms: 1000,
+        out_ms: 2000,
+        beats: None,
+    };
+    match with_apps_running(&running, || {
+        rbx_sdk::edit_cue(&t.lib.master, &change, &options)
+    }) {
+        CueOutcome::Failed(f) => {
+            assert_eq!(f.error.kind, rbx_sdk::ErrorKind::Unsupported);
+            assert!(!f.library_changed);
+        }
+        other => panic!("expected failed, got {other:#?}"),
+    }
+    assert_eq!(t.master(), before, "nothing written");
+
     // A delete with no ids.
     let options = DeleteTracksOptions {
         override_write_checks: true,
@@ -934,6 +1042,11 @@ fn a_held_connection_refuses_and_the_override_writes_beside_it() {
                 )
                 .as_deref(),
                 Some("Reloaded Title 1")
+            ),
+            // The second write's comment.
+            Write::Cue => assert_eq!(
+                text(&held, "SELECT Comment FROM djmdCue WHERE ID = '9001'").as_deref(),
+                Some("c2")
             ),
             // The second write, a reorder: both of Loose's entries written.
             Write::Members => assert_eq!(

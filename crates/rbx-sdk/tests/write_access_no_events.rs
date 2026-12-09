@@ -22,6 +22,7 @@ use rbx_sdk::{
     add_track, delete_tracks, edit_track, swap_key, write_key, AddTrackOptions,
     DeleteTracksOptions, EditField, EditTrackOptions, FieldEdit, KeyWriteOptions,
 };
+use rbx_sdk::{edit_cue, BeatLoop, CueChange, CuePad, EditCueOptions};
 use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp};
 use rbx_sdk::{edit_playlist, EditPlaylistOptions, NewPlaylistKind, PlaylistChange};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
@@ -214,6 +215,56 @@ fn write_calls_raise_no_event() {
             let _ = edit_playlist(&dir.path().join("master.db"), &change, &options);
             for file in &files {
                 let _ = edit_playlist(file, &change, &options);
+            }
+        }
+    }
+    // A read-only cue edit, each change (a loop add too), pointed at the
+    // folder as a library and at each file.
+    for options in [
+        EditCueOptions::default(),
+        EditCueOptions {
+            passphrase: Some("wrong".into()),
+            override_write_checks: true,
+            ..EditCueOptions::default()
+        },
+    ] {
+        for change in [
+            CueChange::Add {
+                track: "10000".into(),
+                pad: CuePad::Hot('C'),
+                position_ms: 1000,
+            },
+            CueChange::AddLoop {
+                track: "10000".into(),
+                pad: CuePad::Memory,
+                in_ms: 1000,
+                out_ms: 2000,
+                beats: Some(BeatLoop {
+                    numerator: 4,
+                    denominator: 1,
+                }),
+            },
+            CueChange::Pad {
+                cue: "9003".into(),
+                pad: 'A',
+            },
+            CueChange::Color {
+                cue: "9001".into(),
+                color: Some(22),
+            },
+            CueChange::Comment {
+                cue: "9001".into(),
+                comment: "Drop".into(),
+            },
+            CueChange::ActiveLoop {
+                cue: "9005".into(),
+                on: true,
+            },
+            CueChange::Delete { cue: "9001".into() },
+        ] {
+            let _ = edit_cue(&dir.path().join("master.db"), &change, &options);
+            for file in &files {
+                let _ = edit_cue(file, &change, &options);
             }
         }
     }

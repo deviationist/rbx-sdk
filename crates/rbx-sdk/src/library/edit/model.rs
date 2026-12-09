@@ -6,7 +6,8 @@
 //! without the write API. Only `add_track`, `edit_track`, `edit_my_tags`,
 //! `reload_tags`, `delete_tracks` and `edit_playlist` need `write` (the
 //! playlist types are under *playlists*). The cue types (under *Cues*) are
-//! what `LibraryCopy::check_cue_change` takes and gives.
+//! what `LibraryCopy::check_cue_change` takes and gives, and what
+//! `edit_cue` (feature `write`) takes and answers.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::AccessMode;
 use crate::error::ErrorInfo;
-use crate::library::model::{MyTagRef, PlaylistKind, PlaylistRef, WriteChecks};
+use crate::library::model::{CueInfo, MyTagRef, PlaylistKind, PlaylistRef, WriteChecks};
 use crate::options::AnalyzeOptions;
 use crate::path_map::PathMap;
 
@@ -879,8 +880,9 @@ pub struct MyTagsFailure {
     pub tags: Vec<String>,
     pub error: ErrorInfo,
     /// True once upstream's call has started: the library copy may have
-    /// been changed and should be discarded. Any failure stops a run of
-    /// edits on the copy, either way.
+    /// been changed and should be discarded. A change not called (a memory
+    /// add that matched, a pad move to the cue's own pad) is never `true`.
+    /// Any failure stops a run of edits on the copy, either way.
     pub library_changed: bool,
 }
 
@@ -1583,8 +1585,9 @@ pub struct TableDump {
 }
 
 // ---------------------------------------------------------------------
-// Cues: the change a cue edit takes, and what the cue check says of it
-// (`LibraryCopy::check_cue_change`). The edit itself comes later.
+// Cues: the change a cue edit takes, what the cue check says of it
+// (`LibraryCopy::check_cue_change`), and the edit's options and outcome
+// (`edit_cue`).
 // ---------------------------------------------------------------------
 
 /// Where a new cue goes: the MEMORY list, or a hot cue pad by its letter,
@@ -1792,7 +1795,8 @@ pub enum CueCheck {
         active_loop_cleared: Option<String>,
         /// A colour or a comment the cue already stores as upstream would
         /// write it (a colour of none: 255 for a memory cue, 0 for a hot
-        /// one): upstream's call writes the row again, with no value
+        /// one; a comment as text, so an empty comment on a NULL one is a
+        /// change): upstream's call writes the row again, with no value
         /// changed.
         written_again: bool,
     },
@@ -1812,4 +1816,160 @@ pub enum CueCheck {
         reason: CueRefusalReason,
         message: String,
     },
+}
+
+/// How `edit_cue` runs. Start from [`Default`] and set what differs.
+#[derive(Clone, Default, PartialEq)]
+pub struct EditCueOptions {
+    /// `ReadOnly` (the default) refuses the call before anything is looked
+    /// at (`docs/access.md`).
+    pub access: AccessMode,
+    /// The database passphrase. `None` is rekordbox's own.
+    pub passphrase: Option<String>,
+    /// Writes even when the write checks find something: the database's
+    /// own SQLite sidecar files beside it (`not_at_rest`), or rekordbox,
+    /// its agent or rbxport running on this machine (`app_running`). What
+    /// they found is then in the outcome's `overridden_checks`. Lifts those
+    /// two refusals and nothing else. Default `false`. The SDK never asks:
+    /// the caller decides, or asks its user (`docs/library-edits.md`, *The
+    /// target and the write checks*, with what a write with it risks).
+    pub override_write_checks: bool,
+}
+
+/// `Debug` never prints the passphrase.
+impl fmt::Debug for EditCueOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditCueOptions")
+            .field("access", &self.access)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .field("override_write_checks", &self.override_write_checks)
+            .finish()
+    }
+}
+
+/// What one `edit_cue` call did. The `status` field tells the three apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+// One per call, never held in bulk: `edited` stays unboxed, as its JSON.
+#[allow(clippy::large_enum_variant)]
+pub enum CueOutcome {
+    /// The change is made (or, for a memory add that matched an entry and a
+    /// pad move to the cue's own pad, nothing was to be written), read back.
+    Edited(CueEdited),
+    /// Declined before anything was written: the library is unchanged.
+    Refused(CueRefusal),
+    /// Something went wrong; `library_changed` says whether the library copy
+    /// may have been changed.
+    Failed(CueFailure),
+}
+
+/// The track whose cues a cue edit changed, as the library reads give it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CueTrack {
+    pub id: String,
+    pub title: String,
+}
+
+/// A cue change made and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CueEdited {
+    pub schema_version: u32,
+    pub op: CueOp,
+    pub track: CueTrack,
+    /// The cue: the one an add made, the memory entry a memory add matched,
+    /// or the one edited.
+    pub cue: String,
+    /// Whether the track's cues changed: an add (not a match), a delete, a
+    /// pad move to another pad and an Active Loop turned on or off do; a
+    /// colour or a comment the cue holds already does not, though upstream
+    /// writes the row again (`rows` 1), as upstream's app calls it. An empty
+    /// comment on a cue whose `Comment` is NULL is a change (it writes
+    /// `''`), as a colour of none on a NULL colour is.
+    pub changed: bool,
+    /// A memory add: `true` when an entry within 20 ms was taken for it and
+    /// nothing was written, `false` when the cue was added. Absent for every
+    /// other change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<bool>,
+    /// The `djmdCue` rows upstream wrote: 1 for an add, a colour, a comment
+    /// and a delete; the cue and each hot cue shifted for a pad move; the
+    /// cue and the Active Loop it cleared for an Active Loop turned on. 0
+    /// for a memory add that matched, a pad move to the cue's own pad and
+    /// an Active Loop set to the state it has.
+    pub rows: usize,
+    /// The cue before and after, as `LibraryCopy::cues` gives it: `None`
+    /// before an add (a match included) and after a delete.
+    pub before: Option<CueInfo>,
+    pub after: Option<CueInfo>,
+    /// A pad move: each other hot cue it moved, in pad order (empty for
+    /// none, and for a move to the cue's own pad). Absent for every other
+    /// change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shifted: Option<Vec<PadShift>>,
+    /// An Active Loop change: `Some(Some(cue))` when turning one on put
+    /// that cue, the track's Active Loop before, back to a plain memory
+    /// loop; `Some(None)` when none was cleared (in the JSON, `null`).
+    /// Absent (`None`) for every other change. Rekordbox keeps one Active
+    /// Loop a track; should a track hold several, upstream clears every one
+    /// and `rows` counts them all, but this names the first by id only.
+    // Absent and `null` say two things here, as the JSON's documented shape
+    // has them (`docs/json-shape.md`, *Cue outcome*).
+    #[allow(clippy::option_option)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub active_loop_cleared: Option<Option<String>>,
+    /// What the write checks found and the caller's override let through,
+    /// with what the read-back's listing found. `None` without the
+    /// override, and when they found nothing.
+    pub overridden_checks: Option<WriteChecks>,
+}
+
+/// A field that, when present, is `Some` whatever its value, `null`
+/// included: `active_loop_cleared`'s `null` is not its absence.
+#[allow(clippy::option_option)]
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+/// A cue edit declined before anything was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CueRefusal {
+    pub schema_version: u32,
+    pub op: CueOp,
+    /// An add's track, as given; absent for an edit by cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// An edit's cue, as given; absent for an add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<String>,
+    pub reason: CueRefusalReason,
+    pub message: String,
+}
+
+/// A cue edit that failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CueFailure {
+    pub schema_version: u32,
+    pub op: CueOp,
+    /// An add's track, as given; absent for an edit by cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
+    /// An edit's cue, as given; absent for an add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<String>,
+    pub error: ErrorInfo,
+    /// True once upstream's call has started: the library copy may have
+    /// been changed and should be discarded. Any failure stops a run of
+    /// edits on the copy, either way.
+    pub library_changed: bool,
 }

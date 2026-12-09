@@ -1,5 +1,5 @@
 //! Shape lock for the edit surface (the add, edit, My Tag edit, reload,
-//! delete and playlist outcomes, the read-back): a hand-built value of each type
+//! delete, playlist and cue outcomes, the read-back): a hand-built value of each type
 //! serialises to exactly the fixture and round-trips. Any change here is a
 //! deliberate fixture edit in the same PR (`docs/json-shape.md`, versioning
 //! rule). Needs the feature `rekordbox` (the types exist without `write`).
@@ -17,6 +17,10 @@ use rbx_sdk::{
     Edited, ErrorInfo, ErrorKind, FieldValue, FolderSpelling, KeyNote, KeyNoteReason,
     LibraryPathFor, PairUsed, RowSnapshot, RunningApp, SpellingNote, WriteChecks, WrittenFile,
     EDIT_SCHEMA_VERSION,
+};
+use rbx_sdk::{
+    CueEdited, CueFailure, CueInfo, CueInfoKind, CueOp, CueOutcome, CueRefusal, CueRefusalReason,
+    CueTrack, PadShift, LIBRARY_SCHEMA_VERSION,
 };
 use rbx_sdk::{
     DeletedPlaylist, EditedPlaylist, PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome,
@@ -646,6 +650,149 @@ fn reloaded_cover_written() -> Reloaded {
     }
 }
 
+fn click() -> CueTrack {
+    CueTrack {
+        id: "123456789".into(),
+        title: "click 120".into(),
+    }
+}
+
+/// A hot cue as `LibraryCopy::cues` gives it.
+fn hot_cue(id: &str, pad: char) -> CueInfo {
+    CueInfo {
+        schema_version: LIBRARY_SCHEMA_VERSION,
+        id: id.into(),
+        kind: CueInfoKind::Hot,
+        pad: Some(pad),
+        position_ms: 8000,
+        end_ms: None,
+        active_loop: false,
+        beats: None,
+        color: Some(22),
+        color_name: Some("Color 10".into()),
+        color_rgb: Some("#28E214".into()),
+        comment: "Drop".into(),
+    }
+}
+
+/// A memory loop as `LibraryCopy::cues` gives it.
+fn memory_loop(id: &str, active_loop: bool) -> CueInfo {
+    CueInfo {
+        schema_version: LIBRARY_SCHEMA_VERSION,
+        id: id.into(),
+        kind: CueInfoKind::Memory,
+        pad: None,
+        position_ms: 40_000,
+        end_ms: Some(41_875),
+        active_loop,
+        beats: Some("4".into()),
+        color: Some(4),
+        color_name: Some("Green".into()),
+        color_rgb: None,
+        comment: String::new(),
+    }
+}
+
+/// The pad move of `docs/json-shape.md`'s example: C to A, A and B shifted.
+fn cue_pad_moved() -> CueEdited {
+    CueEdited {
+        schema_version: EDIT_SCHEMA_VERSION,
+        op: CueOp::Pad,
+        track: click(),
+        cue: "4711".into(),
+        changed: true,
+        matched: None,
+        rows: 3,
+        before: Some(hot_cue("4711", 'C')),
+        after: Some(hot_cue("4711", 'A')),
+        shifted: Some(vec![
+            PadShift {
+                cue: "4702".into(),
+                from: 'A',
+                to: 'B',
+            },
+            PadShift {
+                cue: "4705".into(),
+                from: 'B',
+                to: 'C',
+            },
+        ]),
+        active_loop_cleared: None,
+        overridden_checks: None,
+    }
+}
+
+fn cue_memory_matched() -> CueEdited {
+    CueEdited {
+        op: CueOp::Add,
+        cue: "4720".into(),
+        changed: false,
+        matched: Some(true),
+        rows: 0,
+        before: None,
+        // A memory cue point matches a memory cue point only.
+        after: Some(CueInfo {
+            end_ms: None,
+            beats: None,
+            ..memory_loop("4720", false)
+        }),
+        shifted: None,
+        ..cue_pad_moved()
+    }
+}
+
+fn cue_active_loop_on() -> CueEdited {
+    CueEdited {
+        op: CueOp::ActiveLoop,
+        cue: "4720".into(),
+        rows: 2,
+        before: Some(memory_loop("4720", false)),
+        after: Some(memory_loop("4720", true)),
+        shifted: None,
+        active_loop_cleared: Some(Some("4719".into())),
+        overridden_checks: Some(WriteChecks {
+            apps_running: vec![RunningApp::RekordboxAgent],
+            holders: Some(vec![]),
+            ..WriteChecks::default()
+        }),
+        ..cue_pad_moved()
+    }
+}
+
+fn cue_active_loop_off() -> CueEdited {
+    CueEdited {
+        rows: 1,
+        before: Some(memory_loop("4720", true)),
+        after: Some(memory_loop("4720", false)),
+        active_loop_cleared: Some(None),
+        overridden_checks: None,
+        ..cue_active_loop_on()
+    }
+}
+
+fn cue_comment_again() -> CueEdited {
+    CueEdited {
+        op: CueOp::Comment,
+        changed: false,
+        rows: 1,
+        before: Some(hot_cue("4711", 'C')),
+        after: Some(hot_cue("4711", 'C')),
+        shifted: None,
+        ..cue_pad_moved()
+    }
+}
+
+fn cue_deleted() -> CueEdited {
+    CueEdited {
+        op: CueOp::Delete,
+        rows: 1,
+        before: Some(hot_cue("4711", 'C')),
+        after: None,
+        shifted: None,
+        ..cue_pad_moved()
+    }
+}
+
 fn built() -> Value {
     let reasons: Vec<Value> = [
         AddRefusalReason::ReadOnlyMode,
@@ -1155,6 +1302,88 @@ fn built() -> Value {
     })
     .collect();
     out.insert("playlist_ops".into(), Value::Array(playlist_ops));
+    let cues: Vec<(&str, CueOutcome)> = vec![
+        ("cue_pad_moved", CueOutcome::Edited(cue_pad_moved())),
+        (
+            "cue_memory_matched",
+            CueOutcome::Edited(cue_memory_matched()),
+        ),
+        (
+            "cue_active_loop_on",
+            CueOutcome::Edited(cue_active_loop_on()),
+        ),
+        (
+            "cue_active_loop_off",
+            CueOutcome::Edited(cue_active_loop_off()),
+        ),
+        ("cue_comment_again", CueOutcome::Edited(cue_comment_again())),
+        ("cue_deleted", CueOutcome::Edited(cue_deleted())),
+        (
+            "cue_refused_pad_taken",
+            CueOutcome::Refused(CueRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                op: CueOp::Add,
+                track: Some("123456789".into()),
+                cue: None,
+                reason: CueRefusalReason::PadTaken,
+                message: "hot cue B is set (cue 4711): upstream's app adds no cue to a pad that \
+                          holds one"
+                    .into(),
+            }),
+        ),
+        (
+            "cue_refused_not_found",
+            CueOutcome::Refused(CueRefusal {
+                schema_version: EDIT_SCHEMA_VERSION,
+                op: CueOp::Delete,
+                track: None,
+                cue: Some("4711".into()),
+                reason: CueRefusalReason::NotFound,
+                message: "no cue 4711: no live cue has that id".into(),
+            }),
+        ),
+        (
+            "cue_failed_after_the_call",
+            CueOutcome::Failed(CueFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                op: CueOp::Comment,
+                track: None,
+                cue: Some("4711".into()),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "after the cue edit another table moved (its row count or its \
+                              highest rb_local_usn): djmdContent"
+                        .into(),
+                },
+                library_changed: true,
+            }),
+        ),
+    ];
+    for (name, outcome) in cues {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: CueOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        out.insert(name.into(), value);
+    }
+    let cue_reasons: Vec<Value> = [
+        CueRefusalReason::ReadOnlyMode,
+        CueRefusalReason::NotAtRest,
+        CueRefusalReason::TargetUnsafe,
+        CueRefusalReason::AppRunning,
+        CueRefusalReason::NotFound,
+        CueRefusalReason::InvalidValue,
+        CueRefusalReason::WrongKind,
+        CueRefusalReason::PadTaken,
+        CueRefusalReason::MemoryFull,
+    ]
+    .iter()
+    .map(|r| {
+        assert_eq!(serde_json::to_value(r).unwrap(), Value::from(r.as_str()));
+        assert_eq!(r.to_string(), r.as_str());
+        serde_json::to_value(r).unwrap()
+    })
+    .collect();
+    out.insert("cue_refusal_reasons".into(), Value::Array(cue_reasons));
     let delete_reasons: Vec<Value> = [
         DeleteRefusalReason::ReadOnlyMode,
         DeleteRefusalReason::TargetUnsafe,
@@ -1395,6 +1624,14 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
                         assert_eq!(v.as_u64(), Some(u64::from(EDIT_SCHEMA_VERSION)));
                         *found += 1;
                     }
+                    // A cue outcome's `before` and `after` are the library
+                    // surface's cues, with that surface's version.
+                    if key == "before" || key == "after" {
+                        if let Some(inner) = v.get("schema_version") {
+                            assert_eq!(inner.as_u64(), Some(u64::from(LIBRARY_SCHEMA_VERSION)));
+                            continue;
+                        }
+                    }
                     walk(v, found);
                 }
             }
@@ -1408,8 +1645,8 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
     walk(&fixture, &mut found);
     // 5 add outcomes, the row snapshot, the summary, 14 edit outcomes (6
     // of them artwork's), 4 My Tag edit outcomes, 8 reload outcomes, 4
-    // delete outcomes and 10 playlist outcomes.
-    assert_eq!(found, 47);
+    // delete outcomes, 10 playlist outcomes and 9 cue outcomes.
+    assert_eq!(found, 56);
 }
 
 /// A playlist outcome gives each operation's own fields only: `index` for
@@ -1511,4 +1748,41 @@ fn other_field_names_and_a_missing_mapped() {
     assert!(value["tracks"][0].get("mapped").is_none());
     let back: DeleteOutcome = serde_json::from_value(value).unwrap();
     assert_eq!(back, DeleteOutcome::Deleted(deleted_unmapped()));
+}
+
+/// A cue outcome gives each change's own fields only: `matched` for a
+/// memory add, `shifted` for a pad move, `active_loop_cleared` for an
+/// Active Loop change (`null` when none was cleared, which is not its
+/// absence); `before` and `after` always, `null` before an add and after a
+/// delete. An outcome without the optional fields reads with `None`.
+#[test]
+fn a_cue_outcome_has_its_changes_fields_only() {
+    let value = |e: CueEdited| serde_json::to_value(CueOutcome::Edited(e)).unwrap();
+    let moved = value(cue_pad_moved());
+    assert!(moved.get("matched").is_none() && moved.get("active_loop_cleared").is_none());
+    assert_eq!(moved["shifted"][0]["from"], "A");
+    let matched = value(cue_memory_matched());
+    assert_eq!(matched["matched"], true);
+    assert!(matched["before"].is_null() && matched.get("shifted").is_none());
+    let off = value(cue_active_loop_off());
+    assert!(off["active_loop_cleared"].is_null());
+    let on = value(cue_active_loop_on());
+    assert_eq!(on["active_loop_cleared"], "4719");
+    for v in [off, on] {
+        let back: CueOutcome = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(back).unwrap(), v);
+    }
+    assert!(value(cue_deleted())["after"].is_null());
+    let mut bare = value(cue_comment_again());
+    let object = bare.as_object_mut().unwrap();
+    assert!(object.get("shifted").is_none());
+    object.remove("overridden_checks");
+    let back = match serde_json::from_value(bare).unwrap() {
+        CueOutcome::Edited(back) => back,
+        other => unreachable!("not edited: {other:?}"),
+    };
+    assert_eq!(
+        (back.matched, back.shifted, back.active_loop_cleared),
+        (None, None, None)
+    );
 }

@@ -15,8 +15,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 features="${PROBE_FEATURES:-probe}"
-expected_e0432=8   # write_key, swap_key, add_track, edit_track, delete_tracks, edit_my_tags, edit_playlist, reload_tags in the `use`
-expected_e0425=8   # the eight full-path calls
+expected_e0432=9   # write_key, swap_key, add_track, edit_track, delete_tracks, edit_my_tags, edit_playlist, reload_tags, edit_cue in the `use`
+expected_e0425=9   # the nine full-path calls
 status=0
 
 out=$(cargo check --locked -p write-api-probe --features "$features" --message-format short 2>&1) && built=1 || built=0
@@ -34,7 +34,7 @@ else
         status=1
     else
         # The right items: each E0432 names one entry point, each E0425 a call.
-        for name in write_key swap_key add_track edit_track delete_tracks edit_my_tags edit_playlist reload_tags; do
+        for name in write_key swap_key add_track edit_track delete_tracks edit_my_tags edit_playlist reload_tags edit_cue; do
             if ! grep -q "error\[E0432\]: unresolved import \`rbx_sdk::${name}\`" <<<"$out" \
                 || ! grep -q "error\[E0425\]: cannot find function \`${name}\` in crate \`rbx_sdk\`" <<<"$out"; then
                 echo "check-write-api: the probe's errors do not name ${name} as expected" >&2

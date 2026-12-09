@@ -1,6 +1,6 @@
 //! The access mode: a read-only write call (a key write, `add_track`,
 //! `edit_track`, `delete_tracks`, `edit_my_tags`, `reload_tags`,
-//! `edit_playlist`) refuses
+//! `edit_playlist`, `edit_cue`) refuses
 //! before it looks at anything. Needs the feature `write`
 //! (`docs/access.md`). What a granted key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
@@ -16,6 +16,9 @@ use rbx_sdk::{
     AddRefusalReason, AddTrackOptions, DeleteOutcome, DeleteRefusalReason, DeleteTracksOptions,
     EditField, EditOutcome, EditRefusalReason, EditTrackOptions, FieldEdit, KeyRefusalReason,
     KeyWriteOptions, KeyWriteOutcome, PathMap, EDIT_SCHEMA_VERSION, TAGS_SCHEMA_VERSION,
+};
+use rbx_sdk::{
+    edit_cue, BeatLoop, CueChange, CueOutcome, CuePad, CueRefusalReason, EditCueOptions,
 };
 use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp, MyTagsOutcome};
 use rbx_sdk::{
@@ -92,6 +95,7 @@ fn the_defaults_are_read_only() {
     assert_eq!(EditTrackOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(DeleteTracksOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(EditPlaylistOptions::default().access, AccessMode::ReadOnly);
+    assert_eq!(EditCueOptions::default().access, AccessMode::ReadOnly);
 }
 
 /// `add_track` read-only: refused before the target, the local path or the
@@ -710,6 +714,153 @@ fn the_refusal_json_matches_the_documented_shape() {
             "reason": "read_only_mode",
             "message": MESSAGE,
             "found": null,
+        })
+    );
+}
+
+/// `edit_cue` read-only: refused before the target, the ids, the values
+/// or the options are looked at, whatever they are (a loop add, which is
+/// not taken, included); nothing changes, and the library's folder lists as
+/// it did. The refusal names the track of an add and the cue of an edit, as
+/// given.
+#[test]
+fn a_read_only_cue_edit_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let before = snapshot(&master);
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing();
+    let shapes = [
+        EditCueOptions::default(),
+        EditCueOptions {
+            passphrase: Some("wrong".into()),
+            override_write_checks: true,
+            ..EditCueOptions::default()
+        },
+    ];
+    let targets = [
+        master.clone(),
+        dir.path().join("missing.db"),
+        dir.path().to_path_buf(),
+        PathBuf::new(),
+    ];
+    let changes = [
+        CueChange::Add {
+            track: "10000".into(),
+            pad: CuePad::Hot('Z'),
+            position_ms: u32::MAX,
+        },
+        CueChange::Add {
+            track: "x".into(),
+            pad: CuePad::Memory,
+            position_ms: 0,
+        },
+        CueChange::AddLoop {
+            track: "10000".into(),
+            pad: CuePad::Memory,
+            in_ms: 5,
+            out_ms: 1,
+            beats: Some(BeatLoop {
+                numerator: 3,
+                denominator: 2,
+            }),
+        },
+        CueChange::Pad {
+            cue: "9001".into(),
+            pad: 'D',
+        },
+        CueChange::Color {
+            cue: "0".into(),
+            color: Some(200),
+        },
+        CueChange::Comment {
+            cue: "9001".into(),
+            comment: " \n".into(),
+        },
+        CueChange::ActiveLoop {
+            cue: "9005".into(),
+            on: true,
+        },
+        CueChange::Delete {
+            cue: "424242".into(),
+        },
+    ];
+    for options in &shapes {
+        for target in &targets {
+            for change in &changes {
+                let CueOutcome::Refused(r) = edit_cue(target, change, options) else {
+                    panic!("not refused: {} {change:?}", target.display());
+                };
+                assert_eq!(r.reason, CueRefusalReason::ReadOnlyMode);
+                assert_eq!(r.message, MESSAGE);
+                assert_eq!(r.op, change.op());
+                assert_eq!(r.schema_version, EDIT_SCHEMA_VERSION);
+                let given = match change {
+                    CueChange::Add { track, .. } | CueChange::AddLoop { track, .. } => {
+                        (Some(track.clone()), None)
+                    }
+                    CueChange::Pad { cue, .. }
+                    | CueChange::Color { cue, .. }
+                    | CueChange::Comment { cue, .. }
+                    | CueChange::ActiveLoop { cue, .. }
+                    | CueChange::Delete { cue } => (None, Some(cue.clone())),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!((r.track, r.cue), given);
+            }
+        }
+    }
+    assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
+    assert_eq!(listing(), names, "nothing created beside the library");
+}
+
+#[test]
+fn the_cue_refusal_json_matches_the_documented_shape() {
+    let options = EditCueOptions::default();
+    let out = edit_cue(
+        Path::new("master.db"),
+        &CueChange::Pad {
+            cue: "4711".into(),
+            pad: 'A',
+        },
+        &options,
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "op": "pad",
+            "cue": "4711",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+        })
+    );
+    let out = edit_cue(
+        Path::new("master.db"),
+        &CueChange::Add {
+            track: "123456789".into(),
+            pad: CuePad::Memory,
+            position_ms: 1000,
+        },
+        &options,
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "op": "add",
+            "track": "123456789",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
         })
     );
 }

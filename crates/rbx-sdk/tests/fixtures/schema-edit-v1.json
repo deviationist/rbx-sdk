@@ -192,6 +192,286 @@
         "PWV5": 13500
       }
     },
+    "cue_active_loop_off": {
+      "active_loop_cleared": null,
+      "after": {
+        "active_loop": false,
+        "beats": "4",
+        "color": 4,
+        "color_name": "Green",
+        "color_rgb": null,
+        "comment": "",
+        "end_ms": 41875,
+        "id": "4720",
+        "kind": "memory",
+        "pad": null,
+        "position_ms": 40000,
+        "schema_version": 1
+      },
+      "before": {
+        "active_loop": true,
+        "beats": "4",
+        "color": 4,
+        "color_name": "Green",
+        "color_rgb": null,
+        "comment": "",
+        "end_ms": 41875,
+        "id": "4720",
+        "kind": "memory",
+        "pad": null,
+        "position_ms": 40000,
+        "schema_version": 1
+      },
+      "changed": true,
+      "cue": "4720",
+      "op": "active_loop",
+      "overridden_checks": null,
+      "rows": 1,
+      "schema_version": 1,
+      "status": "edited",
+      "track": {
+        "id": "123456789",
+        "title": "click 120"
+      }
+    },
+    "cue_active_loop_on": {
+      "active_loop_cleared": "4719",
+      "after": {
+        "active_loop": true,
+        "beats": "4",
+        "color": 4,
+        "color_name": "Green",
+        "color_rgb": null,
+        "comment": "",
+        "end_ms": 41875,
+        "id": "4720",
+        "kind": "memory",
+        "pad": null,
+        "position_ms": 40000,
+        "schema_version": 1
+      },
+      "before": {
+        "active_loop": false,
+        "beats": "4",
+        "color": 4,
+        "color_name": "Green",
+        "color_rgb": null,
+        "comment": "",
+        "end_ms": 41875,
+        "id": "4720",
+        "kind": "memory",
+        "pad": null,
+        "position_ms": 40000,
+        "schema_version": 1
+      },
+      "changed": true,
+      "cue": "4720",
+      "op": "active_loop",
+      "overridden_checks": {
+        "apps_running": [
+          "rekordbox_agent"
+        ],
+        "holders": [],
+        "holders_error": null,
+        "sidecars": []
+      },
+      "rows": 2,
+      "schema_version": 1,
+      "status": "edited",
+      "track": {
+        "id": "123456789",
+        "title": "click 120"
+      }
+    },
+    "cue_comment_again": {
+      "after": {
+        "active_loop": false,
+        "beats": null,
+        "color": 22,
+        "color_name": "Color 10",
+        "color_rgb": "#28E214",
+        "comment": "Drop",
+        "end_ms": null,
+        "id": "4711",
+        "kind": "hot",
+        "pad": "C",
+        "position_ms": 8000,
+        "schema_version": 1
+      },
+      "before": {
+        "active_loop": false,
+        "beats": null,
+        "color": 22,
+        "color_name": "Color 10",
+        "color_rgb": "#28E214",
+        "comment": "Drop",
+        "end_ms": null,
+        "id": "4711",
+        "kind": "hot",
+        "pad": "C",
+        "position_ms": 8000,
+        "schema_version": 1
+      },
+      "changed": false,
+      "cue": "4711",
+      "op": "comment",
+      "overridden_checks": null,
+      "rows": 1,
+      "schema_version": 1,
+      "status": "edited",
+      "track": {
+        "id": "123456789",
+        "title": "click 120"
+      }
+    },
+    "cue_deleted": {
+      "after": null,
+      "before": {
+        "active_loop": false,
+        "beats": null,
+        "color": 22,
+        "color_name": "Color 10",
+        "color_rgb": "#28E214",
+        "comment": "Drop",
+        "end_ms": null,
+        "id": "4711",
+        "kind": "hot",
+        "pad": "C",
+        "position_ms": 8000,
+        "schema_version": 1
+      },
+      "changed": true,
+      "cue": "4711",
+      "op": "delete",
+      "overridden_checks": null,
+      "rows": 1,
+      "schema_version": 1,
+      "status": "edited",
+      "track": {
+        "id": "123456789",
+        "title": "click 120"
+      }
+    },
+    "cue_failed_after_the_call": {
+      "cue": "4711",
+      "error": {
+        "kind": "internal",
+        "message": "after the cue edit another table moved (its row count or its highest rb_local_usn): djmdContent"
+      },
+      "library_changed": true,
+      "op": "comment",
+      "schema_version": 1,
+      "status": "failed"
+    },
+    "cue_memory_matched": {
+      "after": {
+        "active_loop": false,
+        "beats": null,
+        "color": 4,
+        "color_name": "Green",
+        "color_rgb": null,
+        "comment": "",
+        "end_ms": null,
+        "id": "4720",
+        "kind": "memory",
+        "pad": null,
+        "position_ms": 40000,
+        "schema_version": 1
+      },
+      "before": null,
+      "changed": false,
+      "cue": "4720",
+      "matched": true,
+      "op": "add",
+      "overridden_checks": null,
+      "rows": 0,
+      "schema_version": 1,
+      "status": "edited",
+      "track": {
+        "id": "123456789",
+        "title": "click 120"
+      }
+    },
+    "cue_pad_moved": {
+      "after": {
+        "active_loop": false,
+        "beats": null,
+        "color": 22,
+        "color_name": "Color 10",
+        "color_rgb": "#28E214",
+        "comment": "Drop",
+        "end_ms": null,
+        "id": "4711",
+        "kind": "hot",
+        "pad": "A",
+        "position_ms": 8000,
+        "schema_version": 1
+      },
+      "before": {
+        "active_loop": false,
+        "beats": null,
+        "color": 22,
+        "color_name": "Color 10",
+        "color_rgb": "#28E214",
+        "comment": "Drop",
+        "end_ms": null,
+        "id": "4711",
+        "kind": "hot",
+        "pad": "C",
+        "position_ms": 8000,
+        "schema_version": 1
+      },
+      "changed": true,
+      "cue": "4711",
+      "op": "pad",
+      "overridden_checks": null,
+      "rows": 3,
+      "schema_version": 1,
+      "shifted": [
+        {
+          "cue": "4702",
+          "from": "A",
+          "to": "B"
+        },
+        {
+          "cue": "4705",
+          "from": "B",
+          "to": "C"
+        }
+      ],
+      "status": "edited",
+      "track": {
+        "id": "123456789",
+        "title": "click 120"
+      }
+    },
+    "cue_refusal_reasons": [
+      "read_only_mode",
+      "not_at_rest",
+      "target_unsafe",
+      "app_running",
+      "not_found",
+      "invalid_value",
+      "wrong_kind",
+      "pad_taken",
+      "memory_full"
+    ],
+    "cue_refused_not_found": {
+      "cue": "4711",
+      "message": "no cue 4711: no live cue has that id",
+      "op": "delete",
+      "reason": "not_found",
+      "schema_version": 1,
+      "status": "refused"
+    },
+    "cue_refused_pad_taken": {
+      "message": "hot cue B is set (cue 4711): upstream's app adds no cue to a pad that holds one",
+      "op": "add",
+      "reason": "pad_taken",
+      "schema_version": 1,
+      "status": "refused",
+      "track": "123456789"
+    },
     "delete_failed_after_the_call": {
       "error": {
         "kind": "internal",

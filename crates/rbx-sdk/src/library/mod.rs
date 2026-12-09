@@ -46,8 +46,9 @@
 //! tracks from the collection (`delete_tracks`), each feature `write`, and
 //! their read-only read-back. The contract is `docs/library-edits.md`.
 //! It also holds the My Tag edit of one track (`edit_my_tags`, feature
-//! `write`), Reload Tag of one track (`reload_tags`, feature `write`) and
-//! the playlist tree's edit (`edit_playlist`, feature `write`).
+//! `write`), Reload Tag of one track (`reload_tags`, feature `write`), the
+//! playlist tree's edit (`edit_playlist`, feature `write`) and the cue edit
+//! (`edit_cue`, feature `write`), whose checks are `cues`' own.
 
 mod apps;
 mod artwork_image;
@@ -81,6 +82,8 @@ pub use artwork_image::{
 pub use check::check_library;
 pub use copy::LibraryCopy;
 #[cfg(feature = "write")]
+pub use edit::edit_cue;
+#[cfg(feature = "write")]
 pub use edit::edit_my_tags;
 #[cfg(feature = "write")]
 pub use edit::edit_playlist;
@@ -96,7 +99,10 @@ pub use edit::{
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     TableDump, WrittenFile,
 };
-pub use edit::{BeatLoop, CueChange, CueCheck, CueOp, CuePad, CueRefusalReason, PadShift};
+pub use edit::{
+    BeatLoop, CueChange, CueCheck, CueEdited, CueFailure, CueOp, CueOutcome, CuePad, CueRefusal,
+    CueRefusalReason, CueTrack, EditCueOptions, PadShift,
+};
 pub use edit::{
     DeletedPlaylist, EditPlaylistOptions, EditedPlaylist, NewPlaylistKind, PlaylistChange,
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
