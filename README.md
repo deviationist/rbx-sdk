@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.12.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.13.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -63,6 +63,14 @@ the bytes checked, with the share folder guarded and every file read back),
 and `reload_tags` reloads a track's tags from its own file, which is only
 ever read; one share guard (`share_check`) now covers every write into the
 share folder, the add's included (`docs/library-edits.md`, `docs/library.md`).
+Since `0.13.0` the reads give a track's cues (`LibraryCopy::cues`, one cue
+by its id with `LibraryCopy::cue`, the hot cue picker with
+`hot_cue_colors`), and `edit_cue` adds a memory or hot cue or loop, moves a
+hot cue to another pad, sets a cue's colour or comment, turns the Active
+Loop on or off and deletes a cue, each under the rules rbxport's app keeps
+(the 20 ms match and the ten memory entries, the picker's sixteen colours)
+and checked first by `LibraryCopy::check_cue_change`, so a dry run gives the
+edit's own answer (`docs/library-edits.md`, *Cues*).
 
 ## Scope, in order
 
