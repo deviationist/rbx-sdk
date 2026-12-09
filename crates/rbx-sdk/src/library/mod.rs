@@ -28,9 +28,10 @@
 //! And the artwork: each track's details carry its artwork path
 //! (`TrackDetails::artwork_path`), and `check_artwork_image` makes the
 //! checks an artwork edit makes on its image, as a read (`artwork_image`).
-//! And the cues: a track's cue list (`LibraryCopy::cues`), and the checks
-//! a cue edit makes before it writes, as a read
-//! (`LibraryCopy::check_cue_change`, `cues`).
+//! And the cues: a track's cue list (`LibraryCopy::cues`), one cue by its
+//! id (`LibraryCopy::cue`), the hot cue picker's colours
+//! (`hot_cue_colors`), and the checks a cue edit makes before it writes, as
+//! a read (`LibraryCopy::check_cue_change`, `cues`).
 //!
 //! Feature `rekordbox`. The JSON shape is `docs/json-shape.md` (*Library*),
 //! the rules are `docs/library.md`. The module tree and the re-exports below
@@ -81,6 +82,7 @@ pub use artwork_image::{
 };
 pub use check::check_library;
 pub use copy::LibraryCopy;
+pub use cues::hot_cue_colors;
 #[cfg(feature = "write")]
 pub use edit::edit_cue;
 #[cfg(feature = "write")]
@@ -116,10 +118,11 @@ pub use importable::is_importable;
 pub use in_use::{library_in_use, write_checks};
 pub use model::{
     AnalysisState, ColorChoice, CueInfo, CueInfoKind, CueSummary, FileCounts, FileExample, Holder,
-    InUse, LibraryCheck, LibraryInfo, LibraryOptions, LibraryProvenance, LocalLookupFailure,
-    LocalTrackOutcome, LookupFailure, MyTag, MyTagCategory, MyTagRef, PairReport, PathCheckOptions,
-    PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, RunningApp, SharedLocalPath,
-    TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix, WriteChecks,
+    HotCueColor, InUse, LibraryCheck, LibraryInfo, LibraryOptions, LibraryProvenance,
+    LocalLookupFailure, LocalTrackOutcome, LookupFailure, MyTag, MyTagCategory, MyTagRef,
+    PairReport, PathCheckOptions, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef,
+    RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
+    UnmappedPrefix, WriteChecks,
 };
 pub use query::{SearchField, SortKey, TrackQuery, TrackSource};
 pub use share_check::{share_check, ShareProblem, ShareReason};

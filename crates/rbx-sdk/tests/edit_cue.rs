@@ -1,12 +1,13 @@
 //! `edit_cue` on fixture libraries, each in its own temp folder: every
-//! change it takes (an add, a pad move, a colour, a comment, the Active
-//! Loop, a delete), the rows upstream's call writes, column for column, and
-//! the update counter; upstream's app's rules (a taken pad, the 20 ms match,
-//! the ten), refused or matched with nothing written; the refusals before
-//! anything is written, the copy's bytes unchanged; a cue that is not there
-//! (upstream's calls would write the update counter for it); and the
-//! read-back, which a trigger that writes beside upstream's call makes
-//! fail. The default fixture's cues: track 10000 has hot cues A (9001), B
+//! change it takes (an add, a loop add, a pad move, a colour, a comment,
+//! the Active Loop, a delete), the rows upstream's call writes, column for
+//! column, and the update counter; upstream's app's rules (a taken pad, the
+//! 20 ms match, the ten), refused or matched with nothing written; the
+//! refusals before anything is written, the copy's bytes unchanged; a cue
+//! that is not there (upstream's calls would write the update counter for
+//! it); the read-back, which a trigger that writes beside upstream's call
+//! makes fail; and a loop add whose second transaction a trigger aborts,
+//! which names the cue it left with no end (`partial_cue`). The default fixture's cues: track 10000 has hot cues A (9001), B
 //! (9002) and D (9003) and a memory cue (9004) at 500 ms; track 10001 a
 //! memory loop (9005) and the Active Loop (9006); track 10002 hot cue A
 //! (9007). Track `10000 + i` is `240 + 17 i` seconds long. Feature `write`.
@@ -45,6 +46,25 @@ fn add(track: &str, pad: CuePad, position_ms: u32) -> CueChange {
         track: track.into(),
         pad,
         position_ms,
+    }
+}
+
+fn add_loop(
+    track: &str,
+    pad: CuePad,
+    in_ms: u32,
+    out_ms: u32,
+    beats: Option<(u16, u16)>,
+) -> CueChange {
+    CueChange::AddLoop {
+        track: track.into(),
+        pad,
+        in_ms,
+        out_ms,
+        beats: beats.map(|(numerator, denominator)| BeatLoop {
+            numerator,
+            denominator,
+        }),
     }
 }
 
@@ -296,36 +316,355 @@ fn an_add_refuses_what_upstreams_app_never_sends() {
     assert_eq!(e.after.unwrap().position_ms, 292_000);
 }
 
-/// A loop add is not taken yet: `failed`, `unsupported`, nothing written,
-/// before the target is looked at.
+// ------------------------------------------------------------------ loops
+
+/// A loop add of each kind, with a whole number of beats, a fraction of
+/// one and none: the row is `add_cue`'s with the end and the beat length
+/// `add_beat_loop`'s second transaction writes (`(numerator << 16) |
+/// denominator`, 0 for none), its update number the second of two (the
+/// counter two above the one before), its `updated_at` that transaction's;
+/// the reads list the loop with its end and its beats.
 #[test]
-fn a_loop_add_is_not_taken_yet() {
+fn a_loop_add_writes_the_row_upstreams_two_transactions_write() {
+    let lib = fixture();
+    let uuid = rows_by_id(&lib.copy(), "djmdContent")[BARE]["UUID"].clone();
+    // A first add sets the counter above every table it counts, so each
+    // loop's two numbers are the next two.
+    edits(&lib, &add(BARE, CuePad::Hot('P'), 100));
+    let rows_before = cue_rows(&lib);
+    let mut made = Vec::new();
+    let mut at = 0;
+    for (change_pad, kind, letter, beats, size, shown) in [
+        (
+            CuePad::Hot('c'),
+            3_u32,
+            Some('C'),
+            Some((4, 1)),
+            262_145,
+            Some("4"),
+        ),
+        (
+            CuePad::Hot('E'),
+            6,
+            Some('E'),
+            Some((1, 2)),
+            65_538,
+            Some("1/2"),
+        ),
+        (CuePad::Hot('F'), 7, Some('F'), None, 0, None),
+        (CuePad::Memory, 0, None, Some((4, 1)), 262_145, Some("4")),
+        (CuePad::Memory, 0, None, Some((1, 32)), 65_568, Some("1/32")),
+        (CuePad::Memory, 0, None, None, 0, None),
+    ] {
+        let count = counter(&lib);
+        at += 10_000;
+        let change = add_loop(BARE, change_pad, at, at + 1875, beats);
+        assert!(matches!(
+            dry_run(&lib, &change),
+            CueCheck::WouldWrite {
+                op: CueOp::AddLoop,
+                cue: None,
+                ..
+            }
+        ));
+        let e = edits(&lib, &change);
+        assert!(e.changed);
+        assert_eq!(e.rows, 1);
+        assert_eq!(e.before, None);
+        assert_eq!(
+            (e.shifted.as_ref(), e.active_loop_cleared.as_ref()),
+            (None, None)
+        );
+        let memory = change_pad == CuePad::Memory;
+        assert_eq!(e.matched, memory.then_some(false));
+        let after = e.after.clone().unwrap();
+        assert_eq!(after.pad, letter);
+        assert_eq!((after.position_ms, after.end_ms), (at, Some(at + 1875)));
+        assert_eq!(after.beats.as_deref(), shown);
+        assert!(!after.active_loop);
+        assert_eq!(
+            after.kind,
+            if memory {
+                CueInfoKind::Memory
+            } else {
+                CueInfoKind::Hot
+            }
+        );
+        // Two update numbers: the start's, then the end's, which the row
+        // and the counter hold.
+        assert_eq!(counter(&lib), count + 2, "{change:?}");
+        let rows = cue_rows(&lib);
+        let row = &rows[&e.cue];
+        let usn = (count + 2).to_string();
+        let color = if memory { "255" } else { "-1" };
+        let kind = kind.to_string();
+        let (at_text, out_text, size) = (at.to_string(), (at + 1875).to_string(), size.to_string());
+        for (name, want) in [
+            ("ContentID", Some(BARE)),
+            ("ContentUUID", uuid.as_deref()),
+            ("InMsec", Some(at_text.as_str())),
+            ("InFrame", Some("0")),
+            ("OutMsec", Some(out_text.as_str())),
+            ("OutFrame", None),
+            ("OutMpegFrame", None),
+            ("OutMpegAbs", None),
+            ("Kind", Some(kind.as_str())),
+            ("Color", Some(color)),
+            ("ColorTableIndex", Some("0")),
+            ("ActiveLoop", Some("0")),
+            ("Comment", Some("")),
+            ("BeatLoopSize", Some(size.as_str())),
+            ("CueMicrosec", None),
+            ("rb_local_deleted", Some("0")),
+            ("usn", None),
+            ("rb_local_usn", Some(usn.as_str())),
+        ] {
+            assert_eq!(column(row, name), want, "{name} of {change:?}");
+        }
+        let (created, updated) = (column(row, "created_at"), column(row, "updated_at"));
+        assert!(
+            created.is_some() && updated >= created,
+            "{created:?} {updated:?}"
+        );
+        // The one-cue read gives it, with its track.
+        assert_eq!(lib.copy().cue(&e.cue).unwrap(), Some((BARE.into(), after)));
+        made.push(e.cue);
+    }
+    let rows = cue_rows(&lib);
+    for (id, row) in &rows_before {
+        assert_eq!(rows.get(id), Some(row), "{id}");
+    }
+    assert_eq!(rows.len(), rows_before.len() + made.len());
+}
+
+/// What a loop add refuses before anything is written, the copy's bytes
+/// as they were: an end at or before the start, a beat length upstream's
+/// app does not make (`(3, 2)`, a zero half, `(1, 1)` and `(2, 2)` are
+/// not its pairs either), a start past the track's end (an end past it is
+/// taken), a hot loop on a taken pad, a track that is not there. A loop
+/// whose end comes before its start is refused whatever the track.
+#[test]
+fn a_loop_add_refuses_what_upstreams_app_never_sends() {
+    let lib = fixture();
+    let hot = CuePad::Hot('C');
+    for (change, says) in [
+        (
+            add_loop(BARE, hot, 1000, 1000, None),
+            "a loop has to end after it starts",
+        ),
+        (
+            add_loop("424242", hot, 1000, 999, None),
+            "a loop has to end after it starts",
+        ),
+        (
+            add_loop(BARE, hot, 1000, 2000, Some((3, 2))),
+            "is not a beat loop length upstream's app makes",
+        ),
+        (
+            add_loop(BARE, CuePad::Memory, 1000, 2000, Some((0, 1))),
+            "is not a beat loop length upstream's app makes",
+        ),
+        (
+            add_loop(BARE, hot, 1000, 2000, Some((4, 0))),
+            "is not a beat loop length upstream's app makes",
+        ),
+        (
+            add_loop(BARE, hot, 1000, 2000, Some((2, 2))),
+            "is not a beat loop length upstream's app makes",
+        ),
+        (
+            add_loop(BARE, hot, 292_001, 293_000, None),
+            "past the end of track 10003",
+        ),
+        (
+            add_loop(BARE, CuePad::Hot('Q'), 1000, 2000, None),
+            "is not a hot cue pad",
+        ),
+    ] {
+        refuses(&lib, &change, CueRefusalReason::InvalidValue, says);
+    }
+    refuses(
+        &lib,
+        &add_loop("10000", CuePad::Hot('a'), 3000, 4000, Some((4, 1))),
+        CueRefusalReason::PadTaken,
+        "hot cue A is set (cue 9001)",
+    );
+    refuses(
+        &lib,
+        &add_loop("424242", CuePad::Memory, 3000, 4000, None),
+        CueRefusalReason::NotFound,
+        "no live track 424242",
+    );
+    // The start at the end (and one second); the end past it.
+    let e = edits(&lib, &add_loop(BARE, hot, 292_000, 400_000, None));
+    assert_eq!(e.after.unwrap().end_ms, Some(400_000));
+}
+
+/// A memory loop within 20 ms of a memory loop at both ends is that loop
+/// (`matched`, nothing written), the Active Loop too; a loop does not
+/// match a memory cue point that starts there, nor a point a loop; 21 ms
+/// off at either end is a new one. The app's own cases (`cues.rs:600`). A
+/// memory loop counts toward the ten.
+#[test]
+fn a_memory_loop_within_20_ms_at_both_ends_is_that_loop() {
     let lib = fixture();
     let bytes = fs::read(&lib.master).unwrap();
-    let change = CueChange::AddLoop {
-        track: BARE.into(),
-        pad: CuePad::Memory,
-        in_ms: 1000,
-        out_ms: 3000,
-        beats: Some(BeatLoop {
-            numerator: 4,
-            denominator: 1,
-        }),
-    };
-    let f = cue_failed(edit_cue(&lib.master, &change, &cue_granted()));
-    assert_eq!(f.error.kind, ErrorKind::Unsupported);
-    assert!(!f.library_changed);
-    assert_eq!(
-        (f.op, f.track.as_deref(), f.cue),
-        (CueOp::AddLoop, Some(BARE), None)
+    let count = counter(&lib);
+    // Track 10001: 9005 from 8000 to 16000, the Active Loop 9006 from
+    // 32000 to 48000.
+    for (from, to, cue) in [
+        (8000, 16_000, "9005"),
+        (7980, 16_020, "9005"),
+        (8020, 15_980, "9005"),
+        (32_010, 47_990, "9006"),
+    ] {
+        let change = add_loop("10001", CuePad::Memory, from, to, Some((4, 1)));
+        assert_eq!(
+            dry_run(&lib, &change),
+            CueCheck::Matches { cue: cue.into() }
+        );
+        let e = edits(&lib, &change);
+        assert_eq!(
+            (e.cue.as_str(), e.changed, e.matched, e.rows),
+            (cue, false, Some(true), 0)
+        );
+        assert_eq!(e.before, None);
+        assert_eq!(fs::read(&lib.master).unwrap(), bytes, "{from}: written");
+    }
+    assert_eq!(counter(&lib), count);
+    let e = edits(&lib, &add_loop("10001", CuePad::Memory, 8000, 16_021, None));
+    assert_eq!((e.changed, e.matched), (true, Some(false)));
+    // Track 10000's memory cue 9004 is a point at 500: a loop there is new.
+    let e = edits(&lib, &add_loop("10000", CuePad::Memory, 500, 1500, None));
+    assert_eq!(e.matched, Some(false));
+    // And a point at the new loop's start is new too.
+    let e = edits(&lib, &add("10000", CuePad::Memory, 500));
+    assert_eq!(e.matched, Some(true), "the point 9004 matches");
+    // Track 10001 holds three entries now; seven more, then none.
+    for n in 1..=7 {
+        edits(
+            &lib,
+            &add_loop(
+                "10001",
+                CuePad::Memory,
+                60_000 + n * 1000,
+                60_500 + n * 1000,
+                None,
+            ),
+        );
+    }
+    refuses(
+        &lib,
+        &add_loop("10001", CuePad::Memory, 100_000, 101_000, None),
+        CueRefusalReason::MemoryFull,
+        "has 10 memory cues or loops",
     );
-    let f = cue_failed(edit_cue(
-        &lib.root.path().join("missing.db"),
-        &change,
-        &cue_granted(),
-    ));
-    assert_eq!(f.error.kind, ErrorKind::Unsupported);
-    assert_eq!(fs::read(&lib.master).unwrap(), bytes);
+    let e = edits(&lib, &add_loop("10001", CuePad::Memory, 8000, 16_000, None));
+    assert_eq!(e.matched, Some(true), "a match at the limit still matches");
+}
+
+/// A loop add is two transactions: a trigger that aborts the second's
+/// update (the end) leaves the first's row, the loop's start with no end.
+/// The edit is `failed`, `library_changed: true`, and names that cue
+/// (`partial_cue`), read again in the session; the row is `add_cue`'s,
+/// with the first update number, which the counter holds; the reads list
+/// it as a cue point.
+#[test]
+fn a_loop_whose_end_fails_names_the_cue_it_left() {
+    for (change_pad, place) in [
+        (CuePad::Hot('c'), "on pad C"),
+        (CuePad::Memory, "in the MEMORY list"),
+    ] {
+        let lib = fixture();
+        edits(&lib, &add(BARE, CuePad::Hot('P'), 100));
+        raw_sql(
+            &lib,
+            "CREATE TRIGGER no_end BEFORE UPDATE OF OutMsec ON djmdCue \
+             BEGIN SELECT RAISE(ABORT, 'the end refused'); END;",
+        );
+        let before = cue_rows(&lib);
+        let count = counter(&lib);
+        let tables = others(&lib);
+        let change = add_loop(BARE, change_pad, 30_000, 31_875, Some((4, 1)));
+        let f = cue_failed(edit_cue(&lib.master, &change, &cue_granted()));
+        assert!(f.library_changed);
+        assert_eq!(
+            (f.op, f.track.as_deref(), f.cue.as_deref()),
+            (CueOp::AddLoop, Some(BARE), None)
+        );
+        let cue = f.partial_cue.clone().expect("the cue left is named");
+        assert!(
+            f.error.message.contains("the end refused"),
+            "{}",
+            f.error.message
+        );
+        assert!(
+            f.error.message.contains(&format!(
+                "the loop's start was written as cue {cue} {place}, with no end: the add is \
+                 partial"
+            )),
+            "{}",
+            f.error.message
+        );
+        let rows = cue_rows(&lib);
+        assert_eq!(rows.len(), before.len() + 1);
+        let row = &rows[&cue];
+        assert_eq!(column(row, "OutMsec"), None);
+        assert_eq!(column(row, "BeatLoopSize"), None);
+        assert_eq!(column(row, "InMsec"), Some("30000"));
+        assert_eq!(
+            column(row, "rb_local_usn"),
+            Some((count + 1).to_string().as_str())
+        );
+        assert_eq!(counter(&lib), count + 1, "the first transaction only");
+        assert_eq!(others(&lib), tables);
+        let (track, info) = lib.copy().cue(&cue).unwrap().unwrap();
+        assert_eq!(
+            (track.as_str(), info.end_ms, info.beats),
+            (BARE, None, None)
+        );
+        assert_eq!(info.pad, change_pad_letter(change_pad));
+    }
+}
+
+fn change_pad_letter(pad: CuePad) -> Option<char> {
+    match pad {
+        CuePad::Hot(letter) => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    }
+}
+
+/// A counter whose next update number is the highest an `i64` holds: a
+/// loop add takes two, so it would write its start and fail on its end.
+/// Refused first, `invalid_value`, by the dry run and the edit alike; an
+/// add, which takes one, is written.
+#[test]
+fn a_loop_with_no_second_update_number_is_refused_first() {
+    let lib = fixture();
+    raw_sql(
+        &lib,
+        &format!(
+            "UPDATE agentRegistry SET int_1 = {} WHERE registry_id = 'localUpdateCount';",
+            i64::MAX - 1
+        ),
+    );
+    for pad in [CuePad::Memory, CuePad::Hot('C')] {
+        let change = add_loop(BARE, pad, 1000, 2000, None);
+        let CueCheck::WouldRefuse { reason, message } = dry_run(&lib, &change) else {
+            panic!("not refused by the check");
+        };
+        assert_eq!(reason, CueRefusalReason::InvalidValue);
+        assert!(message.contains("a loop add takes two"), "{message}");
+        refuses(
+            &lib,
+            &change,
+            CueRefusalReason::InvalidValue,
+            "a loop add takes two",
+        );
+    }
+    let e = edits(&lib, &add(BARE, CuePad::Hot('C'), 1000));
+    assert_eq!(e.rows, 1);
+    assert_eq!(counter(&lib), i64::MAX);
 }
 
 // ------------------------------------------------------ upstream's app's rules
@@ -756,6 +1095,13 @@ fn a_write_beside_upstreams_fails_the_read_back() {
             "is not the row upstream's add writes: CueMicrosec integer:1 (not NULL)",
         ),
         (
+            "CREATE TRIGGER beside AFTER UPDATE OF OutMsec ON djmdCue \
+             BEGIN UPDATE djmdCue SET CueMicrosec = 1 WHERE ID = NEW.ID; END;"
+                .to_string(),
+            add_loop(BARE, CuePad::Memory, 1000, 2000, Some((4, 1))),
+            "is not the row upstream's add writes: CueMicrosec integer:1 (not NULL)",
+        ),
+        (
             // D to C shifts nothing; the trigger moves A too.
             "CREATE TRIGGER beside AFTER UPDATE OF Kind ON djmdCue WHEN NEW.ID = '9003' \
              BEGIN UPDATE djmdCue SET Kind = 6 WHERE ID = '9001'; END;"
@@ -842,6 +1188,7 @@ fn an_update_number_upstream_cannot_take_is_refused_first() {
         raw_sql(&lib, sql);
         for change in [
             add(BARE, CuePad::Hot('A'), 1000),
+            add_loop(BARE, CuePad::Memory, 1000, 2000, None),
             comment("9001", "Drop"),
             delete("9001"),
             pad("9003", 'A'),
@@ -913,6 +1260,17 @@ fn the_outcome_names_each_changes_fields() {
     );
     assert_eq!(
         keys(&edits(&lib, &add(BARE, CuePad::Memory, 10))),
+        with(&["matched"])
+    );
+    assert_eq!(
+        keys(&edits(
+            &lib,
+            &add_loop(BARE, CuePad::Hot('B'), 10, 20, None)
+        )),
+        with(&[])
+    );
+    assert_eq!(
+        keys(&edits(&lib, &add_loop(BARE, CuePad::Memory, 30, 40, None))),
         with(&["matched"])
     );
     assert_eq!(keys(&edits(&lib, &pad("9003", 'C'))), with(&["shifted"]));

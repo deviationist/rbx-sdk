@@ -363,6 +363,47 @@
       "schema_version": 1,
       "status": "failed"
     },
+    "cue_failed_partial_loop": {
+      "error": {
+        "kind": "internal",
+        "message": "adding the loop: the end refused; the loop's start was written as cue 4711 on pad C, with no end: the add is partial"
+      },
+      "library_changed": true,
+      "op": "add_loop",
+      "partial_cue": "4711",
+      "schema_version": 1,
+      "status": "failed",
+      "track": "123456789"
+    },
+    "cue_loop_added": {
+      "after": {
+        "active_loop": false,
+        "beats": "4",
+        "color": 4,
+        "color_name": "Green",
+        "color_rgb": null,
+        "comment": "",
+        "end_ms": 41875,
+        "id": "4720",
+        "kind": "memory",
+        "pad": null,
+        "position_ms": 40000,
+        "schema_version": 1
+      },
+      "before": null,
+      "changed": true,
+      "cue": "4720",
+      "matched": false,
+      "op": "add_loop",
+      "overridden_checks": null,
+      "rows": 1,
+      "schema_version": 1,
+      "status": "edited",
+      "track": {
+        "id": "123456789",
+        "title": "click 120"
+      }
+    },
     "cue_memory_matched": {
       "after": {
         "active_loop": false,

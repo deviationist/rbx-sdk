@@ -953,7 +953,8 @@ the edits' own code, and every colour id is one the colour edit accepts
 (`tests/edit_track.rs` and `tests/edit_add.rs` pin all three). A fourth,
 the My Tag catalog, gives a form its My Tags, and a track's artwork path and
 the artwork image check give it the artwork (*Artwork*, below). A track's
-cue list and the cue check give a head its cues (*Cues*, below). None needs
+cue list, one cue by its id, the hot cue picker's colours and the cue check
+give a head its cues (*Cues*, below). None needs
 the feature `write` or an `AccessMode`; the reads on a `LibraryCopy` read
 the private copy (*The copy rule*), so they refuse the installed library as
 every read does.
@@ -1143,6 +1144,27 @@ the whole list on a NULL or a non-integer `Color`, the index does not. No
 live track with that id (in its own decimal spelling) is `unknown_track`; a
 track with none has an empty list; a read that fails is `unreadable`.
 
+**One cue: `LibraryCopy::cue(id)`** (`Result<Option<(String, CueInfo)>,
+LibraryError>`): the cue with that id, as `cues` lists it for its track,
+and the id of that track, found as a cue edit finds it (upstream's
+`Writer::cue_owner`: the live `djmdCue` row with the id, its `ContentID`).
+For a head that takes a cue id and needs its track, without listing every
+track's cues. `None` when no cue the reads list has the id: an id the
+index cannot address (not a number from 1 below 2^32 in its own decimal
+spelling, `0` included), no live row with it, or a cue of a track that is
+not live; a cue edit refuses each (`not_found`). A read that fails is
+`unreadable`. Reads only, on the private copy.
+
+**The hot cue colours: `hot_cue_colors()`** (`Vec<HotCueColor>`,
+`json-shape.md`, *Library*; needs no library): the sixteen colours of
+upstream's app's hot cue picker, in its order, each a `color` (the
+`ColorTableIndex` a hot cue's colour edit takes), its label `color_name`
+(`Color 1` to `Color 16`) and its `color_rgb` as upstream paints it: what
+`CueInfo` gives a hot cue of that colour. The values are a copy of `HOT`
+in `src/views/player/CueColorMenu.tsx:10` at `v1.11.0` (decision 14),
+re-read at each upstream bump; upstream's crate takes any
+index up to 64. A memory cue takes `0` to `7`, named as above.
+
 **The cue check: `LibraryCopy::check_cue_change(change)`**
 (`Result<CueCheck, LibraryError>`): what a cue edit would do with a
 `CueChange` on this copy, by the checks it makes before it writes, as a
@@ -1193,8 +1215,10 @@ then the 20 ms match, then the ten).
 | A memory add with ten memory entries (`Kind` 0 and 4) | `memory_full` | the same |
 | A pad move of a memory cue, the Active Loop, a `Kind` with no pad | `wrong_kind` | upstream's `move_hot_cue` |
 | A pad move, a colour or an Active Loop of a cue whose `Kind` (an Active Loop: also `InMsec`, `OutMsec`) upstream reads as an integer and is not stored as one; a pad move on a track with such a hot cue | `invalid_value` | upstream's read would fail |
+| A pad move, a colour or an Active Loop of a cue whose `Kind` is an integer outside 0 to 255 (256, -1): the index reads it as 0 and the reads list a memory cue, while upstream's call reads the integer (to `set_cue_colour`, a hot cue, whose colour goes to `ColorTableIndex`). Named in the message. A delete reads no kind and is taken | `invalid_value` | the index's `read_cue` (`u8`) against upstream's `i64` reads |
 | An Active Loop of a hot cue, or of a memory cue point (no end after its start) | `wrong_kind` | upstream's `set_active_loop` |
 | A change upstream's call would write (`WouldWrite`) on a library whose update counter row is missing or doubled, or whose counter, or highest `rb_local_usn` of one of the tables upstream's update number counts (`USN_TABLES`), is not stored as an integer, or whose counter is at its highest. Named in the message | `invalid_value` | upstream's `next_usn` (`write.rs:7027`) and `set_counter`, which fail there before the call writes |
+| A loop add whose first update number is the highest an `i64` holds: it takes two, and its second transaction (the end) would fail after the first wrote the start | `invalid_value` | upstream's `add_beat_loop` (`write.rs:3351`), which runs `next_usn` again for the end |
 
 A pad move on a track where two live hot cues share a pad (a library the
 app keeps as it is, `cue_hot_slots_tests.rs:283`) is taken, as the app's

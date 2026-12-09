@@ -782,6 +782,21 @@ fn cue_comment_again() -> CueEdited {
     }
 }
 
+/// A memory loop added: `matched` false, one row (written twice).
+fn cue_loop_added() -> CueEdited {
+    CueEdited {
+        op: CueOp::AddLoop,
+        cue: "4720".into(),
+        changed: true,
+        matched: Some(false),
+        rows: 1,
+        before: None,
+        after: Some(memory_loop("4720", false)),
+        shifted: None,
+        ..cue_pad_moved()
+    }
+}
+
 fn cue_deleted() -> CueEdited {
     CueEdited {
         op: CueOp::Delete,
@@ -1356,6 +1371,25 @@ fn built() -> Value {
                         .into(),
                 },
                 library_changed: true,
+                partial_cue: None,
+            }),
+        ),
+        ("cue_loop_added", CueOutcome::Edited(cue_loop_added())),
+        (
+            "cue_failed_partial_loop",
+            CueOutcome::Failed(CueFailure {
+                schema_version: EDIT_SCHEMA_VERSION,
+                op: CueOp::AddLoop,
+                track: Some("123456789".into()),
+                cue: None,
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "adding the loop: the end refused; the loop's start was written as \
+                              cue 4711 on pad C, with no end: the add is partial"
+                        .into(),
+                },
+                library_changed: true,
+                partial_cue: Some("4711".into()),
             }),
         ),
     ];
@@ -1645,8 +1679,8 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
     walk(&fixture, &mut found);
     // 5 add outcomes, the row snapshot, the summary, 14 edit outcomes (6
     // of them artwork's), 4 My Tag edit outcomes, 8 reload outcomes, 4
-    // delete outcomes, 10 playlist outcomes and 9 cue outcomes.
-    assert_eq!(found, 56);
+    // delete outcomes, 10 playlist outcomes and 11 cue outcomes.
+    assert_eq!(found, 58);
 }
 
 /// A playlist outcome gives each operation's own fields only: `index` for
@@ -1773,6 +1807,22 @@ fn a_cue_outcome_has_its_changes_fields_only() {
         assert_eq!(serde_json::to_value(back).unwrap(), v);
     }
     assert!(value(cue_deleted())["after"].is_null());
+    let added = value(cue_loop_added());
+    assert_eq!(
+        (&added["op"], &added["matched"]),
+        (&"add_loop".into(), &false.into())
+    );
+    assert!(added["before"].is_null() && added.get("shifted").is_none());
+    // `partial_cue`: present only on a partial loop add; a failure without
+    // it reads with `None`.
+    let failed = built()["edit"]["cue_failed_after_the_call"].clone();
+    assert!(failed.get("partial_cue").is_none(), "{failed}");
+    let partial = built()["edit"]["cue_failed_partial_loop"].clone();
+    assert_eq!(partial["partial_cue"], "4711");
+    match serde_json::from_value(failed).unwrap() {
+        CueOutcome::Failed(f) => assert_eq!(f.partial_cue, None),
+        other => unreachable!("not failed: {other:?}"),
+    }
     let mut bare = value(cue_comment_again());
     let object = bare.as_object_mut().unwrap();
     assert!(object.get("shifted").is_none());

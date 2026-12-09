@@ -869,9 +869,9 @@ fn the_override_lifts_nothing_else() {
     }
     assert_eq!(t.master(), before, "nothing written");
 
-    // The cue edit's own refusals: a cue no row has, a taken pad, a
-    // memory cue moved to a pad, a colour outside the cue's list; and a
-    // loop add, not taken.
+    // The cue edit's own refusals: a cue no row has, a taken pad (for a
+    // cue and for a loop), a memory cue moved to a pad, a colour outside
+    // the cue's list, a beat length upstream's app does not make.
     let options = EditCueOptions {
         override_write_checks: true,
         ..cue_granted()
@@ -890,6 +890,29 @@ fn the_override_lifts_nothing_else() {
                 position_ms: 3000,
             },
             "pad_taken",
+        ),
+        (
+            CueChange::AddLoop {
+                track: "10000".into(),
+                pad: rbx_sdk::CuePad::Hot('B'),
+                in_ms: 3000,
+                out_ms: 4000,
+                beats: None,
+            },
+            "pad_taken",
+        ),
+        (
+            CueChange::AddLoop {
+                track: "10000".into(),
+                pad: rbx_sdk::CuePad::Memory,
+                in_ms: 3000,
+                out_ms: 4000,
+                beats: Some(rbx_sdk::BeatLoop {
+                    numerator: 3,
+                    denominator: 2,
+                }),
+            },
+            "invalid_value",
         ),
         (
             CueChange::Pad {
@@ -912,22 +935,6 @@ fn the_override_lifts_nothing_else() {
             CueOutcome::Refused(r) => assert_eq!(r.reason.to_string(), want, "{}", r.message),
             other => panic!("expected refused {want}, got {other:#?}"),
         }
-    }
-    let change = CueChange::AddLoop {
-        track: "10000".into(),
-        pad: rbx_sdk::CuePad::Memory,
-        in_ms: 1000,
-        out_ms: 2000,
-        beats: None,
-    };
-    match with_apps_running(&running, || {
-        rbx_sdk::edit_cue(&t.lib.master, &change, &options)
-    }) {
-        CueOutcome::Failed(f) => {
-            assert_eq!(f.error.kind, rbx_sdk::ErrorKind::Unsupported);
-            assert!(!f.library_changed);
-        }
-        other => panic!("expected failed, got {other:#?}"),
     }
     assert_eq!(t.master(), before, "nothing written");
 

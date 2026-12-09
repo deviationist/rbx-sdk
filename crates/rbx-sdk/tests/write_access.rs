@@ -719,8 +719,8 @@ fn the_refusal_json_matches_the_documented_shape() {
 }
 
 /// `edit_cue` read-only: refused before the target, the ids, the values
-/// or the options are looked at, whatever they are (a loop add, which is
-/// not taken, included); nothing changes, and the library's folder lists as
+/// or the options are looked at, whatever they are (a loop add whose end
+/// comes before its start included); nothing changes, and the library's folder lists as
 /// it did. The refusal names the track of an add and the cue of an edit, as
 /// given.
 #[test]

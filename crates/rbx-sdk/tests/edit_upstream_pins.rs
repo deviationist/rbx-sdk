@@ -2594,3 +2594,111 @@ fn cue_calls_refuse_before_they_write() {
     drop(w);
     assert_eq!(cue_state(&lib), before, "nothing written");
 }
+
+/// `add_beat_loop` is two transactions (`edit_cue`'s loop add rests on
+/// it): `add_cue`'s row with the first update number, committed, then the
+/// end and the beat length, `(numerator << 16) | denominator` (0 for none),
+/// with a second number one above it, which the counter keeps. It takes any
+/// pair without a zero, `(3, 2)` too (the app's `beat_fraction` makes only
+/// `(n, 1)` and `(1, n)`); `add_loop` is the same call with `(beats, 1)`.
+#[test]
+fn add_beat_loop_writes_the_start_then_the_end() {
+    let lib = library(&LibrarySpec::default());
+    let mut w = writer(&lib);
+    // A first add sets the counter above every table it counts.
+    w.add_cue("10003", 17, 100).unwrap();
+    drop(w);
+    for (beats, size) in [
+        (Some((4_u16, 1_u16)), "262145"),
+        (Some((1, 2)), "65538"),
+        (Some((3, 2)), "196610"),
+        (None, "0"),
+    ] {
+        let count = counter(&lib);
+        let mut w = writer(&lib);
+        let id = w.add_beat_loop("10003", 0, 1000, 2875, beats).unwrap();
+        drop(w);
+        let r = cue(&lib, &id);
+        assert_eq!(counter(&lib), count + 2, "{beats:?}: two update numbers");
+        assert_eq!(r["rb_local_usn"], Some((count + 2).to_string()));
+        assert_eq!(r["OutMsec"].as_deref(), Some("2875"));
+        assert_eq!(r["BeatLoopSize"].as_deref(), Some(size), "{beats:?}");
+        assert_eq!(r["InMsec"].as_deref(), Some("1000"));
+        assert_eq!(r["Kind"].as_deref(), Some("0"));
+        assert!(r["updated_at"] >= r["created_at"] && r["created_at"].is_some());
+    }
+    let mut w = writer(&lib);
+    let id = w.add_loop("10003", 0, 5000, 6000, 8).unwrap();
+    drop(w);
+    assert_eq!(cue(&lib, &id)["BeatLoopSize"].as_deref(), Some("524289"));
+}
+
+/// `add_beat_loop`'s own refusals, before anything is written: an end at or
+/// before the start, a beat length with a zero half; then `add_cue`'s.
+#[test]
+fn add_beat_loop_refuses_before_it_writes() {
+    let lib = library(&LibrarySpec::default());
+    let before = cue_state(&lib);
+    let mut w = writer(&lib);
+    let refused = |r: rbl_db::Result<String>| match r {
+        Err(rbl_db::DbError::WriteRefused(message)) => message,
+        other => panic!("not refused: {other:?}"),
+    };
+    for (start, end) in [(1000, 1000), (1000, 999)] {
+        assert_eq!(
+            refused(w.add_beat_loop("10003", 0, start, end, None)),
+            "a loop has to end after it starts"
+        );
+    }
+    for beats in [(0, 1), (1, 0)] {
+        assert_eq!(
+            refused(w.add_beat_loop("10003", 0, 1000, 2000, Some(beats))),
+            "a beat loop needs a length"
+        );
+    }
+    assert_eq!(
+        refused(w.add_beat_loop("424242", 0, 1000, 2000, None)),
+        "no track 424242"
+    );
+    assert_eq!(
+        refused(w.add_beat_loop("10003", 4, 1000, 2000, None)),
+        "4 is not a cue kind rekordbox uses"
+    );
+    drop(w);
+    assert_eq!(cue_state(&lib), before, "nothing written");
+}
+
+/// A failure in `add_beat_loop`'s second transaction leaves the first's
+/// row: a cue point with no end, its update number the counter's. A
+/// trigger that aborts the end's update does it; so does a counter whose
+/// first number is the highest an `i64` holds (the second cannot be
+/// numbered), which the cue check refuses first.
+#[test]
+fn add_beat_loop_leaves_the_start_when_the_end_fails() {
+    for setup in [
+        "CREATE TRIGGER no_end BEFORE UPDATE OF OutMsec ON djmdCue \
+         BEGIN SELECT RAISE(ABORT, 'the end refused'); END;"
+            .to_string(),
+        format!(
+            "UPDATE agentRegistry SET int_1 = {} WHERE registry_id = 'localUpdateCount';",
+            i64::MAX - 1
+        ),
+    ] {
+        let lib = library(&LibrarySpec::default());
+        fixture_sql(&lib.master, &setup).unwrap();
+        let before = rows_by_id(&lib.copy(), "djmdCue");
+        let mut w = writer(&lib);
+        let e = w
+            .add_beat_loop("10003", 3, 1000, 2000, Some((4, 1)))
+            .unwrap_err();
+        drop(w);
+        let rows = rows_by_id(&lib.copy(), "djmdCue");
+        let made: Vec<_> = rows.keys().filter(|id| !before.contains_key(*id)).collect();
+        assert_eq!(made.len(), 1, "{setup}: {e}");
+        let r = &rows[made[0]];
+        assert_eq!(r["OutMsec"], None, "{setup}");
+        assert_eq!(r["BeatLoopSize"], None, "{setup}");
+        assert_eq!(r["Kind"].as_deref(), Some("3"));
+        assert_eq!(r["rb_local_usn"], Some(counter(&lib).to_string()));
+    }
+}
