@@ -16,6 +16,16 @@ use unicode_normalization::UnicodeNormalization;
 use super::model::{FolderSpelling, SpellingNote};
 use crate::path_map::normalize;
 
+// ------------------------------------------------------------------ text
+
+/// What upstream's app trims off a name before it sends it (JavaScript's
+/// `String.prototype.trim`: its white space and line terminators): Unicode
+/// white space but U+0085, and U+FEFF. A playlist's name and a cue's
+/// comment are each refused with it at either end.
+pub(crate) fn trimmed_by_the_app(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
 // ------------------------------------------------------------------ keys
 
 /// A key as a pitch class and a mode: what two names are compared by.

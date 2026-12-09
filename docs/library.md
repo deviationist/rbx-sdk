@@ -952,7 +952,8 @@ for being one the edit does not know: the key names and the format rule are
 the edits' own code, and every colour id is one the colour edit accepts
 (`tests/edit_track.rs` and `tests/edit_add.rs` pin all three). A fourth,
 the My Tag catalog, gives a form its My Tags, and a track's artwork path and
-the artwork image check give it the artwork (*Artwork*, below). None needs
+the artwork image check give it the artwork (*Artwork*, below). A track's
+cue list and the cue check give a head its cues (*Cues*, below). None needs
 the feature `write` or an `AccessMode`; the reads on a `LibraryCopy` read
 the private copy (*The copy rule*), so they refuse the installed library as
 every read does.
@@ -1112,6 +1113,87 @@ decodes as upstream checks an embedded cover before it files one
 image's bytes and makes the 240 and 80 squares itself. The `image` crate is
 upstream's own line in `rbl-db`'s manifest, under `rekordbox`, so the build
 gains no package and the default build none of it.
+
+### Cues
+
+**A track's cues: `LibraryCopy::cues(track)`**, a list of cues
+(`Result<Vec<CueInfo>, LibraryError>`, `json-shape.md`, *Library*): its hot
+cues, memory cues and loops, as upstream's app lists them in its cue panels
+(`track_cues`, `src-tauri/src/commands.rs:3548` at `v1.11.0`), in upstream's
+index order (by position, then by `Kind`). `TrackDetails::cues` stays the
+counts. Each cue is upstream's index's (`rbl_index::Library::cues_of`: its
+id, position, end, kind, colours) with its comment
+(`rbl_db::details::cue_comments`) and its loop length in beats, read by the
+SDK from `BeatLoopSize` (no read of upstream's gives it), shown as stored:
+`(4 << 16) | 1` is `"4"`, `(1 << 16) | 2` is `"1/2"`, any other pair
+`"n/d"`, 0 or NULL none.
+
+| Field | From |
+|---|---|
+| `id` | `djmdCue.ID`, the address a cue edit takes; `""` for an id the index cannot read (not a number below 2^32), which the app lists with no controls (`dto.rs:312`) |
+| `kind`, `pad` | `memory` for `Kind` 0 and 4 (the MEMORY list), `hot` for any other; a hot cue's pad `A` to `P` (`Kind` 1 to 3, 5 to 17), none for a `Kind` that names no pad. A `Kind` stored as a real is truncated, as the index reads it |
+| `position_ms`, `end_ms` | `InMsec`; `OutMsec` when above 0 (a cue point stores -1 or NULL: no end) |
+| `active_loop` | `Kind` 4 |
+| `color`, `color_name`, `color_rgb` | a memory cue: `Color` 0 to 7, named `Pink`, `Red`, `Orange`, `Yellow`, `Green`, `Aqua`, `Blue`, `Purple` (the app's MEMORY menu, `src/lib/memoryCueColours.ts:31`), anything else none. A hot cue: `ColorTableIndex`, 0 none; its label `Color 1` to `Color 16` by its place in the app's picker (`src/views/player/CueColorMenu.tsx:10`), none for a value the picker does not offer; its `#RRGGBB` as upstream paints it (`rbl_anlz::cue_colour_drawn`), none for one it does not |
+| `comment` | `Comment`, `""` for none |
+
+The memory colour is the index's reading of `Color`, the same as the app's
+`memory_cue_colours` gives for every row that read takes; that read fails
+the whole list on a NULL or a non-integer `Color`, the index does not. No
+live track with that id (in its own decimal spelling) is `unknown_track`; a
+track with none has an empty list; a read that fails is `unreadable`.
+
+**The cue check: `LibraryCopy::check_cue_change(change)`**
+(`Result<CueCheck, LibraryError>`): what a cue edit would do with a
+`CueChange` on this copy, by the checks it makes before it writes, as a
+read, the same code, so a dry run and the edit cannot disagree. A change is
+`Add { track, pad, position_ms }`, `AddLoop { track, pad, in_ms, out_ms,
+beats }`, `Pad { cue, pad }`, `Color { cue, color }`, `Comment { cue,
+comment }`, `ActiveLoop { cue, on }` or `Delete { cue }`; `pad` is
+`CuePad::Memory` or `CuePad::Hot(letter)`, `beats` a `BeatLoop {
+numerator, denominator }`. There is no move of a cue's position: the app's
+interface never sends upstream's `move_cue` (decision 13). The answer is
+`WouldWrite` (the track, the cue for an edit by cue, the hot cues a pad
+move shifts, the Active Loop a new one clears, and `written_again` for a
+colour or comment the cue already shows, which upstream writes again),
+`Unchanged` (a pad move to the cue's own pad, which is not called; an
+Active Loop set to the state it has, which upstream writes nothing for),
+`Matches { cue }` (a memory add within 20 ms of an entry: that entry,
+nothing written), or `WouldRefuse { reason, message }`. A refusal is never
+an error; a read that fails is `unreadable`.
+
+The rules are upstream's app's, which live in its command layer
+(`src-tauri/src/cues.rs`) and interface (`src/views/player/`), not in
+upstream's crates, so the SDK restates each with its source; upstream's
+crate would write what each refuses. They run in this order: the arguments,
+then what must exist, then the app's rules in the app's order (the pad,
+then the 20 ms match, then the ten).
+
+| Rule | Reason | Source |
+|---|---|---|
+| A track id not in its own decimal spelling; a cue id not in its own decimal spelling, 0, or 2^32 and above (an id the index cannot read) | `not_found` | `rbl_index::Cue::id`; `dto.rs:312` |
+| A letter past `P` (any case is taken, upper-cased as `kind_of_letter` does) | `invalid_value` | `CueKind::number`, `cues.rs:44` |
+| A loop that does not end after it starts | `invalid_value` | upstream's `add_beat_loop` |
+| Beats other than `(n, 1)` (`n` from 1) or `(1, n)` (`n` from 2) | `invalid_value` | `beat_fraction`, `cues.rs:384` |
+| A colour in neither list (memory 0 to 7, hot the picker's sixteen), then against the cue's kind: a memory cue 0 to 7, a hot cue one of `49, 56, 60, 62, 1, 3, 9, 15, 18, 22, 26, 30, 32, 38, 41, 46` (0 included: none is `None`) | `invalid_value` | `CueColorMenu.tsx:10`, `:71`, `:85` (decision 14) |
+| A comment with a control character (C0, DEL) or white space the app's trim takes off at either end; empty clears | `invalid_value` | `Player.tsx:850`, `:870` |
+| No live track for an add; no live cue; a cue whose track is not live | `not_found` | `owner_of`, `cues.rs:283` |
+| A position (a loop: its end) past the track's `Length` (whole seconds) and one second, for rounding; no bound when `Length` is 0 | `invalid_value` | the app's deck sends a playhead inside the track |
+| A hot cue add on a pad that holds a live hot cue | `pad_taken` | `apply_recorded`, `cues.rs:241-258` |
+| A memory add within 20 ms of a live memory entry (a point a point, a loop a loop at both ends; the nearest, a tie by id) | `Matches` | `memory_addition`, `cues.rs:197`, `:260-276` (decision 12) |
+| A memory add with ten memory entries (`Kind` 0 and 4) | `memory_full` | the same |
+| A pad move of a memory cue, the Active Loop, a `Kind` with no pad | `wrong_kind` | upstream's `move_hot_cue` |
+| A pad move on a track where two live hot cues share a pad | `invalid_value` | upstream's shift would move both |
+| A pad move, a colour or an Active Loop of a cue whose `Kind` (an Active Loop: also `InMsec`, `OutMsec`) upstream reads as an integer and is not stored as one; a pad move on a track with such a hot cue | `invalid_value` | upstream's read would fail |
+| An Active Loop of a hot cue, or of a memory cue point (no end after its start) | `wrong_kind` | upstream's `set_active_loop` |
+
+The rows are read as the app reads them: the SDK's own read of the track's
+`djmdCue` rows, decoded as upstream's `CueRow::hot_kind` and
+`CueRow::memory_entry` decode them (upstream gives those rows only inside
+its writer, `Writer::cue_rows`; a unit test compares the two on rows stored
+oddly). The cue's track is read as `Writer::cue_owner` reads it.
+`tests/library_cues.rs` runs every rule on both sides of its limit, with
+the app's own cases (`cues.rs:600`, `:633`, `cue_hot_slots_tests.rs`).
 
 ## Analysis state
 

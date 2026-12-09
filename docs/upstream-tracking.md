@@ -224,6 +224,18 @@ branch stays for inspection and the log prints how to give up).
 After the bump PR merges, release and carry it on to the consumers per
 `docs/releasing.md`.
 
+### App rules the SDK restates
+
+Some rules the SDK applies are upstream's app's, not its crates', so no
+build or golden test sees them change: a person re-reads them at the new
+tag in the bump PR and carries any change over, with its tests. The cue
+check (`docs/library.md`, *Cues*): `src-tauri/src/cues.rs`
+(`memory_addition`, `apply_recorded`, `beat_fraction`, `CueKind`),
+`src/views/player/CueColorMenu.tsx` (the picker's `HOT` table, copied as
+`HOT_CUE_PICKER` in `crates/rbx-sdk/src/library/cues.rs`),
+`src/lib/memoryCueColours.ts` (the memory colours' names) and the comment
+field in `src/views/player/Player.tsx`.
+
 ### The toolchain file
 
 `rust-toolchain.toml` is the SDK's own file with upstream's channel. On a

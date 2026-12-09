@@ -16,11 +16,11 @@
 
 use rbx_sdk::library::{
     AnalysisState, ArtworkFormat, ArtworkImage, ArtworkImageReason, ArtworkImageRefusal,
-    ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck, LibraryInfo,
-    LibraryProvenance, LocalLookupFailure, LocalTrackOutcome, LookupFailure, MyTag, MyTagCategory,
-    MyTagRef, PairReport, PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef,
-    RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary,
-    UnmappedPrefix, WriteChecks,
+    ColorChoice, CueInfo, CueInfoKind, CueSummary, FileCounts, FileExample, Holder, InUse,
+    LibraryCheck, LibraryInfo, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome,
+    LookupFailure, MyTag, MyTagCategory, MyTagRef, PairReport, PathReport, PathState, PlaylistKind,
+    PlaylistNode, PlaylistRef, RunningApp, SharedLocalPath, TrackDetails, TrackOutcome, TrackPage,
+    TrackPath, TrackSummary, UnmappedPrefix, WriteChecks,
 };
 use rbx_sdk::tags::AudioFormat;
 use rbx_sdk::{ErrorInfo, ErrorKind, LibraryError, LIBRARY_SCHEMA_VERSION};
@@ -563,6 +563,47 @@ fn node(
     }
 }
 
+/// A track's cue list: a memory cue point with a colour, a hot cue with a
+/// picker colour and a comment, the Active Loop with its beats, and a cue
+/// whose id the index cannot read.
+fn cue_list() -> Vec<CueInfo> {
+    let cue = |id: &str, kind, pad, position_ms| CueInfo {
+        schema_version: V,
+        id: String::from(id),
+        kind,
+        pad,
+        position_ms,
+        end_ms: None,
+        active_loop: false,
+        beats: None,
+        color: None,
+        color_name: None,
+        color_rgb: None,
+        comment: String::new(),
+    };
+    vec![
+        CueInfo {
+            color: Some(3),
+            color_name: Some("Yellow".into()),
+            ..cue("4702", CueInfoKind::Memory, None, 500)
+        },
+        CueInfo {
+            color: Some(22),
+            color_name: Some("Color 10".into()),
+            color_rgb: Some("#28E214".into()),
+            comment: "Drop".into(),
+            ..cue("4711", CueInfoKind::Hot, Some('C'), 8000)
+        },
+        CueInfo {
+            end_ms: Some(41_875),
+            active_loop: true,
+            beats: Some("4".into()),
+            ..cue("4720", CueInfoKind::Memory, None, 40_000)
+        },
+        cue("", CueInfoKind::Memory, None, 60_000),
+    ]
+}
+
 fn built() -> Value {
     let info = LibraryInfo {
         schema_version: V,
@@ -766,6 +807,13 @@ fn built() -> Value {
         colors
     );
     out.insert("colors".into(), value);
+    let cues = cue_list();
+    let value = serde_json::to_value(&cues).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Vec<CueInfo>>(value.clone()).unwrap(),
+        cues
+    );
+    out.insert("cues".into(), value);
     let catalog = my_tag_catalog();
     let value = serde_json::to_value(&catalog).unwrap();
     assert_eq!(
@@ -1273,4 +1321,40 @@ fn playlist_kinds_have_their_json_names() {
     .map(|k| serde_json::to_value(k).unwrap())
     .collect();
     assert_eq!(kinds, ["folder", "playlist", "smart"]);
+}
+
+/// Every field of a cue is present, `null` when empty; the kinds have their
+/// JSON names.
+#[test]
+fn cue_fields_are_always_present() {
+    let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let all = [
+        "active_loop",
+        "beats",
+        "color",
+        "color_name",
+        "color_rgb",
+        "comment",
+        "end_ms",
+        "id",
+        "kind",
+        "pad",
+        "position_ms",
+        "schema_version",
+    ];
+    let cues = serde_json::to_value(cue_list()).unwrap();
+    for cue in cues.as_array().unwrap() {
+        assert_eq!(keys(cue), all);
+    }
+    let bare = &cues[3];
+    for key in ["beats", "color", "color_name", "color_rgb", "end_ms", "pad"] {
+        assert!(bare[key].is_null(), "{key}");
+    }
+    assert_eq!(bare["id"], "");
+    assert_eq!(bare["comment"], "");
+    assert_eq!(cues[1]["pad"], "C");
+    for (kind, name) in [(CueInfoKind::Memory, "memory"), (CueInfoKind::Hot, "hot")] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), Value::from(name));
+        assert_eq!(kind.as_str(), name);
+    }
 }

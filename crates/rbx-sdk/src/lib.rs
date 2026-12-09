@@ -15,7 +15,9 @@
 //! (`share_check`) checks a copy's share folder as a write into it does.
 //! For an edit form and a file picker it lists what the edits accept: the
 //! key names and colours of a library copy, and whether an add imports a
-//! file's format (`is_importable`).
+//! file's format (`is_importable`). A copy also lists a track's cues
+//! (`LibraryCopy::cues`) and checks a cue change as a cue edit would
+//! (`LibraryCopy::check_cue_change`), reads only.
 //! Everything that can write sits behind a second feature, `write` (off by
 //! default, not implied by `rekordbox`), and every write call also needs
 //! [`AccessMode::ReadWrite`] in its options: see `docs/access.md`.
@@ -95,6 +97,10 @@ pub use library::{
     EditField, EditOutcome, EditRefusal, EditRefusalReason, EditTrackOptions, Edited, FieldEdit,
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     WrittenFile,
+};
+#[cfg(feature = "rekordbox")]
+pub use library::{
+    BeatLoop, CueChange, CueCheck, CueInfo, CueInfoKind, CueOp, CuePad, CueRefusalReason, PadShift,
 };
 #[cfg(feature = "rekordbox")]
 pub use library::{

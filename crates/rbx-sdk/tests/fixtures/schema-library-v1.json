@@ -258,6 +258,64 @@
       "name": "Late Night"
     }
   ],
+  "cues": [
+    {
+      "active_loop": false,
+      "beats": null,
+      "color": 3,
+      "color_name": "Yellow",
+      "color_rgb": null,
+      "comment": "",
+      "end_ms": null,
+      "id": "4702",
+      "kind": "memory",
+      "pad": null,
+      "position_ms": 500,
+      "schema_version": 1
+    },
+    {
+      "active_loop": false,
+      "beats": null,
+      "color": 22,
+      "color_name": "Color 10",
+      "color_rgb": "#28E214",
+      "comment": "Drop",
+      "end_ms": null,
+      "id": "4711",
+      "kind": "hot",
+      "pad": "C",
+      "position_ms": 8000,
+      "schema_version": 1
+    },
+    {
+      "active_loop": true,
+      "beats": "4",
+      "color": null,
+      "color_name": null,
+      "color_rgb": null,
+      "comment": "",
+      "end_ms": 41875,
+      "id": "4720",
+      "kind": "memory",
+      "pad": null,
+      "position_ms": 40000,
+      "schema_version": 1
+    },
+    {
+      "active_loop": false,
+      "beats": null,
+      "color": null,
+      "color_name": null,
+      "color_rgb": null,
+      "comment": "",
+      "end_ms": null,
+      "id": "",
+      "kind": "memory",
+      "pad": null,
+      "position_ms": 60000,
+      "schema_version": 1
+    }
+  ],
   "details": {
     "album": "Album",
     "album_artist": "Album Artist",

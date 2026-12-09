@@ -53,6 +53,7 @@ use super::model::{
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
     PlaylistRefusalReason, PlaylistValue,
 };
+use super::names::trimmed_by_the_app;
 use super::read::{self, EntryMarks, EntryRow, NodeRow};
 use super::target::{self, folder_of, sidecar_names, Checks, READ_ONLY_MESSAGE};
 use crate::access::AccessMode;
@@ -364,13 +365,6 @@ fn check_input(change: &PlaylistChange) -> Result<(), Stop> {
         ));
     }
     name.map_or(Ok(()), |name| check_name(name))
-}
-
-/// What upstream's app trims off a name before it sends it (JavaScript's
-/// `String.prototype.trim`: its white space and line terminators): Unicode
-/// white space but U+0085, and U+FEFF.
-fn trimmed_by_the_app(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
 /// A name upstream's app sends, for a create or a rename: not empty (its

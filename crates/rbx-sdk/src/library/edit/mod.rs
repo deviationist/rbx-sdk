@@ -52,6 +52,7 @@ pub use model::{
     FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, TableDump,
     WrittenFile,
 };
+pub use model::{BeatLoop, CueChange, CueCheck, CueOp, CuePad, CueRefusalReason, PadShift};
 pub use model::{
     DeletedPlaylist, EditPlaylistOptions, EditedPlaylist, NewPlaylistKind, PlaylistChange,
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
@@ -63,6 +64,7 @@ pub use model::{
 };
 #[cfg(feature = "write")]
 pub use my_tags::edit_my_tags;
+pub(crate) use names::trimmed_by_the_app;
 #[cfg(feature = "write")]
 pub use playlist::edit_playlist;
 #[cfg(feature = "write")]

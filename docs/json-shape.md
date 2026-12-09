@@ -310,6 +310,7 @@ are in `library.md`.
 | My Tag category | `schema_version`, `id` (as stored), `name` (as stored; `""` for none), `tags` (My Tags, in their order; `[]` for none). `LibraryCopy::my_tags` gives a list of them, in their order |
 | My Tag | `id` (as stored: what names the tag), `name` (as stored; `""` for none). Two tags can share a name, also in one category |
 | artwork image | `schema_version`, `path` (as given), `format` (`jpeg` \| `png`), `size` (bytes), `mtime_ns` (the file's modification time when read, nanoseconds since the Unix epoch, negative before it), `sha256` (64 lowercase hex digits), `width`, `height` (pixels). `check_artwork_image` gives it for an image it takes |
+| cue | `schema_version`, `id` (`djmdCue.ID`; `""` for one the index cannot read), `kind` (`memory` \| `hot`; the set may grow), `pad` (`"A"` to `"P"`; `null` for a memory cue and a `Kind` with no pad), `position_ms`, `end_ms` (a loop's end; `null` for a cue point), `active_loop` (boolean), `beats` (`"4"`, `"1/2"`, as stored; `null` for none), `color` (as stored: memory 0 to 7, hot `ColorTableIndex`; `null` for none), `color_name` (memory `Pink` … `Purple`, hot `Color 1` … `Color 16`; `null` for none or a hot colour the picker does not offer), `color_rgb` (a hot colour as upstream paints it, `#RRGGBB`; `null` for none and for a memory cue), `comment` (`""` for none). `LibraryCopy::cues` gives a list of them, in upstream's index order (`library.md`, *Cues*) |
 | artwork image refusal | `reason` (`not_absolute` \| `not_jpeg_or_png` \| `not_a_file` \| `too_large` \| `wrong_signature` \| `undecodable` \| `unreadable`; the set may grow), `message`. `check_artwork_image` gives it for an image it refuses (`library.md`, *Artwork*) |
 
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
@@ -318,7 +319,7 @@ absent, with two exceptions: `track_ids` (there only when asked for) and
 `mapped` is absent rather than `null` so that output without a path map
 has the keys SDK `0.2.0` wrote, plus `color_id` and, on the details,
 `my_tags` and `artwork_path` (added since). All are optional fields, so the
-version stays 1.
+version stays 1. The cue is a new type of the surface, additive too.
 Smart-playlist members depend on today's date.
 
 ```json
@@ -346,6 +347,18 @@ The artwork image check, an image it takes and one it refuses:
   "width": 300, "height": 100 }
 { "reason": "wrong_signature",
   "message": "/srv/covers/click.jpg is named as a JPEG but does not start as one" }
+```
+
+A track's cues: a hot cue with a picker colour and a comment, and the
+Active Loop with its beats:
+
+```json
+[{ "schema_version": 1, "id": "4711", "kind": "hot", "pad": "C", "position_ms": 8000,
+   "end_ms": null, "active_loop": false, "beats": null, "color": 22,
+   "color_name": "Color 10", "color_rgb": "#28E214", "comment": "Drop" },
+ { "schema_version": 1, "id": "4720", "kind": "memory", "pad": null, "position_ms": 40000,
+   "end_ms": 41875, "active_loop": true, "beats": "4", "color": null,
+   "color_name": null, "color_rgb": null, "comment": "" }]
 ```
 
 The My Tag catalog, one category with two tags of one name:
