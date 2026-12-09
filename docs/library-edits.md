@@ -1713,15 +1713,22 @@ refusal comes before it. From step 7 on, a failure is `failed` with
 new row (its `add_cue`), then, in a second transaction, the loop's end and
 beat length. A failure in the second (an error, or a panic in the call)
 leaves a live cue with no end: on a hot pad a hot cue point, in the MEMORY
-list a memory cue point. The edit then reads the track's cue rows again in
-the same session and compares them with step 6's: the row that was not
-there is the one the first transaction wrote. The outcome is `failed`,
-`library_changed: true`, with `partial_cue` naming that cue's id and the
-message saying so ("the loop's start was written as cue 4711 on pad C,
-with no end: the add is partial"), as a create at an index names the node
-it left (*Playlists*). The cue is never guessed: no new row, or a read that
-fails, gives no `partial_cue`, and the message says which. Discard the
-copy. Upstream's own refusals of a loop add (an end at or before the
+list a memory cue point. The edit then reads the track's cue rows and the
+update counter again in the same session and compares the rows with step
+6's. A new row is taken for the loop's start only when it has the shape of
+the row upstream's first transaction writes and its second did not finish:
+the track's `ContentID`, the `Kind` and `InMsec` asked, `OutMsec` and
+`BeatLoopSize` NULL, live, `created_at` equal to `updated_at`, and the
+update number step 6 foresaw as its `rb_local_usn`, with the counter at
+it. The outcome is then `failed`, `library_changed: true`, with
+`partial_cue` naming that cue's id and the message saying so ("the loop's
+start was written as cue 4711 on pad C, with no end: the add is partial"),
+as a create at an index names the node it left (*Playlists*). Any other
+new row (another program's, written while the write checks were
+overridden) is listed in the message as a new row not known to be the
+loop's start, and gives no `partial_cue`; so do no new row (the first
+transaction failed: "holds no new cue") and a read that fails, each said
+in the message. Discard the copy. Upstream's own refusals of a loop add (an end at or before the
 start, a beat length with a zero half; then `add_cue`'s) come before its
 first transaction; the edit refuses each first anyway.
 

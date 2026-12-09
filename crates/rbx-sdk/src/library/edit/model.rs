@@ -1978,10 +1978,12 @@ pub struct CueFailure {
     pub library_changed: bool,
     /// A loop add whose start was written and whose end was not: the id of
     /// the cue it left, a cue point with no end (on the pad asked, or in
-    /// the MEMORY list), as the same session read it after the failure.
+    /// the MEMORY list), as the same session read it after the failure:
+    /// a new row shaped as upstream's first transaction writes the start,
+    /// with the update number the edit foresaw and the counter at it.
     /// Upstream's `add_beat_loop` is two transactions, the start, then the
     /// end; the second failed. Absent for every other failure, and when no
-    /// such cue was found.
+    /// such row was found (another program's new row is never named).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial_cue: Option<String>,
 }

@@ -439,9 +439,9 @@ fn a_loop_add_writes_the_row_upstreams_two_transactions_write() {
 
 /// What a loop add refuses before anything is written, the copy's bytes
 /// as they were: an end at or before the start, a beat length upstream's
-/// app does not make (`(3, 2)`, a zero half, `(1, 1)` and `(2, 2)` are
-/// not its pairs either), a start past the track's end (an end past it is
-/// taken), a hot loop on a taken pad, a track that is not there. A loop
+/// app does not make (`(3, 2)`, a zero half, and `(2, 2)`, which is one
+/// beat but not as the app writes it: `beat_fraction(1.0)` is `(1, 1)`), a
+/// start past the track's end (an end past it is taken), a hot loop on a taken pad, a track that is not there. A loop
 /// whose end comes before its start is refused whatever the track.
 #[test]
 fn a_loop_add_refuses_what_upstreams_app_never_sends() {
@@ -625,6 +625,36 @@ fn a_loop_whose_end_fails_names_the_cue_it_left() {
         );
         assert_eq!(info.pad, change_pad_letter(change_pad));
     }
+}
+
+/// A loop add whose **first** transaction fails (a trigger aborts the
+/// start's insert): nothing was written, so the failure names no cue
+/// (`partial_cue` absent) and says the copy holds no new cue; the rows and
+/// the counter as they were.
+#[test]
+fn a_loop_whose_start_fails_names_no_cue() {
+    let lib = fixture();
+    raw_sql(
+        &lib,
+        "CREATE TRIGGER no_start BEFORE INSERT ON djmdCue \
+         BEGIN SELECT RAISE(ABORT, 'the start refused'); END;",
+    );
+    let before = cue_rows(&lib);
+    let count = counter(&lib);
+    let change = add_loop(BARE, CuePad::Hot('C'), 30_000, 31_875, Some((4, 1)));
+    let f = cue_failed(edit_cue(&lib.master, &change, &cue_granted()));
+    assert!(f.library_changed);
+    assert_eq!(f.partial_cue, None);
+    assert!(
+        f.error.message.contains("the start refused")
+            && f.error
+                .message
+                .contains("the copy holds no new cue of track 10003"),
+        "{}",
+        f.error.message
+    );
+    assert_eq!(cue_rows(&lib), before);
+    assert_eq!(counter(&lib), count);
 }
 
 fn change_pad_letter(pad: CuePad) -> Option<char> {

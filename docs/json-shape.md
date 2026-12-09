@@ -927,7 +927,7 @@ One per `edit_cue` call; `status` is `edited`, `refused` or `failed`, and
 |---|---|
 | `edited` | below |
 | `refused` | `schema_version`, `op`, `track` (an add's, as given) or `cue` (an edit's, as given), `reason`, `message` |
-| `failed` | `schema_version`, `op`, `track` or `cue` (as for `refused`), `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy; never for a change not called, a match or a pad move to the cue's own pad), `partial_cue` (string, absent: a loop add whose start was written and whose end was not, the id of the cue it left with no end, as the same session read it after the failure; the message says so too). Any `failed` stops a run of edits on the copy |
+| `failed` | `schema_version`, `op`, `track` or `cue` (as for `refused`), `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy; never for a change not called, a match or a pad move to the cue's own pad), `partial_cue` (string, absent: a loop add whose start was written and whose end was not, the id of the cue it left with no end, as the same session read it after the failure: a new row shaped as upstream's start, with the update number the edit foresaw; another new row is never named, only listed in the message; the message says so too). Any `failed` stops a run of edits on the copy |
 
 `reason` is one of `read_only_mode`, `not_at_rest`, `target_unsafe`,
 `app_running`, `not_found`, `invalid_value`, `wrong_kind`, `pad_taken`,

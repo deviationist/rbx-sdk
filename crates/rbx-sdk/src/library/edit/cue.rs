@@ -23,8 +23,9 @@
 //! loop's start (`add_cue`'s row, committed), then its end (`OutMsec`,
 //! `BeatLoopSize`, a second update number). A failure in the second leaves
 //! a cue with no end: the same session reads the track's rows again and the
-//! failure names the cue it finds (`partial_cue`), as a create at an index
-//! names the node it left (`edit_playlist`). A memory add within 20 ms of a
+//! failure names the new row shaped as that start, with the update number
+//! foreseen (`partial_cue`), as a create at an index names the node it left
+//! (`edit_playlist`); another new row is listed, never named. A memory add within 20 ms of a
 //! MEMORY entry is not called (the app's `apply_recorded` answers it with
 //! the entry). A pad move to the cue's own pad is not called either: the
 //! app's `apply` would call `move_hot_cue` for it (upstream answers one row
@@ -528,18 +529,31 @@ fn nothing_written(
         && matches!(read::update_counter(lib), Ok(now) if now == counter)
 }
 
+/// What step 6 read of the track in the writer's session, which step 7
+/// compares with after a failure.
+#[derive(Debug, Clone, Copy)]
+struct Before<'a> {
+    track: &'a str,
+    /// The track's `djmdCue` rows, every column as stored, by `rowid`.
+    rows: &'a BTreeMap<i64, TypedRow>,
+    /// The update counter.
+    counter: Option<i64>,
+    /// The update number upstream's next write takes (its `next_usn`).
+    next_usn: Option<i64>,
+}
+
 /// Step 7: upstream's call for the change. Gives the cue, upstream's count
 /// of the rows it wrote and the update number it gave them. Its refusals
 /// the SDK tells apart ([`upstream_refusal`]) are `refused` when the same
 /// session reads that nothing was written; any other error is `failed`,
 /// with `library_changed: true`.
-fn call(
-    writer: &mut Writer,
-    change: &CueChange,
-    track: &str,
-    rows_before: &BTreeMap<i64, TypedRow>,
-    counter: Option<i64>,
-) -> Result<Done, Stop> {
+fn call(writer: &mut Writer, change: &CueChange, before: Before<'_>) -> Result<Done, Stop> {
+    let Before {
+        track,
+        rows: rows_before,
+        counter,
+        ..
+    } = before;
     let changed = |c: rbl_db::write::Changed, cue: &str| Done {
         cue: cue.to_string(),
         called: true,
@@ -607,7 +621,7 @@ fn call(
             let result = guard(what, || writer.delete_cue(cue)).map(|r| r.map(|c| changed(c, cue)));
             (what, result)
         }
-        CueChange::AddLoop { .. } => return add_loop(writer, change, track, rows_before, counter),
+        CueChange::AddLoop { .. } => return add_loop(writer, change, before),
     };
     match result.map_err(|e| fail_library(&e, true))? {
         Ok(done) => Ok(done),
@@ -630,13 +644,8 @@ fn call(
 /// end (`OutMsec`, `BeatLoopSize`, a second update number). When the call
 /// fails, or panics, the same session looks at what it left
 /// ([`loop_failed`]).
-fn add_loop(
-    writer: &mut Writer,
-    change: &CueChange,
-    track: &str,
-    rows_before: &BTreeMap<i64, TypedRow>,
-    counter: Option<i64>,
-) -> Result<Done, Stop> {
+fn add_loop(writer: &mut Writer, change: &CueChange, before: Before<'_>) -> Result<Done, Stop> {
+    let track = before.track;
     let CueChange::AddLoop {
         pad,
         in_ms,
@@ -679,18 +688,53 @@ fn add_loop(
         change,
         &failure,
         what,
-        track,
-        rows_before,
-        counter,
+        before,
     ))
+}
+
+/// Whether `row`, new since step 6, is the loop's start as upstream's first
+/// transaction writes it (`add_cue`, `write.rs:3212`) and its second has not
+/// touched it: the track's, the `Kind` and start asked, no end and no beat
+/// length, live, one stamp for `created_at` and `updated_at`, and the update
+/// number step 6 foresaw, which the update counter (`counter_now`, read
+/// again) holds. A row another program wrote meanwhile (with the write
+/// checks overridden) has its own update number, so it is not taken for
+/// the loop's start.
+fn is_loop_start(
+    row: &TypedRow,
+    change: &CueChange,
+    before: Before<'_>,
+    counter_now: Option<i64>,
+) -> bool {
+    let CueChange::AddLoop { pad, in_ms, .. } = change else {
+        return false;
+    };
+    let (Some(kind), Some(usn)) = (kind_of(*pad), before.next_usn) else {
+        return false;
+    };
+    let stamp = value(row, "created_at");
+    value(row, "ID").is_some_and(|id| id.starts_with("text:"))
+        && value(row, "ContentID") == Some(text(before.track).as_str())
+        && value(row, "Kind") == Some(integer(i64::from(kind)).as_str())
+        && value(row, "InMsec") == Some(integer(i64::from(*in_ms)).as_str())
+        && value(row, "OutMsec").is_none()
+        && value(row, "BeatLoopSize").is_none()
+        && value(row, "rb_local_deleted") == Some("integer:0")
+        && stamp.is_some_and(|s| s.starts_with("text:"))
+        && value(row, "updated_at") == stamp
+        && value(row, "rb_local_usn") == Some(integer(usn).as_str())
+        && counter_now == Some(usn)
 }
 
 /// What a loop add that failed (upstream's error, or a panic in its call)
 /// left, read in the same session: the track's cue rows again, compared
-/// with step 6's (every row, deleted ones too). A row that was not there is
-/// the one upstream's first transaction wrote, the loop's start, whose end
-/// the second did not write: the failure names it (`partial_cue`), never a
-/// guessed id. Upstream's own refusals come before its first transaction:
+/// with step 6's (every row, deleted ones too), and the update counter. A
+/// new row is named as the loop's start (`partial_cue`) only when it has
+/// the shape of the row upstream's first transaction writes and its second
+/// did not finish ([`is_loop_start`]), the counter at its update number;
+/// any other new row (another program's, with the write checks overridden)
+/// is listed in the message as not known to be the loop's start, never
+/// named. Upstream's own refusals come before its first transaction:
 /// `refused` only when the track's rows and the update counter read as
 /// they were ([`nothing_written`]).
 fn loop_failed(
@@ -698,10 +742,14 @@ fn loop_failed(
     change: &CueChange,
     failure: &Result<rbl_db::DbError, LibraryError>,
     what: &str,
-    track: &str,
-    rows_before: &BTreeMap<i64, TypedRow>,
-    counter: Option<i64>,
+    before: Before<'_>,
 ) -> Stop {
+    let Before {
+        track,
+        rows: rows_before,
+        counter,
+        ..
+    } = before;
     if let Ok(rbl_db::DbError::WriteRefused(message)) = failure {
         if let Some(reason) = upstream_refusal(change, message) {
             if nothing_written(lib, track, rows_before, counter) {
@@ -724,63 +772,63 @@ fn loop_failed(
         _ => "in the MEMORY list".to_string(),
     };
     let now = read::cue_rows(lib, track);
-    let made: Option<Vec<&TypedRow>> = now.as_ref().ok().map(|rows| {
-        rows.iter()
-            .filter(|(rowid, _)| !rows_before.contains_key(*rowid))
-            .map(|(_, row)| row)
-            .collect()
-    });
-    let id = |row: &TypedRow| {
-        value(row, "ID")
-            .and_then(|v| v.strip_prefix("text:"))
-            .map(ToString::to_string)
-    };
-    let (message, partial_cue) = match (&now, made.as_deref()) {
-        (Err(read), _) => (
+    let counter_now = read::update_counter(lib).ok().flatten();
+    let (message, partial_cue) = match &now {
+        Err(read) => (
             format!(
                 "{base}; whether the copy holds the loop's start is not known (reading track \
                  {track}'s cue rows: {read})"
             ),
             None,
         ),
-        (Ok(_), Some([row])) => match id(row) {
-            Some(cue) => {
-                let end = if value(row, "OutMsec").is_none() {
-                    ", with no end"
-                } else {
-                    ""
-                };
-                (
+        Ok(rows) => {
+            let (starts, others): (Vec<&TypedRow>, Vec<&TypedRow>) = rows
+                .iter()
+                .filter(|(rowid, _)| !rows_before.contains_key(*rowid))
+                .map(|(_, row)| row)
+                .partition(|row| is_loop_start(row, change, before, counter_now));
+            let unknown = (!others.is_empty()).then(|| {
+                format!(
+                    "{} new cue row{} of track {track} ({}) not known to be the loop's start",
+                    others.len(),
+                    if others.len() == 1 { "" } else { "s" },
+                    others
+                        .iter()
+                        .map(|row| id_of(row))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
+            let start = match starts.as_slice() {
+                [row] => value(row, "ID")
+                    .and_then(|v| v.strip_prefix("text:"))
+                    .map(ToString::to_string),
+                _ => None,
+            };
+            match (start, unknown) {
+                (Some(cue), unknown) => (
                     format!(
-                        "{base}; the loop's start was written as cue {cue} {place}{end}: the add \
-                         is partial"
+                        "{base}; the loop's start was written as cue {cue} {place}, with no end: \
+                         the add is partial{}",
+                        unknown.map_or_else(String::new, |u| format!("; the copy also holds {u}"))
                     ),
                     Some(cue),
-                )
-            }
-            None => (
-                format!(
-                    "{base}; the copy holds a new cue row of track {track} {}: the add is partial",
-                    id_of(row)
                 ),
-                None,
-            ),
-        },
-        (Ok(_), Some(rows)) if !rows.is_empty() => (
-            format!(
-                "{base}; the copy holds {} new cue rows of track {track} ({}): the add is partial",
-                rows.len(),
-                rows.iter()
-                    .map(|row| id_of(row))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            None,
-        ),
-        (Ok(_), _) => (
-            format!("{base}; the copy holds no new cue of track {track}"),
-            None,
-        ),
+                (None, Some(unknown)) => (format!("{base}; the copy holds {unknown}"), None),
+                (None, None) if starts.is_empty() => (
+                    format!("{base}; the copy holds no new cue of track {track}"),
+                    None,
+                ),
+                (None, None) => (
+                    format!(
+                        "{base}; the copy holds {} new cue rows of track {track} shaped as the \
+                         loop's start, not one: none is named",
+                        starts.len()
+                    ),
+                    None,
+                ),
+            }
+        }
     };
     let kind = match failure {
         Ok(e) => db_error_kind(e),
@@ -845,7 +893,16 @@ fn write(
             rows: 0,
             usn: None,
         },
-        _ => call(&mut writer, change, &track, &rows_before, counter)?,
+        _ => call(
+            &mut writer,
+            change,
+            Before {
+                track: &track,
+                rows: &rows_before,
+                counter,
+                next_usn,
+            },
+        )?,
     };
 
     // Step 8.
@@ -1095,15 +1152,19 @@ fn check_added(
             )))
         }
     }
+    // A loop's second stamp is not before its first.
     let stamped = [&stamp, &updated]
         .iter()
-        .all(|s| s.as_deref().is_some_and(|s| s.starts_with("text:")));
+        .all(|s| s.as_deref().is_some_and(|s| s.starts_with("text:")))
+        && updated >= stamp;
     let (named, differ) = differences(row, &want);
     if !stamped || !named || !differ.is_empty() {
         return Err(broken(format!(
             "the new cue {cue} is not the row upstream's add writes: {}",
             if differ.is_empty() {
-                "a column it names is missing, or its stamp is not text".to_string()
+                "a column it names is missing, or a stamp is not text (or a loop's second is \
+                 before its first)"
+                    .to_string()
             } else {
                 differ.join(", ")
             }
@@ -1712,6 +1773,108 @@ mod tests {
         });
         let value = serde_json::to_value(&none).unwrap();
         assert!(value.get("partial_cue").is_none(), "{value}");
+    }
+
+    /// A loop add that failed names a new row as its start only when the row
+    /// has the shape upstream's first transaction writes, with the update
+    /// number step 6 foresaw and the counter at it. Another program's row on
+    /// the track (rekordbox's, say, with the write checks overridden, when
+    /// the SDK's own first transaction failed on the lock) is listed, never
+    /// named.
+    #[test]
+    fn a_failed_loop_names_only_its_own_start() {
+        use crate::testing::{fixture_library, fixture_sql, LibrarySpec, FIXTURE_PASSPHRASE};
+        use std::fmt::Write as _;
+        let options = LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..LibraryOptions::default()
+        };
+        let change = CueChange::AddLoop {
+            track: "10003".into(),
+            pad: CuePad::Hot('c'),
+            in_ms: 30_000,
+            out_ms: 31_875,
+            beats: None,
+        };
+        let failure: Result<rbl_db::DbError, LibraryError> =
+            Ok(rbl_db::DbError::Schema("database is locked".into()));
+        let insert = |master: &Path, id: &str, usn: i64, counter: Option<i64>| {
+            let stamp = "'2026-01-01 00:00:00.000 +00:00'";
+            let mut sql = format!(
+                "INSERT INTO djmdCue (ID, ContentID, InMsec, InFrame, InMpegFrame, InMpegAbs, \
+                 Kind, Color, ColorTableIndex, ActiveLoop, Comment, ContentUUID, UUID, \
+                 rb_data_status, rb_local_data_status, rb_local_deleted, rb_local_synced, \
+                 rb_local_usn, created_at, updated_at) VALUES ('{id}', '10003', 30000, 0, 0, \
+                 0, 3, -1, 0, 0, '', 'u', 'v', 0, 0, 0, 0, {usn}, {stamp}, {stamp});"
+            );
+            if let Some(counter) = counter {
+                write!(
+                    sql,
+                    "UPDATE agentRegistry SET int_1 = {counter} \
+                     WHERE registry_id = 'localUpdateCount';"
+                )
+                .unwrap();
+            }
+            fixture_sql(master, &sql).unwrap();
+        };
+        // (the row's update number from the one foreseen, the counter set to
+        // it, whether it is named)
+        for (offset, counter_set, named) in [
+            (0, true, true),
+            (0, false, false),
+            (7, false, false),
+            (7, true, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+            let copy = LibraryCopy::open(&master, &options).unwrap();
+            let rows = read::cue_rows(&copy.db, "10003").unwrap();
+            let counter = read::update_counter(&copy.db).unwrap();
+            let next = read::next_update_number(&copy.db).unwrap().unwrap();
+            drop(copy);
+            let usn = next + offset;
+            insert(&master, "4711", usn, counter_set.then_some(usn));
+            let copy = LibraryCopy::open(&master, &options).unwrap();
+            let before = Before {
+                track: "10003",
+                rows: &rows,
+                counter,
+                next_usn: Some(next),
+            };
+            let Stop::Failed {
+                error,
+                library_changed,
+                partial_cue,
+            } = loop_failed(&copy.db, &change, &failure, "adding the loop", before)
+            else {
+                panic!("not a failure");
+            };
+            assert!(library_changed);
+            assert!(
+                error.message.contains("database is locked"),
+                "{}",
+                error.message
+            );
+            if named {
+                assert_eq!(partial_cue.as_deref(), Some("4711"));
+                assert!(
+                    error
+                        .message
+                        .contains("the loop's start was written as cue 4711 on pad C, with no end"),
+                    "{}",
+                    error.message
+                );
+            } else {
+                assert_eq!(partial_cue, None, "{offset} {counter_set}");
+                assert!(
+                    error.message.contains(
+                        "1 new cue row of track 10003 (4711) not known to be the loop's start"
+                    ),
+                    "{}",
+                    error.message
+                );
+            }
+        }
     }
 
     /// A loop's two update numbers: the second one above the first; none
