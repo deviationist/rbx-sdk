@@ -1157,7 +1157,8 @@ interface never sends upstream's `move_cue` (decision 13). The answer is
 move shifts, the Active Loop a new one clears, and `written_again` for a
 colour or comment the cue already stores as upstream writes it, which it
 writes again; a colour of none is written as 255 on a memory cue and 0 on a
-hot cue, so a NULL, -1 or out-of-range value with none asked is a change),
+hot cue, so a NULL, -1 or out-of-range value with none asked is a change,
+as is an empty comment on a NULL `Comment`, which upstream writes as `''`),
 `Unchanged` (a pad move to the cue's own pad, which is not called; an
 Active Loop set to the state it has, which upstream writes nothing for),
 `Matches { cue }` (a memory add within 20 ms of an entry: that entry,
@@ -1193,6 +1194,7 @@ then the 20 ms match, then the ten).
 | A pad move of a memory cue, the Active Loop, a `Kind` with no pad | `wrong_kind` | upstream's `move_hot_cue` |
 | A pad move, a colour or an Active Loop of a cue whose `Kind` (an Active Loop: also `InMsec`, `OutMsec`) upstream reads as an integer and is not stored as one; a pad move on a track with such a hot cue | `invalid_value` | upstream's read would fail |
 | An Active Loop of a hot cue, or of a memory cue point (no end after its start) | `wrong_kind` | upstream's `set_active_loop` |
+| A change upstream's call would write (`WouldWrite`) on a library whose update counter row is missing or doubled, or whose counter, or highest `rb_local_usn` of one of the tables upstream's update number counts (`USN_TABLES`), is not stored as an integer, or whose counter is at its highest. Named in the message | `invalid_value` | upstream's `next_usn` (`write.rs:7027`) and `set_counter`, which fail there before the call writes |
 
 A pad move on a track where two live hot cues share a pad (a library the
 app keeps as it is, `cue_hot_slots_tests.rs:283`) is taken, as the app's

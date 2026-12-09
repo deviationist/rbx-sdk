@@ -1230,10 +1230,9 @@ pub(crate) fn other_cues(lib: &rbl_db::Library, track: &str) -> Result<OtherCues
 }
 
 /// The tables whose highest `rb_local_usn` upstream's update number is
-/// above: its `USN_TABLES` (`crates/rbl-db/src/write.rs:102` at `v1.11.0`).
-/// `djmdCue` is not one of them.
-#[cfg_attr(not(feature = "write"), allow(dead_code))]
-const USN_TABLES: [&str; 5] = [
+/// above: its `USN_TABLES` (`crates/rbl-db/src/write.rs:102` at `v1.11.0`,
+/// pinned against upstream's source). `djmdCue` is not one of them.
+pub(crate) const USN_TABLES: [&str; 5] = [
     "djmdMixerParam",
     "djmdContent",
     "djmdPlaylist",
@@ -1245,20 +1244,15 @@ const USN_TABLES: [&str; 5] = [
 /// (`write.rs:7027`) finds it, on any connection to the library: one past
 /// the highest of the update counter (NULL as 0) and each of its
 /// `USN_TABLES`' highest `rb_local_usn` (a table that is not there passes,
-/// one with none is 0). `None` where upstream's read would fail (no
-/// counter row, a value that is not stored as an integer): its call fails
-/// too, before it writes.
-#[cfg_attr(not(feature = "write"), allow(dead_code))]
-pub(crate) fn next_update_number(lib: &rbl_db::Library) -> Result<Option<i64>, LibraryError> {
+/// one with none is 0). `Err` with the reason where upstream's write would
+/// fail before it writes: no counter row, or more than one (its
+/// `set_counter` refuses them), a counter or a highest `rb_local_usn` not
+/// stored as an integer (it reads them as `i64`), or no number above the
+/// highest.
+pub(crate) fn next_update_number(
+    lib: &rbl_db::Library,
+) -> Result<Result<i64, String>, LibraryError> {
     let conn = lib.connection();
-    let integer = |found: &[Vec<Option<String>>]| -> Option<i64> {
-        match found {
-            [row] if row[0].as_deref() == Some("integer") => {
-                row[1].as_deref().and_then(|v| v.parse().ok())
-            }
-            _ => None,
-        }
-    };
     let counter = text_rows!(
         conn,
         "SELECT typeof(COALESCE(int_1, 0)), CAST(COALESCE(int_1, 0) AS TEXT) FROM agentRegistry \
@@ -1266,8 +1260,33 @@ pub(crate) fn next_update_number(lib: &rbl_db::Library) -> Result<Option<i64>, L
         (),
         2
     )?;
-    let Some(mut highest) = integer(&counter) else {
-        return Ok(None);
+    let integer = |row: &[Option<String>]| -> Option<i64> {
+        (row[0].as_deref() == Some("integer"))
+            .then(|| row[1].as_deref().and_then(|v| v.parse().ok()))
+            .flatten()
+    };
+    let mut highest = match counter.as_slice() {
+        [] => {
+            return Ok(Err(
+                "agentRegistry has no localUpdateCount row (the update counter)".to_string(),
+            ))
+        }
+        [row] => match integer(row) {
+            Some(n) => n,
+            None => {
+                return Ok(Err(format!(
+                    "the update counter (agentRegistry.int_1 of localUpdateCount) is stored as {}, \
+                     not an integer",
+                    row[0].as_deref().unwrap_or("nothing")
+                )))
+            }
+        },
+        rows => {
+            return Ok(Err(format!(
+                "agentRegistry has {} localUpdateCount rows (the update counter), not one",
+                rows.len()
+            )))
+        }
     };
     for table in USN_TABLES {
         let exists = text_rows!(
@@ -1289,12 +1308,21 @@ pub(crate) fn next_update_number(lib: &rbl_db::Library) -> Result<Option<i64>, L
             (),
             2
         )?;
-        let Some(top) = integer(&top) else {
-            return Ok(None);
-        };
-        highest = highest.max(top);
+        match top.first().and_then(|row| integer(row)) {
+            Some(top) => highest = highest.max(top),
+            None => {
+                return Ok(Err(format!(
+                    "{table}'s highest rb_local_usn is stored as {}, not an integer",
+                    top.first()
+                        .and_then(|row| row[0].as_deref())
+                        .unwrap_or("nothing")
+                )))
+            }
+        }
     }
-    Ok(highest.checked_add(1))
+    Ok(highest
+        .checked_add(1)
+        .ok_or_else(|| "the update counter is at its highest and cannot go one higher".into()))
 }
 
 // ---------------------------------------------------------------------
@@ -1412,6 +1440,55 @@ mod tests {
             ..LibraryOptions::default()
         };
         (dir, LibraryCopy::open(&master, &options).unwrap())
+    }
+
+    /// The update number upstream's next write takes: one past the
+    /// highest of the counter and its `USN_TABLES`' highest `rb_local_usn`
+    /// (a table above the counter wins; `djmdCue`, not one of them, does
+    /// not count), or why upstream's would fail.
+    #[test]
+    fn the_next_update_number_is_upstreams() {
+        use crate::testing::fixture_sql;
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        let next = |sql: &str| {
+            fixture_sql(&master, sql).unwrap();
+            let copy = LibraryCopy::open(
+                &master,
+                &LibraryOptions {
+                    passphrase: Some(FIXTURE_PASSPHRASE.into()),
+                    ..LibraryOptions::default()
+                },
+            )
+            .unwrap();
+            next_update_number(&copy.db).unwrap()
+        };
+        assert_eq!(
+            next("UPDATE agentRegistry SET int_1 = 7000 WHERE registry_id = 'localUpdateCount';"),
+            Ok(7001)
+        );
+        assert_eq!(
+            next("UPDATE djmdSongPlaylist SET rb_local_usn = 9000 WHERE rowid = 1;"),
+            Ok(9001)
+        );
+        assert_eq!(
+            next("UPDATE djmdCue SET rb_local_usn = 50000 WHERE ID = '9001';"),
+            Ok(9001)
+        );
+        let why = next("UPDATE djmdPlaylist SET rb_local_usn = 'x' WHERE ID = '900001';");
+        assert!(
+            why.as_ref().is_err_and(|w| w.contains("djmdPlaylist")),
+            "{why:?}"
+        );
+        let why = next(
+            "UPDATE djmdPlaylist SET rb_local_usn = 1 WHERE ID = '900001';
+             UPDATE agentRegistry SET int_1 = 9223372036854775807 \
+             WHERE registry_id = 'localUpdateCount';",
+        );
+        assert!(
+            why.as_ref().is_err_and(|w| w.contains("one higher")),
+            "{why:?}"
+        );
     }
 
     #[test]

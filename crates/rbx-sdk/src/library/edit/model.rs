@@ -880,8 +880,9 @@ pub struct MyTagsFailure {
     pub tags: Vec<String>,
     pub error: ErrorInfo,
     /// True once upstream's call has started: the library copy may have
-    /// been changed and should be discarded. Any failure stops a run of
-    /// edits on the copy, either way.
+    /// been changed and should be discarded. A change not called (a memory
+    /// add that matched, a pad move to the cue's own pad) is never `true`.
+    /// Any failure stops a run of edits on the copy, either way.
     pub library_changed: bool,
 }
 
@@ -1794,7 +1795,8 @@ pub enum CueCheck {
         active_loop_cleared: Option<String>,
         /// A colour or a comment the cue already stores as upstream would
         /// write it (a colour of none: 255 for a memory cue, 0 for a hot
-        /// one): upstream's call writes the row again, with no value
+        /// one; a comment as text, so an empty comment on a NULL one is a
+        /// change): upstream's call writes the row again, with no value
         /// changed.
         written_again: bool,
     },
@@ -1885,7 +1887,9 @@ pub struct CueEdited {
     /// Whether the track's cues changed: an add (not a match), a delete, a
     /// pad move to another pad and an Active Loop turned on or off do; a
     /// colour or a comment the cue holds already does not, though upstream
-    /// writes the row again (`rows` 1), as upstream's app calls it.
+    /// writes the row again (`rows` 1), as upstream's app calls it. An empty
+    /// comment on a cue whose `Comment` is NULL is a change (it writes
+    /// `''`), as a colour of none on a NULL colour is.
     pub changed: bool,
     /// A memory add: `true` when an entry within 20 ms was taken for it and
     /// nothing was written, `false` when the cue was added. Absent for every
@@ -1910,7 +1914,9 @@ pub struct CueEdited {
     /// An Active Loop change: `Some(Some(cue))` when turning one on put
     /// that cue, the track's Active Loop before, back to a plain memory
     /// loop; `Some(None)` when none was cleared (in the JSON, `null`).
-    /// Absent (`None`) for every other change.
+    /// Absent (`None`) for every other change. Rekordbox keeps one Active
+    /// Loop a track; should a track hold several, upstream clears every one
+    /// and `rows` counts them all, but this names the first by id only.
     // Absent and `null` say two things here, as the JSON's documented shape
     // has them (`docs/json-shape.md`, *Cue outcome*).
     #[allow(clippy::option_option)]

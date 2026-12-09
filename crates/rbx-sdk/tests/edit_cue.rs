@@ -718,38 +718,64 @@ fn a_cue_that_is_not_there_is_not_found_and_nothing_is_written() {
 
 // -------------------------------------------------------------- read-back
 
-/// The read-back is real: a trigger that writes beside upstream's call (a
-/// column upstream does not set, another track's cue, another table) makes
-/// the edit `failed`, `internal`, with `library_changed: true`.
+/// The read-back is real: a trigger that writes beside upstream's call
+/// makes the edit `failed`, `internal`, with `library_changed: true`. A
+/// column upstream does not set (on an update, and on an add's new row),
+/// another track's cue, another table, a hot cue a pad move does not shift,
+/// an update counter other than upstream's number: each is caught by its
+/// own check.
 #[test]
 fn a_write_beside_upstreams_fails_the_read_back() {
-    for (trigger, says) in [
+    let on_comment = |body: &str| {
+        format!(
+            "CREATE TRIGGER beside AFTER UPDATE OF Comment ON djmdCue WHEN NEW.ID = '9001' \
+             BEGIN {body}; END;"
+        )
+    };
+    for (trigger, change, says) in [
         (
-            "UPDATE djmdCue SET CueMicrosec = 7 WHERE ID = NEW.ID",
+            on_comment("UPDATE djmdCue SET CueMicrosec = 7 WHERE ID = NEW.ID"),
+            comment("9001", "Drop"),
             "is not as upstream's call leaves it",
         ),
         (
-            "UPDATE djmdCue SET Comment = 'x' WHERE ID = '9007'",
+            on_comment("UPDATE djmdCue SET Comment = 'x' WHERE ID = '9007'"),
+            comment("9001", "Drop"),
             "the other tracks' cue rows",
         ),
         (
-            "UPDATE djmdContent SET rb_local_usn = 99999 WHERE ID = '10005'",
+            on_comment("UPDATE djmdContent SET rb_local_usn = 99999 WHERE ID = '10005'"),
+            comment("9001", "Drop"),
             "another table moved",
+        ),
+        (
+            "CREATE TRIGGER beside AFTER INSERT ON djmdCue \
+             BEGIN UPDATE djmdCue SET CueMicrosec = 1 WHERE ID = NEW.ID; END;"
+                .to_string(),
+            add(BARE, CuePad::Hot('A'), 1000),
+            "is not the row upstream's add writes: CueMicrosec integer:1 (not NULL)",
+        ),
+        (
+            // D to C shifts nothing; the trigger moves A too.
+            "CREATE TRIGGER beside AFTER UPDATE OF Kind ON djmdCue WHEN NEW.ID = '9003' \
+             BEGIN UPDATE djmdCue SET Kind = 6 WHERE ID = '9001'; END;"
+                .to_string(),
+            pad("9003", 'C'),
+            "track 10000's cue 9001 changed, though the edit does not write it",
+        ),
+        (
+            "CREATE TRIGGER beside AFTER UPDATE OF int_1 ON agentRegistry \
+             WHEN NEW.registry_id = 'localUpdateCount' \
+             BEGIN UPDATE agentRegistry SET int_1 = NEW.int_1 + 5 \
+             WHERE registry_id = 'localUpdateCount'; END;"
+                .to_string(),
+            comment("9001", "Drop"),
+            "not upstream's update number",
         ),
     ] {
         let lib = fixture();
-        raw_sql(
-            &lib,
-            &format!(
-                "CREATE TRIGGER beside AFTER UPDATE OF Comment ON djmdCue WHEN NEW.ID = '9001' \
-                 BEGIN {trigger}; END;"
-            ),
-        );
-        let f = cue_failed(edit_cue(
-            &lib.master,
-            &comment("9001", "Drop"),
-            &cue_granted(),
-        ));
+        raw_sql(&lib, &trigger);
+        let f = cue_failed(edit_cue(&lib.master, &change, &cue_granted()));
         assert_eq!(f.error.kind, ErrorKind::Internal, "{}", f.error.message);
         assert!(f.library_changed);
         assert!(
@@ -757,8 +783,100 @@ fn a_write_beside_upstreams_fails_the_read_back() {
             "{says}: {}",
             f.error.message
         );
-        assert_eq!(f.cue.as_deref(), Some("9001"));
     }
+}
+
+/// A memory add matching a MEMORY entry whose id the index reads as 0 (not
+/// a decimal below 2^32): that entry, `matched`, nothing called and nothing
+/// written. The index lists it with no id; the outcome names its row's.
+#[test]
+fn a_match_on_an_entry_the_index_cannot_address() {
+    for id in ["x8009", "4294967296"] {
+        let lib = fixture();
+        raw_sql(
+            &lib,
+            &format!(
+                "INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, Color, \
+                 ColorTableIndex, ActiveLoop, Comment, BeatLoopSize, rb_local_deleted, \
+                 created_at, updated_at) VALUES ('{id}', '{BARE}', 5000, -1, 0, -1, 0, 0, '', \
+                 0, 0, '2026-01-01', '2026-01-01');"
+            ),
+        );
+        let change = add(BARE, CuePad::Memory, 5010);
+        assert_eq!(dry_run(&lib, &change), CueCheck::Matches { cue: id.into() });
+        let bytes = fs::read(&lib.master).unwrap();
+        let e = cue_edited(edit_cue(&lib.master, &change, &cue_granted()));
+        assert_eq!(
+            (e.cue.as_str(), e.changed, e.matched, e.rows),
+            (id, false, Some(true), 0)
+        );
+        let after = e.after.unwrap();
+        assert_eq!((after.id.as_str(), after.position_ms), ("", 5000));
+        assert_eq!(fs::read(&lib.master).unwrap(), bytes, "{id}: written");
+    }
+}
+
+/// An update counter, or a highest `rb_local_usn` of a table upstream's
+/// update number counts, not stored as an integer: upstream's call would
+/// fail to number its write (before it writes). Refused first,
+/// `invalid_value`, naming the column, by the dry run and the edit alike;
+/// a call that writes nothing (an Active Loop in its state) does not need
+/// the number and is still made.
+#[test]
+fn an_update_number_upstream_cannot_take_is_refused_first() {
+    for (sql, says) in [
+        (
+            "UPDATE agentRegistry SET int_1 = 'x' WHERE registry_id = 'localUpdateCount';",
+            "the update counter (agentRegistry.int_1 of localUpdateCount) is stored as text",
+        ),
+        (
+            "UPDATE djmdContent SET rb_local_usn = 'x' WHERE ID = '10005';",
+            "djmdContent's highest rb_local_usn is stored as text",
+        ),
+        (
+            "DELETE FROM agentRegistry WHERE registry_id = 'localUpdateCount';",
+            "agentRegistry has no localUpdateCount row",
+        ),
+    ] {
+        let lib = fixture();
+        raw_sql(&lib, sql);
+        for change in [
+            add(BARE, CuePad::Hot('A'), 1000),
+            comment("9001", "Drop"),
+            delete("9001"),
+            pad("9003", 'A'),
+        ] {
+            let CueCheck::WouldRefuse { reason, message } = dry_run(&lib, &change) else {
+                panic!("{sql} {change:?}: not refused by the check");
+            };
+            assert_eq!(reason, CueRefusalReason::InvalidValue);
+            assert!(message.contains(says), "{message}");
+            refuses(&lib, &change, CueRefusalReason::InvalidValue, says);
+        }
+        let e = edits(&lib, &active_loop("9006", true));
+        assert_eq!((e.changed, e.rows), (false, 0));
+    }
+}
+
+/// A comment upstream's app can send with a NUL inside is written and read
+/// back as it is; `""` on a cue whose `Comment` is NULL is a change (it
+/// writes `''`).
+#[test]
+fn a_comment_with_a_nul_and_a_null_comment() {
+    let lib = fixture();
+    let e = edits(&lib, &comment("9001", "a\0b"));
+    assert_eq!(e.after.unwrap().comment, "a\0b");
+    raw_sql(&lib, "UPDATE djmdCue SET Comment = NULL WHERE ID = '9002';");
+    let change = comment("9002", "");
+    let CueCheck::WouldWrite { written_again, .. } = dry_run(&lib, &change) else {
+        panic!("not a write");
+    };
+    assert!(!written_again);
+    let e = edits(&lib, &change);
+    assert_eq!((e.changed, e.rows), (true, 1));
+    assert_eq!(column(&cue_rows(&lib)["9002"], "Comment"), Some(""));
+    let e = edits(&lib, &change);
+    assert_eq!((e.changed, e.rows), (false, 1));
 }
 
 /// The outcome's JSON: an add, a pad move and an Active Loop change carry

@@ -20,10 +20,17 @@
 //! The writes are upstream's: `Writer::add_cue`, `move_hot_cue`,
 //! `set_cue_colour`, `set_cue_comment`, `set_active_loop` and
 //! `delete_cue`, each one transaction. A memory add within 20 ms of a
-//! MEMORY entry and a pad move to the cue's own pad are not called (the
-//! app does neither); an Active Loop set to the state it has is called, as
-//! the app calls it, and upstream writes nothing; a colour or a comment the
-//! cue holds already is called and written again, as the app does. A loop
+//! MEMORY entry is not called (the app's `apply_recorded` answers it with
+//! the entry). A pad move to the cue's own pad is not called either: the
+//! app's `apply` would call `move_hot_cue` for it (upstream answers one row
+//! and writes nothing), but the app's interface never sends it, and the SDK
+//! skips the call so that what it reports (`rows: 0`) is what was written.
+//! An Active Loop set to the state it has is called, as the app calls it,
+//! and upstream writes nothing; a colour or a comment the cue holds already
+//! is called and written again, as the app does. A write upstream could not
+//! number (its `next_usn` would fail) is refused by the cue check first.
+//! With no call made (a match, a pad move to its own pad) a failure after
+//! step 5 says `library_changed: false`. A loop
 //! add (`CueChange::AddLoop`, upstream's two-transaction `add_beat_loop`)
 //! is not taken yet: `failed`, `unsupported`, before anything is looked at
 //! but the access. Upstream's refusals the SDK tells apart are told by
@@ -385,6 +392,10 @@ enum Plan {
 struct Done {
     /// The cue: an add's new one, a match's entry, the one edited.
     cue: String,
+    /// Whether upstream's call was made: not for a match and a pad move to
+    /// the cue's own pad. A failure after a call says the library may have
+    /// changed; one with no call, that it has not.
+    called: bool,
     /// Upstream's count of the rows it wrote (an add: 1), 0 when not
     /// called.
     rows: usize,
@@ -404,8 +415,9 @@ struct Written {
     /// the call.
     rows_before: BTreeMap<i64, TypedRow>,
     rows_after: BTreeMap<i64, TypedRow>,
-    /// The track's live cues before, as the reads give them.
-    cues_before: Vec<CueInfo>,
+    /// The track's live cues before, as the reads give them, each with its
+    /// row's `ID` as stored.
+    cues_before: Vec<(String, CueInfo)>,
     /// The track's `UUID` as stored: an add's `ContentUUID`.
     track_uuid: Option<String>,
     /// The update counter before the call, and the update number upstream's
@@ -513,6 +525,7 @@ fn call(
 ) -> Result<Done, Stop> {
     let changed = |c: rbl_db::write::Changed, cue: &str| Done {
         cue: cue.to_string(),
+        called: true,
         rows: c.rows,
         usn: Some(c.usn),
     };
@@ -534,6 +547,7 @@ fn call(
             let result = guard(what, || writer.add_cue(track, kind, *position_ms)).map(|r| {
                 r.map(|cue| Done {
                     cue,
+                    called: true,
                     rows: 1,
                     usn: None,
                 })
@@ -629,13 +643,17 @@ fn write(
     // Step 6.
     let lib = writer.library();
     let rows_before = read::cue_rows(lib, &track).map_err(|e| fail_library(&e, false))?;
-    let cues_before = cues::decoded(lib, &track).map_err(|e| fail_library(&e, false))?;
+    let cues_before = cues::decoded_rows(lib, &track).map_err(|e| fail_library(&e, false))?;
     let track_uuid = read::content_row(lib, &track)
         .map_err(|e| fail_library(&e, false))?
         .remove("UUID")
         .flatten();
     let counter = read::update_counter(lib).map_err(|e| fail_library(&e, false))?;
-    let next_usn = read::next_update_number(lib).map_err(|e| fail_library(&e, false))?;
+    // The cue check refused a write upstream could not number; a call
+    // that writes nothing needs none.
+    let next_usn = read::next_update_number(lib)
+        .map_err(|e| fail_library(&e, false))?
+        .ok();
     let other_cues = read::other_cues(lib, &track).map_err(|e| fail_library(&e, false))?;
     let others = read::table_marks(lib, TABLES_WRITTEN).map_err(|e| fail_library(&e, false))?;
 
@@ -644,6 +662,7 @@ fn write(
     let done = match (&plan, change) {
         (Plan::Matched { cue }, _) | (Plan::Unchanged { cue }, CueChange::Pad { .. }) => Done {
             cue: cue.clone(),
+            called: false,
             rows: 0,
             usn: None,
         },
@@ -652,7 +671,7 @@ fn write(
 
     // Step 8.
     let rows_after =
-        read::cue_rows(writer.library(), &track).map_err(|e| fail_library(&e, true))?;
+        read::cue_rows(writer.library(), &track).map_err(|e| fail_library(&e, done.called))?;
 
     // Step 9 (its check is the read-back's first).
     drop(writer);
@@ -1149,28 +1168,35 @@ fn read_back(
     // The reads: the track's cues as the index gives them are its rows,
     // read as the SDK reads them before the call.
     let listed = copy.cues(track).map_err(|e| fail_library(&e, true))?;
-    let rows_read = cues::decoded(&copy.db, track).map_err(|e| fail_library(&e, true))?;
-    if sorted(listed.clone()) != sorted(rows_read) {
+    let rows_read = cues::decoded_rows(&copy.db, track).map_err(|e| fail_library(&e, true))?;
+    let infos: Vec<CueInfo> = rows_read.iter().map(|(_, info)| info.clone()).collect();
+    if sorted(listed) != sorted(infos) {
         return Err(broken(format!(
             "the read-back of track {track} lists other cues than its rows hold"
         )));
     }
-    let edited = edited(written, change, &listed, rows_written)?;
+    let edited = edited(written, change, &rows_read, rows_written)?;
     Ok((edited, left))
 }
 
-/// The outcome, from what the session read and the reopened copy's list of
-/// the track's cues (`listed`): the cue before (as read before the call)
-/// and after (as listed), and what the change did.
+/// The outcome, from what the session read and the reopened copy's cues
+/// (`listed`, each with its row's `ID`, the same as `LibraryCopy::cues`
+/// lists them): the cue before (as read before the call) and after, found
+/// by its row's `ID` (a MEMORY entry a memory add matched may have one the
+/// index reads as 0, listed with no id), and what the change did.
 fn edited(
     written: &Written,
     change: &CueChange,
-    listed: &[CueInfo],
+    listed: &[(String, CueInfo)],
     rows_written: usize,
 ) -> Result<CueEdited, Stop> {
     let track = &written.track;
     let cue = written.done.cue.clone();
-    let find = |cues: &[CueInfo]| cues.iter().find(|info| info.id == cue).cloned();
+    let find = |cues: &[(String, CueInfo)]| {
+        cues.iter()
+            .find(|(id, _)| *id == cue)
+            .map(|(_, info)| info.clone())
+    };
     let op = change.op();
     let (before, after) = match op {
         CueOp::Add | CueOp::AddLoop => (None, find(listed)),
@@ -1247,7 +1273,19 @@ fn run(
     let mut found = check_target(master_db, checks)?;
     check_input(change)?;
     let written = write(master_db, change, options.passphrase.as_ref())?;
-    let (edited, left) = read_back(master_db, change, options, &written)?;
+    // With no call made, nothing was written: a failure of the read-back
+    // says so (`library_changed` is true once upstream's call has started).
+    let (edited, left) =
+        read_back(master_db, change, options, &written).map_err(|stop| match stop {
+            Stop::Failed {
+                error,
+                library_changed,
+            } => Stop::Failed {
+                error,
+                library_changed: library_changed && written.done.called,
+            },
+            refused @ Stop::Refused { .. } => refused,
+        })?;
     found.merge(WriteChecks {
         sidecars: left,
         ..WriteChecks::default()
@@ -1429,6 +1467,15 @@ mod tests {
         let source = Path::new(&manifest).parent().unwrap().join("src/write.rs");
         let text = fs::read_to_string(&source)
             .unwrap_or_else(|e| panic!("reading {}: {e}", source.display()));
+        // Upstream's `USN_TABLES`, the tables its update number is above
+        // (`read::next_update_number`, which the cue check refuses by):
+        // the same names, in the same order.
+        let start = text
+            .find("const USN_TABLES: &[&str] = &[")
+            .expect("upstream's USN_TABLES");
+        let list = &text[start..start + text[start..].find("];").unwrap()];
+        let names: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        assert_eq!(names, read::USN_TABLES, "upstream's USN_TABLES");
         for quoted in [
             format!("format!(\"{NO_TRACK}{{content}}\")"),
             format!("format!(\"{NO_CUE}{{cue}}\")"),

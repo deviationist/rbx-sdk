@@ -366,12 +366,12 @@
     "cue_memory_matched": {
       "after": {
         "active_loop": false,
-        "beats": "4",
+        "beats": null,
         "color": 4,
         "color_name": "Green",
         "color_rgb": null,
         "comment": "",
-        "end_ms": 41875,
+        "end_ms": null,
         "id": "4720",
         "kind": "memory",
         "pad": null,

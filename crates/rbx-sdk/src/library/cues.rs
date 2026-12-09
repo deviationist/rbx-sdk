@@ -180,6 +180,9 @@ struct CueRow {
     beat_loop: Stored,
     /// `Comment`, NULL as empty.
     comment: String,
+    /// `Comment` is stored as text: a NULL (or another class) is not the
+    /// empty comment upstream writes for `""`.
+    comment_text: bool,
 }
 
 impl CueRow {
@@ -213,7 +216,7 @@ fn cue_rows(lib: &rbl_db::Library, track: &str) -> Result<Vec<CueRow>, LibraryEr
         "SELECT COALESCE(CAST(ID AS TEXT), ''), \
                 (typeof(rb_local_deleted) = 'integer' AND rb_local_deleted = 0), \
                 {}, {}, {}, {}, {}, {}, \
-                CAST(COALESCE(Comment, '') AS TEXT) \
+                CAST(COALESCE(Comment, '') AS TEXT), typeof(Comment) = 'text' \
          FROM djmdCue WHERE ContentID = ?1 ORDER BY ID",
         stored("Kind"),
         stored("InMsec"),
@@ -233,6 +236,7 @@ fn cue_rows(lib: &rbl_db::Library, track: &str) -> Result<Vec<CueRow>, LibraryEr
             color_table: stored_at!(r, 18),
             beat_loop: stored_at!(r, 22),
             comment: r.get(26)?,
+            comment_text: r.get(27)?,
         })
     })
 }
@@ -342,8 +346,15 @@ pub(super) fn read(copy: &LibraryCopy, track: &str) -> Result<Vec<CueInfo>, Libr
 /// the rows' order; a cue edit's read-back
 /// compares this with [`read`] on the reopened copy, as sets. The track is
 /// not looked up: the caller has.
+///
+/// Each cue comes with its row's `ID` as stored (as text, NULL as empty):
+/// how a cue edit finds the row it named, also one whose id the index reads
+/// as 0 (a MEMORY entry a memory add matched may be one).
 #[cfg_attr(not(feature = "write"), allow(dead_code))]
-pub(crate) fn decoded(lib: &rbl_db::Library, track: &str) -> Result<Vec<CueInfo>, LibraryError> {
+pub(crate) fn decoded_rows(
+    lib: &rbl_db::Library,
+    track: &str,
+) -> Result<Vec<(String, CueInfo)>, LibraryError> {
     let rows: Vec<CueRow> = cue_rows(lib, track)?
         .into_iter()
         .filter(|row| row.live)
@@ -372,11 +383,12 @@ pub(crate) fn decoded(lib: &rbl_db::Library, track: &str) -> Result<Vec<CueInfo>
                 cue.memory_colour = u8::try_from(color).ok().filter(|value| *value <= 7);
             }
             let named = by_id.get(cue.id.to_string().as_str());
-            info(
+            let info = info(
                 &cue,
                 named.map(|row| row.comment.clone()).unwrap_or_default(),
                 named.and_then(|row| beats_shown(&row.beat_loop)),
-            )
+            );
+            (row.id.clone(), info)
         })
         .collect())
 }
@@ -476,8 +488,40 @@ enum ByCue<'a> {
 }
 
 /// [`LibraryCopy::check_cue_change`], on any connection to the library:
-/// the arguments, then what must exist, then the app's rules in its order.
+/// the arguments, then what must exist, then the app's rules in its order;
+/// then, for a change upstream's call would write, the update number it
+/// takes ([`update_number`]).
 pub(crate) fn check(lib: &rbl_db::Library, change: &CueChange) -> Result<CueCheck, LibraryError> {
+    let checked = rules(lib, change)?;
+    if matches!(checked, CueCheck::WouldWrite { .. }) {
+        if let Some(refusal) = update_number(lib)? {
+            return Ok(refusal);
+        }
+    }
+    Ok(checked)
+}
+
+/// Upstream's `next_usn` (`write.rs:7027`), which every call that writes
+/// runs inside its transaction, after its own refusals, and which fails
+/// (nothing written) on an update counter or a highest `rb_local_usn` of
+/// its `USN_TABLES` that is not stored as an integer, or that cannot go one
+/// higher; `set_counter` then fails on a counter row that is not exactly
+/// one. Refused here, `invalid_value`, naming the column, so a dry run says
+/// what the edit does. A call that writes nothing (an Active Loop in its
+/// state, a pad move to its own pad) does not reach it.
+fn update_number(lib: &rbl_db::Library) -> Result<Option<CueCheck>, LibraryError> {
+    Ok(super::edit::read::next_update_number(lib)?
+        .err()
+        .map(|why| {
+            refused(
+                CueRefusalReason::InvalidValue,
+                format!("{why}: upstream's call would fail to number its write, before it writes"),
+            )
+        }))
+}
+
+/// The cue check without the update number.
+fn rules(lib: &rbl_db::Library, change: &CueChange) -> Result<CueCheck, LibraryError> {
     if let Some(refusal) = arguments(change) {
         return Ok(refusal);
     }
@@ -541,7 +585,10 @@ pub(crate) fn check(lib: &rbl_db::Library, change: &CueChange) -> Result<CueChec
         ByCue::Color(color) => color_change(&track, row, color),
         // Upstream's `set_cue_comment` writes also on no change, as the app
         // calls it (`Player.tsx:870` saves on Enter, unchanged too).
-        ByCue::Comment(comment) => written(CueOp::Comment, row.comment == comment),
+        // A NULL `Comment` becomes `''` for `""`: a change.
+        ByCue::Comment(comment) => {
+            written(CueOp::Comment, row.comment_text && row.comment == comment)
+        }
         ByCue::ActiveLoop(on) => active_loop(&track, &rows, row, on),
         ByCue::Delete => written(CueOp::Delete, false),
     })
@@ -1167,7 +1214,7 @@ mod tests {
         assert_eq!(row("8017").memory_entry(), Some(("8017", 1000, 3000)));
     }
 
-    /// The rows read as the index reads them ([`decoded`], what a cue edit
+    /// The rows read as the index reads them ([`decoded_rows`], what a cue edit
     /// gives as a cue before it): the same cues as the list (the index's),
     /// also for rows stored oddly: a `Kind` stored as a real or text, NULL
     /// and negative points, a NULL `Color`, an id the index cannot read,
@@ -1217,7 +1264,11 @@ mod tests {
         };
         for track in ["10000", "10001", "10002", "10003", "10005"] {
             let listed = read(&copy, track).unwrap();
-            let rows = decoded(&copy.db, track).unwrap();
+            let rows: Vec<CueInfo> = decoded_rows(&copy.db, track)
+                .unwrap()
+                .into_iter()
+                .map(|(_, info)| info)
+                .collect();
             assert_eq!(sorted(rows), sorted(listed.clone()), "{track}");
             if track == "10005" {
                 assert_eq!(listed.len(), 11, "{listed:#?}");

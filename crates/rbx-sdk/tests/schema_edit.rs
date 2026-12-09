@@ -730,7 +730,12 @@ fn cue_memory_matched() -> CueEdited {
         matched: Some(true),
         rows: 0,
         before: None,
-        after: Some(memory_loop("4720", false)),
+        // A memory cue point matches a memory cue point only.
+        after: Some(CueInfo {
+            end_ms: None,
+            beats: None,
+            ..memory_loop("4720", false)
+        }),
         shifted: None,
         ..cue_pad_moved()
     }

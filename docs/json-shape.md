@@ -926,7 +926,7 @@ One per `edit_cue` call; `status` is `edited`, `refused` or `failed`, and
 |---|---|
 | `edited` | below |
 | `refused` | `schema_version`, `op`, `track` (an add's, as given) or `cue` (an edit's, as given), `reason`, `message` |
-| `failed` | `schema_version`, `op`, `track` or `cue` (as for `refused`), `error` (`{ kind, message }`; `kind` `unsupported` for a loop add, with `library_changed` false), `library_changed` (true once upstream's call has started: discard the copy). Any `failed` stops a run of edits on the copy |
+| `failed` | `schema_version`, `op`, `track` or `cue` (as for `refused`), `error` (`{ kind, message }`; `kind` `unsupported` for a loop add, with `library_changed` false), `library_changed` (true once upstream's call has started: discard the copy; never for a change not called, a match or a pad move to the cue's own pad). Any `failed` stops a run of edits on the copy |
 
 `reason` is one of `read_only_mode`, `not_at_rest`, `target_unsafe`,
 `app_running`, `not_found`, `invalid_value`, `wrong_kind`, `pad_taken`,
@@ -940,12 +940,12 @@ One per `edit_cue` call; `status` is `edited`, `refused` or `failed`, and
 | `op` | string | `add`, `pad`, `color`, `comment`, `active_loop` or `delete` |
 | `track` | object | `{ id, title }`: the track whose cues the change touched, as the library reads give it |
 | `cue` | string | the cue: the one an add made, the MEMORY entry a memory add matched, or the one edited (`djmdCue.ID`, as `LibraryCopy::cues` gives it) |
-| `changed` | bool | whether the track's cues changed: an add (not a match), a pad move to another pad, an Active Loop turned on or off and a delete do; a colour or a comment the cue holds already does not, though it is written again (`rows` 1), as upstream's app writes it; a pad move to the cue's own pad and an Active Loop in the state it has write nothing |
+| `changed` | bool | whether the track's cues changed: an add (not a match), a pad move to another pad, an Active Loop turned on or off and a delete do; a colour or a comment the cue holds already does not, though it is written again (`rows` 1), as upstream's app writes it (an empty comment on a NULL `Comment`, or no colour on a NULL one, is a change); a pad move to the cue's own pad and an Active Loop in the state it has write nothing |
 | `matched` | bool, absent | a memory add: `true` when a MEMORY entry within 20 ms was taken for it and nothing was written (`cue` names it), `false` when the cue was added. Absent for every other change |
 | `rows` | integer | the `djmdCue` rows upstream wrote: 1 for an add, a colour, a comment and a delete; the cue and each hot cue shifted for a pad move; the cue and the Active Loop it cleared for an Active Loop turned on; 0 for a match, a pad move to the cue's own pad and an Active Loop in the state it has |
 | `before`, `after` | object or `null` | the cue before and after, each a cue as `LibraryCopy::cues` gives it (*Library*, with that surface's `schema_version`); `before` is `null` for an add (a match included), `after` `null` for a delete |
 | `shifted` | array, absent | a pad move: each other hot cue it moved, `{ cue, from, to }` (pads `"A"` to `"P"`), in pad order; `[]` for none and for a move to the cue's own pad. Absent for every other change |
-| `active_loop_cleared` | string or `null`, absent | an Active Loop change: the cue that was the track's Active Loop and went back to a plain memory loop when this one was turned on, or `null` when none did (and for a turn off). Absent for every other change |
+| `active_loop_cleared` | string or `null`, absent | an Active Loop change: the cue that was the track's Active Loop and went back to a plain memory loop when this one was turned on, or `null` when none did (and for a turn off). Absent for every other change. Rekordbox keeps one Active Loop a track; should a track hold several, upstream clears each and `rows` counts them all, but this names the first by id only |
 | `overridden_checks` | object or `null` | as for a playlist edit (*Playlist outcome*) |
 
 ```json
@@ -964,7 +964,7 @@ One per `edit_cue` call; `status` is `edited`, `refused` or `failed`, and
   "track": { "id": "123456789", "title": "click 120" },
   "cue": "4720", "changed": false, "matched": true, "rows": 0, "before": null,
   "after": { "schema_version": 1, "id": "4720", "kind": "memory", "pad": null, "position_ms": 40000,
-             "end_ms": 41875, "active_loop": false, "beats": "4", "color": 4,
+             "end_ms": null, "active_loop": false, "beats": null, "color": 4,
              "color_name": "Green", "color_rgb": null, "comment": "" },
   "overridden_checks": null }
 { "status": "refused", "schema_version": 1, "op": "add", "track": "123456789",

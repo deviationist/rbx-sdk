@@ -1641,7 +1641,7 @@ Refused before anything is written:
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
 | `not_at_rest`, `target_unsafe`, `app_running` | *The target and the write checks*; the first and the last not with the override |
 | `not_found` | a track or cue id the reads cannot address (step 3); no live track for an add, or one whose `UUID` is not text (upstream's add refuses it); no live cue; a cue whose track is not live (step 5). Upstream's own `no track <id>` and `no cue <id>` (pinned), should a race let one through, on the terms below |
-| `invalid_value` | a letter past `P`, a colour in neither list, a comment the app never sends (step 3); a colour outside the cue's own list, a start past the track's `Length` and one second, a `Kind` (an Active Loop: also `InMsec`, `OutMsec`) upstream reads as an integer and that is not stored as one (step 5). Upstream's `<kind> is not a cue kind rekordbox uses`, `<kind> is not a hot cue slot rekordbox has` and `cue colour is outside rekordbox's palette` (pinned) |
+| `invalid_value` | a letter past `P`, a colour in neither list, a comment the app never sends (step 3); a colour outside the cue's own list, a start past the track's `Length` and one second, a `Kind` (an Active Loop: also `InMsec`, `OutMsec`) upstream reads as an integer and that is not stored as one (step 5); for a change upstream's call would write, an update number upstream could not take (step 5): no update counter row, or two, a counter or a highest `rb_local_usn` of its `USN_TABLES` (pinned) not stored as an integer, a counter at its highest. Upstream's own `next_usn` would fail there, inside its transaction, before it writes; the check names the column. Upstream's `<kind> is not a cue kind rekordbox uses`, `<kind> is not a hot cue slot rekordbox has` and `cue colour is outside rekordbox's palette` (pinned) |
 | `wrong_kind` | a pad move of a memory cue, the Active Loop or a `Kind` with no pad; an Active Loop of a hot cue or a memory cue point (step 5). Upstream's `a memory cue has no hot cue slot`, `cue <id> is not in a hot cue slot` and `only a memory loop can be the Active Loop` (pinned) |
 | `pad_taken` | a hot cue add on a pad that holds a live hot cue (step 5) |
 | `memory_full` | a memory add, no entry within 20 ms, on a track with ten MEMORY entries (step 5) |
@@ -1663,7 +1663,9 @@ refusal comes before it. From step 7 on, a failure is `failed` with
    then the 20 ms match, then the ten). Its answer is the call: a refusal;
    a match (not called); a pad move to the cue's own pad (not called); an
    Active Loop in the state it has (called, as the app calls it); a write,
-   with the cues a pad move shifts and the Active Loop a new one clears.
+   with the cues a pad move shifts and the Active Loop a new one clears,
+   and the update number upstream will take, which must be one it can
+   (else `invalid_value`).
    The track's title, from upstream's details.
 6. Before, in the same session: the track's `djmdCue` rows, every column as
    stored, deleted ones too; its live cues as the reads give them (the rows
@@ -1695,7 +1697,9 @@ refusal comes before it. From step 7 on, a failure is `failed` with
     state). The other tracks' cue rows and every other table as they were.
     The track's cues as the reads list them (`LibraryCopy::cues`) are its
     rows read as the index reads them; the cue's entry there is `after`.
-    A mismatch is `failed`, `internal`, `library_changed: true`.
+    A mismatch is `failed`, `internal`, `library_changed: true`; with no
+    call made (a match, a pad move to the cue's own pad) nothing was
+    written, and a failure says `library_changed: false`.
 11. `edited`.
 
 Every upstream call is guarded: a panic in one is `failed` (`internal`),
@@ -1710,7 +1714,12 @@ The outcome (`json-shape.md`, *Cue outcome*) gives the track (`{ id, title
 edited), `changed`, `matched` (a memory add), `rows`, the cue `before` and
 `after` as the reads give it (`null` before an add and after a delete),
 `shifted` (a pad move: each other hot cue moved, `{ cue, from, to }`) and
-`active_loop_cleared` (an Active Loop change: the cue cleared, or `null`).
+`active_loop_cleared` (an Active Loop change: the cue cleared, or `null`;
+should a track hold several Active Loops, which rekordbox never makes,
+upstream clears each and `rows` counts them, but this names the first by
+id). An empty comment on a cue whose `Comment` is NULL writes `''`: a
+change. A comment may hold any character the app's field keeps, a NUL
+included; the read-back compares it byte for byte.
 
 | Change | Called | `changed` | The rows |
 |---|---|---|---|
