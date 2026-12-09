@@ -440,8 +440,10 @@ impl LibraryCopy {
     /// entry ([`CueCheck::Matches`], nothing written), and with ten entries
     /// `memory_full`; a beat length other than `(n, 1)` or `(1, n)`, a
     /// colour outside the cue's list (memory 0 to 7, hot the picker's
-    /// sixteen), a comment that is not one trimmed line, and a position past
-    /// the track's end (its `Length` and one second) are `invalid_value`;
+    /// sixteen), a comment the app's one-line field cannot send (a line
+    /// break, white space at either end), and a position (a loop's start)
+    /// past the track's end (its `Length` and one second) are
+    /// `invalid_value`;
     /// a pad move to the cue's own pad is [`CueCheck::Unchanged`]. A cue id
     /// the index cannot read, a cue no live row has, a cue of a track that
     /// is not live, and a track that is not live are `not_found`.

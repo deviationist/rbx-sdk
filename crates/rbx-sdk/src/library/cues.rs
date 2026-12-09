@@ -251,10 +251,14 @@ fn cue_owner(lib: &rbl_db::Library, cue: &str) -> Result<Option<String>, Library
 }
 
 /// A live track: what upstream's `has_track` finds (`write.rs:3995`), with
-/// its `Length` in seconds.
+/// its `Length` in seconds and whether its `UUID` is text.
 struct LiveTrack {
     id: String,
     length_sec: i64,
+    /// `UUID` is stored as text: upstream's `add_cue` reads it as a string
+    /// (`write.rs:3232-3241`) and refuses `no track` for a track whose
+    /// `UUID` is NULL or not text.
+    uuid_text: bool,
 }
 
 impl LiveTrack {
@@ -270,14 +274,18 @@ impl LiveTrack {
 
 fn live_track(lib: &rbl_db::Library, id: &str) -> Result<Option<LiveTrack>, LibraryError> {
     let sql = format!(
-        "SELECT {} FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0",
+        "SELECT {}, typeof(UUID) = 'text' FROM djmdContent WHERE ID = ?1 AND rb_local_deleted = 0",
         stored("Length")
     );
-    let found = select!(lib, &sql, [id], |r| Ok(stored_at!(r, 0)))?;
-    Ok(found.into_iter().next().map(|length| LiveTrack {
-        id: id.to_string(),
-        length_sec: length.number(),
-    }))
+    let found = select!(lib, &sql, [id], |r| Ok((stored_at!(r, 0), r.get(4)?)))?;
+    Ok(found
+        .into_iter()
+        .next()
+        .map(|(length, uuid_text): (Stored, bool)| LiveTrack {
+            id: id.to_string(),
+            length_sec: length.number(),
+            uuid_text,
+        }))
 }
 
 // ---------------------------------------------------------------------
@@ -442,8 +450,11 @@ pub(crate) fn check(lib: &rbl_db::Library, change: &CueChange) -> Result<CueChec
         CueChange::Delete { cue } => (cue, ByCue::Delete),
     };
     // What must exist: the cue (upstream's app looks it up first,
-    // `owner_of`, `cues.rs:283`), then its track, live (the app's views show
-    // only a live track's cues).
+    // `owner_of`, `cues.rs:283`), then its track, live. The second is the
+    // SDK's: `owner_of` does not look at the track, but the app's views show
+    // only a live track's cues (its index holds only live tracks' cues,
+    // `rbl-index/src/load.rs`, `read_cues`), so no edit it sends names a cue
+    // of another.
     let Some(owner) = cue_owner(lib, cue)? else {
         return Ok(refused(
             CueRefusalReason::NotFound,
@@ -576,24 +587,43 @@ fn loop_ends(in_ms: u32, out_ms: u32) -> Option<CueCheck> {
     })
 }
 
-/// `(n, 1)` for a whole `n` from 1, or `(1, n)` for a whole `n` from 2:
-/// what upstream's app's `beat_fraction` makes (`cues.rs:384`); upstream's
-/// crate takes any pair without a zero.
+/// A pair upstream's app makes (`beat_fraction`, `cues.rs:384`), by its own
+/// arithmetic: its interface sends a length in beats as a number, `n` or
+/// `1 / n`, and the app takes a whole number from 1 as `(n, 1)`, and less
+/// than one beat as `(1, m)` when `1 / beats` is a whole `m` in `f64`. So
+/// `(1, n)` is taken for the `n` whose `1 / (1 / n)` comes back whole (every
+/// power of two, which is what the interface sends; not 49, the first that
+/// does not). Upstream's crate takes any pair without a zero.
 fn beat_pair(beats: BeatLoop) -> Option<CueCheck> {
     let BeatLoop {
         numerator,
         denominator,
     } = beats;
-    let made = (numerator >= 1 && denominator == 1) || (numerator == 1 && denominator >= 2);
+    let made = if denominator == 1 {
+        numerator >= 1
+    } else {
+        numerator == 1 && denominator >= 2 && one_over_comes_back(denominator)
+    };
     (!made).then(|| {
         refused(
             CueRefusalReason::InvalidValue,
             format!(
                 "{numerator}/{denominator} is not a beat loop length upstream's app makes: a \
-                 whole number of beats (n/1) or one over a whole number (1/n)"
+                 whole number of beats (n/1) or one over a whole number (1/n) that its \
+                 arithmetic gives back"
             ),
         )
     })
+}
+
+/// `beat_fraction`'s test for a length under one beat, on `1 / n` as the
+/// interface sends it: `1 / beats` whole and within `u16`, and `n` again.
+// Exact on purpose, as the app's `fract() == 0.0`.
+#[allow(clippy::float_cmp)]
+fn one_over_comes_back(n: u16) -> bool {
+    let beats = 1.0 / f64::from(n);
+    let back = 1.0 / beats;
+    back.fract() == 0.0 && (1.0..=f64::from(u16::MAX)).contains(&back) && back == f64::from(n)
 }
 
 /// A colour in one of the two lists: a memory colour (0 to 7) or one of
@@ -610,14 +640,16 @@ fn color_listed(color: u8) -> Option<CueCheck> {
     })
 }
 
-/// A comment upstream's app sends: its name field is one line, and it
-/// trims what it saves (`Player.tsx:850`, `:870`). So no control character
-/// (C0, NUL to U+001F, and DEL) and nothing its trim takes off at either
-/// end; empty clears. As a playlist's name.
+/// A comment upstream's app sends: its name field is an `<input>`, which
+/// drops line breaks (CR and LF) from what is typed or pasted, and it trims
+/// what it saves with JavaScript's `trim` (`Player.tsx:850`, `:870`). So no
+/// CR or LF, and nothing that trim takes off at either end; any other
+/// character inside, a tab or another control character included, is
+/// taken, as the field keeps it. Empty clears.
 fn comment_sent(comment: &str) -> Option<CueCheck> {
-    let why = if comment.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
-        "holds a control character: upstream's app never sends one (its name field is one line \
-         of text)"
+    let why = if comment.contains(['\r', '\n']) {
+        "holds a line break: upstream's app never sends one (its name field is one line of \
+         text, and drops CR and LF)"
     } else if comment.starts_with(trimmed_by_the_app) || comment.ends_with(trimmed_by_the_app) {
         "begins or ends with white space, which upstream's app trims off before it saves a \
          comment: pass it trimmed"
@@ -669,7 +701,7 @@ fn memory_addition(rows: &[CueRow], start: u32, end: Option<u32>) -> Option<Memo
         .or_else(|| (count >= MEMORY_ENTRIES).then_some(Memory::Full))
 }
 
-/// An add: the track live, the position inside it, then the app's
+/// An add: the track live, its start inside it, then the app's
 /// `apply_recorded` (`cues.rs:227`): the pad (`:241-258`), then the 20 ms
 /// match and the ten (`:260-276`).
 fn add(
@@ -690,7 +722,20 @@ fn add(
             format!("no live track {track_id}"),
         ));
     };
-    let last = end.unwrap_or(start);
+    if !track.uuid_text {
+        return Ok(refused(
+            CueRefusalReason::NotFound,
+            format!(
+                "track {track_id}'s UUID is not stored as text: upstream's add reads it as one \
+                 and refuses the track (`no track {track_id}`)"
+            ),
+        ));
+    }
+    // The start only: the app's deck sends a playhead inside the track, but
+    // does not clamp a loop's end (`beatLoopRange`, `src/lib/player.ts:1089`;
+    // a pad or MEMORY pressed while that loop plays sends it,
+    // `useHotCues.ts:186`, `useMemoryCues.ts:98-107`).
+    let last = start;
     if let Some(bound) = track.last_ms().filter(|&bound| u64::from(last) > bound) {
         return Ok(refused(
             CueRefusalReason::InvalidValue,
@@ -779,7 +824,7 @@ fn pad_name(slot: usize) -> char {
 }
 
 /// A pad move: upstream's `move_hot_cue`'s refusals (`write.rs:3410`) in
-/// its order, then the SDK's own; then the cues it shifts, by its rule.
+/// its order, then the cues it shifts, by its rule.
 fn pad_move(track: &LiveTrack, rows: &[CueRow], row: &CueRow, pad: char) -> CueCheck {
     if let Some(refusal) = kind_not_integer(row) {
         return refusal;
@@ -831,22 +876,9 @@ fn pad_move(track: &LiveTrack, rows: &[CueRow], row: &CueRow, pad: char) -> CueC
             ),
         );
     }
-    let mut seen: HashMap<u8, &str> = HashMap::new();
-    for other in rows {
-        if let Some(kind) = other.hot_kind() {
-            if let Some(first) = seen.insert(kind, &other.id) {
-                let name = slot_of(i64::from(kind)).map_or('?', pad_name);
-                return refused(
-                    CueRefusalReason::InvalidValue,
-                    format!(
-                        "track {} holds two hot cues on pad {name} (cue {first} and cue {}): \
-                         upstream's pad move would shift both",
-                        track.id, other.id
-                    ),
-                );
-            }
-        }
-    }
+    // Each other cue upstream's shift moves, as it moves it: two cues on
+    // one pad (a library the app keeps as it is, `cue_hot_slots_tests.rs:283`)
+    // both move, as the app's HOT CUE drag sends it (`useHotCues.ts:211`).
     let mut shifted: Vec<(usize, PadShift)> = rows
         .iter()
         .filter(read)
@@ -910,13 +942,13 @@ fn color_change(track: &LiveTrack, row: &CueRow, color: Option<u8>) -> CueCheck 
             );
         }
     }
-    // The colour the cue shows now, as the list reads it.
-    let shown = if memory {
-        u8::try_from(row.color.number())
-            .ok()
-            .filter(|&value| value <= 7)
+    // The value upstream writes (memory `Color`, none 255; hot
+    // `ColorTableIndex`, none 0), against the one stored: a NULL, a -1 or a
+    // value out of range with none asked is a change.
+    let (stored, written) = if memory {
+        (&row.color, color.map_or(255, i64::from))
     } else {
-        Some(u8::try_from(row.color_table.number()).unwrap_or(0)).filter(|&value| value != 0)
+        (&row.color_table, color.map_or(0, i64::from))
     };
     CueCheck::WouldWrite {
         op: CueOp::Color,
@@ -925,7 +957,7 @@ fn color_change(track: &LiveTrack, row: &CueRow, color: Option<u8>) -> CueCheck 
         shifted: Vec::new(),
         active_loop_cleared: None,
         // Upstream writes the row also when it holds the value.
-        written_again: shown == color,
+        written_again: stored.as_integer() == Some(written),
     }
 }
 
@@ -977,12 +1009,15 @@ fn active_loop(track: &LiveTrack, rows: &[CueRow], row: &CueRow, on: bool) -> Cu
             cue: row.id.clone(),
         };
     }
-    // Turning one on puts the track's Active Loop back to 0; rekordbox
-    // keeps one a track, so the first by id is named.
+    // Turning one on puts the track's Active Loop back to 0 (upstream's
+    // `Kind = 4` in SQL, so a `Kind` stored as 4); rekordbox keeps one a
+    // track, so the first by id is named.
     let cleared = on
         .then(|| {
             rows.iter()
-                .find(|other| other.live && other.id != row.id && other.kind_number() == 4)
+                .find(|other| {
+                    other.live && other.id != row.id && other.kind.as_integer() == Some(4)
+                })
                 .map(|other| other.id.clone())
         })
         .flatten();
@@ -1057,6 +1092,12 @@ mod tests {
         assert_eq!(ours.len(), upstream.len());
         assert_eq!(ours.len(), 4 + odd.len());
         for (mine, theirs) in ours.iter().zip(&upstream) {
+            // The same row: upstream's `CueRow` keeps its id private, so it
+            // is read from its `Debug`, which starts with it.
+            assert!(
+                format!("{theirs:?}").starts_with(&format!("CueRow {{ id: {:?},", mine.id)),
+                "{mine:?} against {theirs:?}"
+            );
             assert_eq!(mine.hot_kind(), theirs.hot_kind(), "{mine:?}");
             assert_eq!(mine.memory_entry(), theirs.memory_entry(), "{mine:?}");
         }
@@ -1106,6 +1147,26 @@ mod tests {
         assert_eq!(picker_label(21), None);
         assert_eq!(picker_label(0), None);
         assert_eq!(drawn_rgb(22).as_deref(), Some("#28E214"));
+    }
+
+    /// `(1, n)` as the app's `beat_fraction` gives it back from `1 / n`:
+    /// every power of two, and not 49, the first that does not.
+    #[test]
+    fn one_over_n_is_taken_as_the_app_takes_it() {
+        for n in [2, 3, 4, 8, 16, 32, 48, 64, 1024, 32_768] {
+            assert!(one_over_comes_back(n), "{n}");
+        }
+        assert!(!one_over_comes_back(49));
+        assert!((2..49).all(one_over_comes_back));
+        let pair = |numerator, denominator| {
+            beat_pair(BeatLoop {
+                numerator,
+                denominator,
+            })
+            .is_none()
+        };
+        assert!(pair(1, 64) && pair(1, 1) && pair(65_535, 1));
+        assert!(!pair(1, 49) && !pair(3, 2) && !pair(0, 1) && !pair(1, 0));
     }
 
     #[test]

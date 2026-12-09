@@ -410,6 +410,42 @@ fn ids_the_reads_cannot_address_are_not_found() {
     );
 }
 
+/// An add to a track whose `UUID` is NULL or not text: upstream's
+/// `add_cue` reads it as text and refuses `no track`, so the check says
+/// `not_found` too. An edit by cue of such a track reads no `UUID`.
+#[test]
+fn an_add_needs_the_tracks_uuid_as_text() {
+    let (_dir, copy) = copy(
+        "UPDATE djmdContent SET UUID = NULL WHERE ID = '10000';\n\
+         UPDATE djmdContent SET UUID = 42 WHERE ID = '10001';\n\
+         UPDATE djmdContent SET UUID = x'00' WHERE ID = '10002';\n",
+    );
+    for track in ["10000", "10002"] {
+        for change in [
+            add(track, CuePad::Memory, 99_000),
+            add_loop(track, hot('P'), 0, 10, None),
+        ] {
+            refuses(
+                &copy,
+                &change,
+                CueRefusalReason::NotFound,
+                &format!("track {track}'s UUID is not stored as text"),
+            );
+        }
+    }
+    // The column's text affinity stores the number 42 as text: taken.
+    for track in ["10001", "10003"] {
+        assert_eq!(
+            check(&copy, &add(track, CuePad::Memory, 99_000)),
+            would_add(CueOp::Add, track)
+        );
+    }
+    assert_eq!(
+        check(&copy, &CueChange::Delete { cue: "9001".into() }),
+        would_edit(CueOp::Delete, "10000", "9001", false)
+    );
+}
+
 /// A deleted cue, a cue of a deleted track, a cue whose track is gone, and
 /// a deleted track's add: `not_found`, for every edit by cue.
 #[test]
@@ -556,8 +592,9 @@ fn a_pad_held_twice_names_both_cues() {
 }
 
 /// A position up to the track's `Length` and one second is taken, one
-/// millisecond more is not, for a cue and for a loop's end; a track whose
-/// length is 0 has no bound.
+/// millisecond more is not, for a cue and for a loop's start; a loop's end
+/// has no bound (the app's deck does not clamp it); a track whose length
+/// is 0 has no bound.
 #[test]
 fn a_position_past_the_end_is_refused() {
     // 10000 is 240 s long; 10003 is made 0.
@@ -574,13 +611,20 @@ fn a_position_past_the_end_is_refused() {
             CueRefusalReason::InvalidValue,
             "241001 ms is past the end of track 10000 (240 s long; up to 241000 ms",
         );
+        // A loop's start only: the app does not clamp its end.
+        for out_ms in [241_000, 241_001, u32::MAX] {
+            assert_eq!(
+                op(&add_loop("10000", pad, 240_000, out_ms, None)),
+                would_add(CueOp::AddLoop, "10000")
+            );
+        }
         assert_eq!(
-            op(&add_loop("10000", pad, 240_000, 241_000, None)),
+            op(&add_loop("10000", pad, 241_000, 242_000, None)),
             would_add(CueOp::AddLoop, "10000")
         );
         refuses(
             &copy,
-            &add_loop("10000", pad, 240_000, 241_001, None),
+            &add_loop("10000", pad, 241_001, 242_000, None),
             CueRefusalReason::InvalidValue,
             "241001 ms is past the end",
         );
@@ -618,7 +662,17 @@ fn a_loop_ends_after_it_starts_and_its_beats_are_n_or_1_over_n() {
             );
         }
     }
-    for (numerator, denominator) in [(3, 2), (2, 2), (0, 1), (1, 0), (0, 0), (2, 4), (4, 3)] {
+    // 1/49 does not come back whole from the app's arithmetic.
+    for (numerator, denominator) in [
+        (3, 2),
+        (2, 2),
+        (0, 1),
+        (1, 0),
+        (0, 0),
+        (2, 4),
+        (4, 3),
+        (1, 49),
+    ] {
         refuses(
             &copy,
             &add_loop(
@@ -845,9 +899,10 @@ fn a_pad_move_names_the_cues_it_shifts() {
 }
 
 /// Only a hot cue moves: a memory cue, the Active Loop and a `Kind` that
-/// names no pad are `wrong_kind`. A track whose live hot cues share a pad,
-/// or whose `Kind` upstream's move cannot read, is `invalid_value`; a move
-/// to the cue's own pad still writes nothing.
+/// names no pad are `wrong_kind`. A track whose `Kind` upstream's move
+/// cannot read is `invalid_value`. Two cues on one pad both shift, as
+/// upstream shifts them and the app's drag sends it; a move to the cue's
+/// own pad still writes nothing.
 #[test]
 fn a_pad_move_needs_a_hot_cue_and_a_track_upstream_reads_right() {
     let mut sql = row("9100", "10002", "99", "100", "-1");
@@ -881,11 +936,37 @@ fn a_pad_move_needs_a_hot_cue_and_a_track_upstream_reads_right() {
         CueRefusalReason::WrongKind,
         "cue 9100 is not on a hot cue pad (Kind 99)",
     );
-    refuses(
-        &copy,
-        &pad("9003", 'A'),
-        CueRefusalReason::InvalidValue,
-        "track 10000 holds two hot cues on pad B (cue 9002 and cue 9101)",
+    let shift = |cue: &str, from, to| PadShift {
+        cue: cue.into(),
+        from,
+        to,
+    };
+    assert_eq!(
+        check(&copy, &pad("9003", 'A')),
+        CueCheck::WouldWrite {
+            op: CueOp::Pad,
+            track: "10000".into(),
+            cue: Some("9003".into()),
+            shifted: vec![
+                shift("9001", 'A', 'B'),
+                shift("9002", 'B', 'C'),
+                shift("9101", 'B', 'C'),
+            ],
+            active_loop_cleared: None,
+            written_again: false,
+        }
+    );
+    // From one of the two: the other stays.
+    assert_eq!(
+        check(&copy, &pad("9101", 'D')),
+        CueCheck::WouldWrite {
+            op: CueOp::Pad,
+            track: "10000".into(),
+            cue: Some("9101".into()),
+            shifted: vec![shift("9003", 'D', 'C')],
+            active_loop_cleared: None,
+            written_again: false,
+        }
     );
     assert!(matches!(
         check(&copy, &pad("9002", 'B')),
@@ -920,14 +1001,26 @@ fn a_pad_move_needs_a_hot_cue_and_a_track_upstream_reads_right() {
 
 /// A memory cue takes 0 to 7 and none, a hot cue the picker's sixteen and
 /// none; 8 for a memory cue, 21 and 0 for a hot cue are refused, and a
-/// value of one list for a cue of the other. The colour a cue shows is
-/// written again.
+/// value of one list for a cue of the other. `written_again` when the cue
+/// stores the value upstream writes (none: 255 for a memory cue, 0 for a
+/// hot one); a NULL, -1 or out-of-range value with none asked is a change.
 #[test]
 fn a_colour_is_one_of_the_cues_list() {
-    let (_dir, copy) = copy(
+    let mut sql = String::from(
         "UPDATE djmdCue SET Color = 3 WHERE ID = '9004';\n\
          UPDATE djmdCue SET ColorTableIndex = 22 WHERE ID = '9001';\n",
     );
+    for (id, kind, set) in [
+        ("9110", "0", "Color = 255"),
+        ("9111", "0", "Color = NULL"),
+        ("9112", "0", "Color = 9"),
+        ("9113", "1", "ColorTableIndex = NULL"),
+        ("9114", "2", "ColorTableIndex = 70"),
+    ] {
+        sql += &row(id, "10003", kind, "1000", "-1");
+        writeln!(sql, "UPDATE djmdCue SET {set} WHERE ID = '{id}';").unwrap();
+    }
+    let (_dir, copy) = copy(&sql);
     let color = |cue: &str, color| CueChange::Color {
         cue: cue.into(),
         color,
@@ -940,10 +1033,10 @@ fn a_colour_is_one_of_the_cues_list() {
                 "{cue} {value}"
             );
         }
-        // 9004 shows Yellow; the loops store -1, shown as none.
+        // 9004 stores 3, the loops -1: none writes 255, a change.
         assert_eq!(
             check(&copy, &color(cue, None)),
-            would_edit(CueOp::Color, track, cue, cue != "9004")
+            would_edit(CueOp::Color, track, cue, false)
         );
         for value in [8, 255] {
             refuses(
@@ -980,6 +1073,19 @@ fn a_colour_is_one_of_the_cues_list() {
         check(&copy, &color("9002", None)),
         would_edit(CueOp::Color, "10000", "9002", true)
     );
+    for (cue, again) in [
+        ("9110", true),
+        ("9111", false),
+        ("9112", false),
+        ("9113", false),
+        ("9114", false),
+    ] {
+        assert_eq!(
+            check(&copy, &color(cue, None)),
+            would_edit(CueOp::Color, "10003", cue, again),
+            "{cue}"
+        );
+    }
     for value in [21, 64, 65, 255] {
         refuses(
             &copy,
@@ -1000,9 +1106,10 @@ fn a_colour_is_one_of_the_cues_list() {
 
 // -------------------------------------------------------------- comments
 
-/// A comment is one line, trimmed: a control character (C0, DEL) or white
-/// space at either end is refused; empty clears; the comment a cue has is
-/// written again.
+/// A comment is what the app's one-line field sends: a line break (CR,
+/// LF) or white space its trim takes off at either end is refused; a tab
+/// or another control character inside is taken, as the field keeps it;
+/// empty clears; the comment a cue has is written again.
 #[test]
 fn a_comment_is_one_trimmed_line() {
     let (_dir, copy) = copy("UPDATE djmdCue SET Comment = 'Drop' WHERE ID = '9001';\n");
@@ -1018,6 +1125,12 @@ fn a_comment_is_one_trimmed_line() {
         ("x\u{85}", false),
         ("\u{85}x", false),
         ("a  b", false),
+        ("a\tb", false),
+        ("a\0b", false),
+        ("a\u{1f}b", false),
+        ("a\u{7f}b", false),
+        ("\0x", false),
+        ("x\u{7f}", false),
     ] {
         assert_eq!(
             check(&copy, &comment(text)),
@@ -1036,15 +1149,17 @@ fn a_comment_is_one_trimmed_line() {
         ),
         would_edit(CueOp::Comment, "10000", "9002", true)
     );
-    for text in ["a\nb", "a\tb", "a\rb", "a\0b", "a\u{1f}b", "a\u{7f}b", "\n"] {
+    for text in ["a\nb", "a\rb", "a\r\nb", "\n", "\nx", "x\r"] {
         refuses(
             &copy,
             &comment(text),
             CueRefusalReason::InvalidValue,
-            "holds a control character",
+            "holds a line break",
         );
     }
     for text in [
+        "\tx",
+        "x\t",
         " x",
         "x ",
         " ",
@@ -1071,6 +1186,9 @@ fn a_comment_is_one_trimmed_line() {
 fn the_active_loop_is_a_memory_loops() {
     let mut sql = row("9100", "10001", "2", "1000", "2000");
     sql += &row("9101", "10003", "0", "1000", "2000");
+    // A `Kind` of 4.5 reads as 4 in the index, but upstream clears only a
+    // `Kind` that is 4 (`Kind = 4` in its SQL): not named.
+    sql += &row("9102", "10003", "4.5", "3000", "4000");
     let (_dir, copy) = copy(&sql);
     let active = |cue: &str, on| CueChange::ActiveLoop {
         cue: cue.into(),

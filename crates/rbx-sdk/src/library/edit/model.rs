@@ -1601,7 +1601,9 @@ pub enum CuePad {
 /// is `(n, 1)`, less than one beat `(1, n)` for a whole `n` from 2 (4 beats
 /// `(4, 1)`, half a beat `(1, 2)`). The cue check takes no other pair:
 /// upstream's app makes only these (`beat_fraction`,
-/// `src-tauri/src/cues.rs:384`).
+/// `src-tauri/src/cues.rs:384`), and `(1, n)` only where its arithmetic on
+/// `1 / n` gives `n` back (every power of two; not 49, the first that does
+/// not).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BeatLoop {
     pub numerator: u16,
@@ -1636,8 +1638,8 @@ pub enum CueChange {
     /// A memory cue's colour (0 to 7) or a hot cue's (one of the sixteen of
     /// upstream's app's picker); `None` for none.
     Color { cue: String, color: Option<u8> },
-    /// The cue's name: one line, no white space at either end; empty
-    /// clears it.
+    /// The cue's name: no line break (CR, LF), no white space at either
+    /// end, as the app's one-line field sends it; empty clears it.
     Comment { cue: String, comment: String },
     /// A memory loop made the track's Active Loop, or no longer.
     ActiveLoop { cue: String, on: bool },
@@ -1730,11 +1732,10 @@ pub enum CueRefusalReason {
     NotFound,
     /// A value upstream's app never sends: a letter past `P`, a loop that
     /// does not end after it starts, a beat length other than `(n, 1)` or
-    /// `(1, n)`, a colour outside the cue's list, a comment with a control
-    /// character or white space at either end, a position past the
-    /// track's end; or a track upstream's call would not read right (a pad
-    /// move on a track where two live hot cues share a pad, a cue whose
-    /// `Kind` upstream reads as an integer and is not stored as one).
+    /// `(1, n)`, a colour outside the cue's list, a comment with a line
+    /// break or white space at either end, a position (a loop's start) past
+    /// the track's end; or a cue upstream's call would not read (a `Kind`
+    /// it reads as an integer and that is not stored as one).
     InvalidValue,
     /// The cue is not of the kind the change needs: a pad move of a cue
     /// that is not a hot cue, an Active Loop of a cue that is not a memory
@@ -1789,8 +1790,10 @@ pub enum CueCheck {
         /// An Active Loop turned on: the cue that is the track's Active
         /// Loop now, which goes back to a plain memory loop.
         active_loop_cleared: Option<String>,
-        /// A colour or a comment the cue already shows: upstream's call
-        /// writes the row again, with nothing changed to see.
+        /// A colour or a comment the cue already stores as upstream would
+        /// write it (a colour of none: 255 for a memory cue, 0 for a hot
+        /// one): upstream's call writes the row again, with no value
+        /// changed.
         written_again: bool,
     },
     /// Nothing to write: a pad move to the cue's own pad (not called), an
