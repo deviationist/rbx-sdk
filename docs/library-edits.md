@@ -1584,7 +1584,8 @@ through the call upstream's app makes for it (`src-tauri/src/cues.rs`'s
 back. An add names its track by id, every other change its cue by the id
 `LibraryCopy::cues` gives (`library.md`, *Cues*). Each call is one upstream
 transaction (`prepare`, then one immediate transaction that stamps each row
-it writes with the update number and moves the counter). No file is
+it writes with the update number and moves the counter), but a loop add,
+which is two (*A loop is two transactions*, below). No file is
 written: neither upstream's crate nor its app's cue commands write the
 analysis files' cue sections, so a copy edited here holds cues in
 `djmdCue` that its analysis files do not.
@@ -1592,6 +1593,7 @@ analysis files' cue sections, so a copy edited here holds cues in
 | Change | Upstream call | What upstream writes |
 |---|---|---|
 | `Add { track, pad, position_ms }` | `Writer::add_cue(track, kind, position_ms)` (`:3212`), `kind` 0 for `CuePad::Memory`, a hot cue's by its letter (`A` to `C` are 1 to 3, `D` to `P` 5 to 17) | one new row: a decimal `ID` from 1 below 2^32, a new version 4 `UUID`, `ContentID` and `ContentUUID` (the track's `UUID`), `InMsec`, the three `In*` frames 0, the four `Out*` NULL, `Kind`, `Color` 255 (memory) or -1 (hot), `ColorTableIndex` 0, `ActiveLoop` 0, `Comment` `''`, `BeatLoopSize` and `CueMicrosec` NULL, a live row's bookkeeping, `created_at` = `updated_at` |
+| `AddLoop { track, pad, in_ms, out_ms, beats }` | `add_beat_loop(track, kind, in_ms, out_ms, beats)` (`:3351`), `kind` as for `Add`, `beats` as `(numerator, denominator)`, as the app's pad or MEMORY pressed while a loop plays | `Add`'s row, committed (first transaction, first update number); then `OutMsec` the end and `BeatLoopSize` `(numerator << 16) \| denominator` (0 for none), with a second update number, one above the first, and a new `updated_at` (second transaction). `created_at` is the first's stamp |
 | `Pad { cue, pad }` | `move_hot_cue(cue, kind)` (`:3410`), as the app's drag in its HOT CUE list | `Kind` of the cue and of every live hot cue of the track whose pad lies between the two, each one pad toward the pad the cue left (two cues on one pad both); one update number |
 | `Color { cue, color }` | `set_cue_colour(cue, color)` (`:3283`), as the app's colour menu | a memory cue's (`Kind` 0 or 4) `Color` (none: 255); a hot cue's `ColorTableIndex` (none, the menu's Reset: 0). Written also when the value stays |
 | `Comment { cue, comment }` | `set_cue_comment(cue, comment)` (`:3310`), as the app's name field | `Comment` (`""` unnames it). Written also when the text stays |
@@ -1600,10 +1602,8 @@ analysis files' cue sections, so a copy edited here holds cues in
 
 Every row written gets `rb_local_usn` and `updated_at`; the counter is set
 to the update number (the counter's next, or past every table upstream
-counts, `USN_TABLES`; `djmdCue` is not one). `AddLoop` (upstream's
-`add_beat_loop`, two transactions) is not taken yet: `failed`,
-`unsupported`, `library_changed: false`, checked right after the access,
-before anything is looked at. There is no move of a cue's position:
+counts, `USN_TABLES`; `djmdCue` is not one). There is no move of a cue's
+position:
 upstream's app never sends `move_cue` (decision 13). There is no Undo: the
 way back is the copy the caller keeps.
 
@@ -1615,7 +1615,11 @@ session, on the writer's own connection, so a dry run and the edit answer
 the same: a hot cue add on a pad that holds a live hot cue is `pad_taken`
 (the crate would put a second cue on the pad); a memory add within 20 ms
 of a MEMORY entry is that entry, not called (`matched: true`); a memory add
-on a track with ten entries is `memory_full` (decision 12); a colour
+on a track with ten entries is `memory_full` (decision 12); a memory loop
+within 20 ms of a memory loop at both ends is that loop, as a cue point a
+point; a loop that does not end after it starts, and a beat length other
+than the app's `(n, 1)` and `(1, n)` (`beat_fraction`), are
+`invalid_value`; a colour
 outside the cue's list (memory 0 to 7; hot the app's picker's sixteen,
 decision 14), a comment its one-line field cannot send (a line break, white
 space its trim takes off at either end) and a start past the track's end
@@ -1641,22 +1645,22 @@ Refused before anything is written:
 | `read_only_mode` | `access` is `ReadOnly`; checked first, nothing is looked at |
 | `not_at_rest`, `target_unsafe`, `app_running` | *The target and the write checks*; the first and the last not with the override |
 | `not_found` | a track or cue id the reads cannot address (step 3); no live track for an add, or one whose `UUID` is not text (upstream's add refuses it); no live cue; a cue whose track is not live (step 5). Upstream's own `no track <id>` and `no cue <id>` (pinned), should a race let one through, on the terms below |
-| `invalid_value` | a letter past `P`, a colour in neither list, a comment the app never sends (step 3); a colour outside the cue's own list, a start past the track's `Length` and one second, a `Kind` (an Active Loop: also `InMsec`, `OutMsec`) upstream reads as an integer and that is not stored as one (step 5); for a change upstream's call would write, an update number upstream could not take (step 5): no update counter row, or two, a counter or a highest `rb_local_usn` of its `USN_TABLES` (pinned) not stored as an integer, a counter at its highest. Upstream's own `next_usn` would fail there, inside its transaction, before it writes; the check names the column. Upstream's `<kind> is not a cue kind rekordbox uses`, `<kind> is not a hot cue slot rekordbox has` and `cue colour is outside rekordbox's palette` (pinned) |
+| `invalid_value` | a letter past `P`, a loop that does not end after it starts, a beat length the app does not make, a colour in neither list, a comment the app never sends (step 3); a colour outside the cue's own list, a start past the track's `Length` and one second, a `Kind` (an Active Loop: also `InMsec`, `OutMsec`) upstream reads as an integer and that is not stored as one, and for a colour, a pad move or an Active Loop a `Kind` stored as an integer outside 0 to 255, which the reads list as a memory cue and upstream's call reads as another kind (step 5; for a colour **a marked departure from upstream's app**, decision 15: the app would write it into `ColorTableIndex`); for a change upstream's call would write, an update number upstream could not take (step 5): no update counter row, or two, a counter or a highest `rb_local_usn` of its `USN_TABLES` (pinned) not stored as an integer, a counter at its highest; for a loop add, a first update number at the highest an `i64` holds (its second transaction could not number the end, after the first wrote the start). Upstream's own `next_usn` would fail there, inside its transaction, before it writes; the check names the column. Upstream's `<kind> is not a cue kind rekordbox uses`, `a loop has to end after it starts`, `a beat loop needs a length`, `<kind> is not a hot cue slot rekordbox has` and `cue colour is outside rekordbox's palette` (pinned) |
 | `wrong_kind` | a pad move of a memory cue, the Active Loop or a `Kind` with no pad; an Active Loop of a hot cue or a memory cue point (step 5). Upstream's `a memory cue has no hot cue slot`, `cue <id> is not in a hot cue slot` and `only a memory loop can be the Active Loop` (pinned) |
-| `pad_taken` | a hot cue add on a pad that holds a live hot cue (step 5) |
-| `memory_full` | a memory add, no entry within 20 ms, on a track with ten MEMORY entries (step 5) |
+| `pad_taken` | a hot cue add, a cue point or a loop, on a pad that holds a live hot cue (step 5) |
+| `memory_full` | a memory add, a cue point or a loop, no entry within 20 ms, on a track with ten MEMORY entries (step 5) |
 
 The steps, in order. The library does not change before step 7; every
 refusal comes before it. From step 7 on, a failure is `failed` with
 `library_changed: true`: discard the copy.
 
 1. `access` is read-only: `refused`, `read_only_mode`. Nothing is looked at.
-   A loop add: `failed`, `unsupported`.
 2. The target and the write checks (*The target and the write checks*). No
    share guard: no file is written.
 3. What needs no library, the cue check's first part: the track or cue id
    in its own decimal spelling (a cue id also from 1 below 2^32), the
-   letter, the colour, the comment. Before anything is opened for writing.
+   letter, a loop's ends and beat length, the colour, the comment. Before
+   anything is opened for writing.
 4. Upstream's `Writer` on the copy, automatic backups off.
 5. The cue check, whole, in the writer's session on its own connection:
    what must exist and upstream's app's rules, in the app's order (the pad,
@@ -1680,7 +1684,8 @@ refusal comes before it. From step 7 on, a failure is `failed` with
    `refused` only when the same session reads the track's cue rows and the
    counter as they were; any other refusal is `failed`, `internal`, with
    upstream's message, and any other error is `failed`; both with
-   `library_changed: true`.
+   `library_changed: true`. A loop add that fails also names the cue it
+   left (*A loop is two transactions*).
 8. After, in the same session: the track's rows again.
 9. The writer is dropped. No sidecar file of the database may remain; with
    the override, those left are recorded in `overridden_checks` instead.
@@ -1689,10 +1694,12 @@ refusal comes before it. From step 7 on, a failure is `failed` with
     exactly as upstream's call changes them: each row it writes with only
     the columns it sets changed, its `rb_local_usn` the update number and
     its `updated_at` the call's one new stamp; an add's one new row as
-    above, column for column (its id the one upstream gave, its `UUID` new);
+    above, column for column (its id the one upstream gave, its `UUID` new;
+    a loop's end, beat length, second update number and second stamp);
     every other row, deleted ones included, as it was; upstream's count of
     the rows it wrote the same. The update counter at the update number
-    when a row was written (above the one before), as it was when none was
+    when a row was written (above the one before; a loop add's the second
+    of its two), as it was when none was
     (a match, a pad move to the cue's own pad, an Active Loop in its
     state). The other tracks' cue rows and every other table as they were.
     The track's cues as the reads list them (`LibraryCopy::cues`) are its
@@ -1701,6 +1708,29 @@ refusal comes before it. From step 7 on, a failure is `failed` with
     call made (a match, a pad move to the cue's own pad) nothing was
     written, and a failure says `library_changed: false`.
 11. `edited`.
+
+**A loop is two transactions.** Upstream's `add_beat_loop` commits the
+new row (its `add_cue`), then, in a second transaction, the loop's end and
+beat length. A failure in the second (an error, or a panic in the call)
+leaves a live cue with no end: on a hot pad a hot cue point, in the MEMORY
+list a memory cue point. The edit then reads the track's cue rows and the
+update counter again in the same session and compares the rows with step
+6's. A new row is taken for the loop's start only when it has the shape of
+the row upstream's first transaction writes and its second did not finish:
+the track's `ContentID`, the `Kind` and `InMsec` asked, `OutMsec` and
+`BeatLoopSize` NULL, live, `created_at` equal to `updated_at`, and the
+update number step 6 foresaw as its `rb_local_usn`, with the counter at
+it. The outcome is then `failed`, `library_changed: true`, with
+`partial_cue` naming that cue's id and the message saying so ("the loop's
+start was written as cue 4711 on pad C, with no end: the add is partial"),
+as a create at an index names the node it left (*Playlists*). Any other
+new row (another program's, written while the write checks were
+overridden) is listed in the message as a new row not known to be the
+loop's start, and gives no `partial_cue`; so do no new row (the first
+transaction failed: "holds no new cue") and a read that fails, each said
+in the message. Discard the copy. Upstream's own refusals of a loop add (an end at or before the
+start, a beat length with a zero half; then `add_cue`'s) come before its
+first transaction; the edit refuses each first anyway.
 
 Every upstream call is guarded: a panic in one is `failed` (`internal`),
 with `library_changed` as that step knows it. A panic anywhere else is
@@ -1711,7 +1741,7 @@ a refusal about a cue or a track (`not_found`, `invalid_value`,
 
 The outcome (`json-shape.md`, *Cue outcome*) gives the track (`{ id, title
 }`), the cue (the one added, the entry a memory add matched, the one
-edited), `changed`, `matched` (a memory add), `rows`, the cue `before` and
+edited), `changed`, `matched` (a memory add, a cue point or a loop), `rows`, the cue `before` and
 `after` as the reads give it (`null` before an add and after a delete),
 `shifted` (a pad move: each other hot cue moved, `{ cue, from, to }`) and
 `active_loop_cleared` (an Active Loop change: the cue cleared, or `null`;
@@ -1734,7 +1764,7 @@ included; the read-back compares it byte for byte.
 
 | Change | May change | Must not change |
 |---|---|---|
-| `Add` | one new `djmdCue` row of the track; `agentRegistry.localUpdateCount` | the track's other cue rows; other tracks' cues; every other table (the hot cue banks included); the share folder, the analysis files, every audio file |
+| `Add`, `AddLoop` | one new `djmdCue` row of the track (a loop's written twice: its start, then its end); `agentRegistry.localUpdateCount` (a loop's twice) | the track's other cue rows; other tracks' cues; every other table (the hot cue banks included); the share folder, the analysis files, every audio file |
 | `Pad` | `Kind`, `rb_local_usn`, `updated_at` of the cue and of the hot cues between the two pads; the counter (nothing for its own pad) | as above |
 | `Color` | the cue's `Color` (memory) or `ColorTableIndex` (hot), `rb_local_usn`, `updated_at`; the counter | as above |
 | `Comment` | the cue's `Comment`, `rb_local_usn`, `updated_at`; the counter | as above |

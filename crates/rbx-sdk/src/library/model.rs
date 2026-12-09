@@ -258,6 +258,23 @@ impl fmt::Display for CueInfoKind {
     }
 }
 
+/// One colour of upstream's app's hot cue colour picker
+/// ([`hot_cue_colors`](super::hot_cue_colors)): the colours a hot cue's
+/// colour edit takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct HotCueColor {
+    /// The `ColorTableIndex` it is stored as: what a hot cue's colour edit
+    /// takes (`CueChange::Color`) and what [`CueInfo::color`] gives.
+    pub color: u8,
+    /// Its label in the picker, `Color 1` to `Color 16` in the picker's
+    /// order: [`CueInfo::color_name`] of a hot cue of this colour.
+    pub color_name: String,
+    /// As upstream paints it, `#RRGGBB`: [`CueInfo::color_rgb`] of a hot cue
+    /// of this colour.
+    pub color_rgb: Option<String>,
+}
+
 /// A playlist a track is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

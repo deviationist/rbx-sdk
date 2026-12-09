@@ -28,7 +28,7 @@ use super::copy::LibraryCopy;
 use super::edit::{
     trimmed_by_the_app, BeatLoop, CueChange, CueCheck, CueOp, CuePad, CueRefusalReason, PadShift,
 };
-use super::model::{CueInfo, CueInfoKind};
+use super::model::{CueInfo, CueInfoKind, HotCueColor};
 use super::open::guard;
 use crate::error::LibraryError;
 use crate::version::LIBRARY_SCHEMA_VERSION;
@@ -37,9 +37,33 @@ use crate::version::LIBRARY_SCHEMA_VERSION;
 /// (its labels `Color 1` to `Color 16`): `ColorTableIndex` values. A copy
 /// of `HOT` in `src/views/player/CueColorMenu.tsx:10` at `v1.11.0`, re-read
 /// at each upstream bump (decision 14). Upstream's crate takes any index up
-/// to 64; the app sends only these, or none (its Reset).
+/// to 64; the app sends only these, or none (its Reset). Public through
+/// [`hot_cue_colors`].
 pub(crate) const HOT_CUE_PICKER: [u8; 16] =
     [49, 56, 60, 62, 1, 3, 9, 15, 18, 22, 26, 30, 32, 38, 41, 46];
+
+/// The hot cue colours upstream's app's colour picker offers, in its order:
+/// the sixteen a hot cue's colour edit takes (`CueChange::Color`; none is
+/// `None`, the picker's Reset), each with the label the picker shows
+/// (`Color 1` to `Color 16`) and the colour upstream paints it in
+/// (`rbl_anlz::cue_colour_drawn`), as [`CueInfo`] names a hot cue's colour.
+///
+/// The values are a copy of `HOT` in upstream's app's
+/// `src/views/player/CueColorMenu.tsx:10` at `v1.11.0`, re-read at each
+/// upstream bump: upstream's crate takes any index up to 64, and the app
+/// sends only these. A memory cue takes `0` to `7` instead
+/// (`CueInfo::color_name` names them). Needs no library.
+#[must_use]
+pub fn hot_cue_colors() -> Vec<HotCueColor> {
+    HOT_CUE_PICKER
+        .iter()
+        .map(|&color| HotCueColor {
+            color,
+            color_name: picker_label(color).unwrap_or_default(),
+            color_rgb: drawn_rgb(color),
+        })
+        .collect()
+}
 
 /// The memory cue colours' names, `djmdCue.Color` 0 to 7: upstream's app's
 /// MEMORY colour menu (`MEMORY_CUE_COLOURS`, `src/lib/memoryCueColours.ts:31`),
@@ -334,6 +358,33 @@ pub(super) fn read(copy: &LibraryCopy, track: &str) -> Result<Vec<CueInfo>, Libr
         .collect())
 }
 
+/// [`LibraryCopy::cue`]: the live cue `cue` and its track, as [`read`]
+/// lists it. An id the index cannot address (not a decimal from 1 below
+/// 2^32 in its own spelling), no live row with the id, a cue of a track
+/// that is not live, and a row the list does not give by that id are all
+/// `None`: a cue edit refuses each (`not_found`). The track is found as a
+/// cue edit finds it (upstream's `Writer::cue_owner`).
+pub(super) fn read_one(
+    copy: &LibraryCopy,
+    cue: &str,
+) -> Result<Option<(String, CueInfo)>, LibraryError> {
+    if cue_id(cue).is_some() {
+        return Ok(None);
+    }
+    let Some(track) = cue_owner(&copy.db, cue)? else {
+        return Ok(None);
+    };
+    let listed = match read(copy, &track) {
+        Ok(listed) => listed,
+        Err(LibraryError::UnknownTrack(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(listed
+        .into_iter()
+        .find(|info| info.id == cue)
+        .map(|info| (track, info)))
+}
+
 /// A track's live cues as [`read`] gives them, decoded from its `djmdCue`
 /// rows as stored, on any connection to the library (the writer's, in a cue
 /// edit, which has no index of its own): upstream's index reads each live
@@ -494,7 +545,12 @@ enum ByCue<'a> {
 pub(crate) fn check(lib: &rbl_db::Library, change: &CueChange) -> Result<CueCheck, LibraryError> {
     let checked = rules(lib, change)?;
     if matches!(checked, CueCheck::WouldWrite { .. }) {
-        if let Some(refusal) = update_number(lib)? {
+        let numbers = if matches!(change, CueChange::AddLoop { .. }) {
+            2
+        } else {
+            1
+        };
+        if let Some(refusal) = update_number(lib, numbers)? {
             return Ok(refusal);
         }
     }
@@ -509,15 +565,25 @@ pub(crate) fn check(lib: &rbl_db::Library, change: &CueChange) -> Result<CueChec
 /// one. Refused here, `invalid_value`, naming the column, so a dry run says
 /// what the edit does. A call that writes nothing (an Active Loop in its
 /// state, a pad move to its own pad) does not reach it.
-fn update_number(lib: &rbl_db::Library) -> Result<Option<CueCheck>, LibraryError> {
-    Ok(super::edit::read::next_update_number(lib)?
-        .err()
-        .map(|why| {
-            refused(
-                CueRefusalReason::InvalidValue,
-                format!("{why}: upstream's call would fail to number its write, before it writes"),
-            )
-        }))
+///
+/// A loop add (`add_beat_loop`, `write.rs:3351`) takes `numbers` 2: its
+/// second transaction, the loop's end, runs `next_usn` again after the
+/// first committed the start, one above it. A counter whose first number is
+/// the highest an `i64` holds would leave the start written with no end,
+/// so it is refused too, before anything is written.
+fn update_number(lib: &rbl_db::Library, numbers: i64) -> Result<Option<CueCheck>, LibraryError> {
+    let message = match super::edit::read::next_update_number(lib)? {
+        Ok(next) if next.checked_add(numbers - 1).is_some() => return Ok(None),
+        Ok(next) => format!(
+            "the update number upstream's call takes is {next}, the highest there is: a loop add \
+             takes two, and upstream's second transaction (the loop's end) would fail to number \
+             its write after the first wrote the loop's start"
+        ),
+        Err(why) => {
+            format!("{why}: upstream's call would fail to number its write, before it writes")
+        }
+    };
+    Ok(Some(refused(CueRefusalReason::InvalidValue, message)))
 }
 
 /// The cue check without the update number.
@@ -897,14 +963,35 @@ fn add(
 // ------------------------------------------------------- an edit by cue
 
 /// A cue whose `Kind` upstream's call reads as an integer, which fails on
-/// anything stored otherwise.
-fn kind_not_integer(row: &CueRow) -> Option<CueCheck> {
-    row.kind.as_integer().is_none().then(|| {
-        refused(
+/// anything stored otherwise; or one whose `Kind` is an integer the index
+/// and upstream's call read as two different kinds. The index (and so
+/// [`LibraryCopy::cues`], what a head shows) reads `Kind` as a `u8` and an
+/// integer outside it (256, -1) as 0, a memory cue (`rbl-index`'s
+/// `read_cue`); upstream's `set_cue_colour`, `move_hot_cue` and
+/// `set_active_loop` read it as an `i64`, so the same row is a hot cue to
+/// `set_cue_colour`, which would write a memory colour asked for it into
+/// `ColorTableIndex`. A change whose meaning hangs on the kind (a colour, a
+/// pad move, an Active Loop) is refused for such a row, naming the stored
+/// `Kind`; a delete does not read it.
+fn kind_unusable(row: &CueRow) -> Option<CueCheck> {
+    let Some(kind) = row.kind.as_integer() else {
+        return Some(refused(
             CueRefusalReason::InvalidValue,
             format!(
                 "cue {}'s Kind is not stored as an integer ({:?}): upstream's call cannot read it",
                 row.id, row.kind
+            ),
+        ));
+    };
+    (i64::from(row.kind_number()) != kind).then(|| {
+        refused(
+            CueRefusalReason::InvalidValue,
+            format!(
+                "cue {}'s Kind is stored as {kind}: the library reads list it as Kind {} (a \
+                 memory cue), while upstream's call reads {kind}, so the two disagree on what \
+                 the cue is",
+                row.id,
+                row.kind_number()
             ),
         )
     })
@@ -925,7 +1012,7 @@ fn pad_name(slot: usize) -> char {
 /// A pad move: upstream's `move_hot_cue`'s refusals (`write.rs:3410`) in
 /// its order, then the cues it shifts, by its rule.
 fn pad_move(track: &LiveTrack, rows: &[CueRow], row: &CueRow, pad: char) -> CueCheck {
-    if let Some(refusal) = kind_not_integer(row) {
+    if let Some(refusal) = kind_unusable(row) {
         return refusal;
     }
     let kind = row.kind.number();
@@ -1016,7 +1103,7 @@ fn pad_move(track: &LiveTrack, rows: &[CueRow], row: &CueRow, pad: char) -> CueC
 /// (`write.rs:3283`: Kind 0 and 4 are memory cues, any other a hot cue),
 /// in the lists upstream's app's menu offers (`CueColorMenu.tsx`).
 fn color_change(track: &LiveTrack, row: &CueRow, color: Option<u8>) -> CueCheck {
-    if let Some(refusal) = kind_not_integer(row) {
+    if let Some(refusal) = kind_unusable(row) {
         return refusal;
     }
     let memory = matches!(row.kind.number(), 0 | 4);
@@ -1063,7 +1150,7 @@ fn color_change(track: &LiveTrack, row: &CueRow, color: Option<u8>) -> CueCheck 
 /// The Active Loop: upstream's `set_active_loop`'s refusals (`write.rs:3523`)
 /// on the columns it reads as integers, then the state.
 fn active_loop(track: &LiveTrack, rows: &[CueRow], row: &CueRow, on: bool) -> CueCheck {
-    if let Some(refusal) = kind_not_integer(row) {
+    if let Some(refusal) = kind_unusable(row) {
         return refusal;
     }
     let point = |value: &Stored| match value {
@@ -1219,6 +1306,93 @@ mod tests {
     /// also for rows stored oddly: a `Kind` stored as a real or text, NULL
     /// and negative points, a NULL `Color`, an id the index cannot read,
     /// deleted rows, comments and beats.
+    /// A `Kind` stored as an integer outside a `u8` (256, -1): the index
+    /// reads it as 0, a memory cue, and lists it so; upstream's calls read
+    /// the `i64`, so to `set_cue_colour` it is a hot cue (a memory colour
+    /// asked for it, 3, is in the picker, and would go to
+    /// `ColorTableIndex`). Every change whose meaning hangs on the kind (a
+    /// colour, a pad move, an Active Loop) is refused, `invalid_value`,
+    /// naming the stored `Kind`; a delete, which reads no kind, is taken.
+    #[test]
+    fn a_kind_the_index_and_upstream_read_apart_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        fixture_sql(
+            &master,
+            "INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, Color, \
+             ColorTableIndex, Comment, rb_local_deleted, created_at, updated_at) VALUES \
+             ('8101', '10003', 1000, 3000, 256, -1, 0, '', 0, '2026-01-01', '2026-01-01'), \
+             ('8102', '10003', 5000, 7000, -1, -1, 0, '', 0, '2026-01-01', '2026-01-01');",
+        )
+        .unwrap();
+        let options = crate::library::model::LibraryOptions {
+            passphrase: Some(FIXTURE_PASSPHRASE.into()),
+            ..Default::default()
+        };
+        let copy = LibraryCopy::open(&master, &options).unwrap();
+        // The reads list both as memory loops.
+        let listed = copy.cues("10003").unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed
+            .iter()
+            .all(|cue| cue.kind == CueInfoKind::Memory && cue.pad.is_none()));
+        for (cue, stored) in [("8101", "256"), ("8102", "-1")] {
+            for change in [
+                CueChange::Color {
+                    cue: cue.into(),
+                    color: Some(3),
+                },
+                CueChange::Color {
+                    cue: cue.into(),
+                    color: None,
+                },
+                CueChange::Pad {
+                    cue: cue.into(),
+                    pad: 'A',
+                },
+                CueChange::ActiveLoop {
+                    cue: cue.into(),
+                    on: true,
+                },
+            ] {
+                let CueCheck::WouldRefuse { reason, message } =
+                    copy.check_cue_change(&change).unwrap()
+                else {
+                    panic!("{change:?}: not refused");
+                };
+                assert_eq!(reason, CueRefusalReason::InvalidValue, "{message}");
+                assert!(
+                    message.contains(&format!("cue {cue}'s Kind is stored as {stored}")),
+                    "{message}"
+                );
+            }
+            assert!(matches!(
+                copy.check_cue_change(&CueChange::Delete { cue: cue.into() })
+                    .unwrap(),
+                CueCheck::WouldWrite {
+                    op: CueOp::Delete,
+                    ..
+                }
+            ));
+        }
+        // A `Kind` inside a `u8` reads alike: 0 and 4 memory, the rest hot.
+        for kind in [0_i64, 4, 1, 17, 99, 255] {
+            let row = CueRow {
+                id: "1".into(),
+                live: true,
+                kind: Stored::Integer(kind),
+                in_ms: Stored::Integer(0),
+                out_ms: Stored::Null,
+                color: Stored::Null,
+                color_table: Stored::Integer(0),
+                beat_loop: Stored::Null,
+                comment: String::new(),
+                comment_text: true,
+            };
+            assert_eq!(kind_unusable(&row), None, "{kind}");
+        }
+    }
+
     #[test]
     fn rows_decode_as_the_index_reads_them() {
         let dir = tempfile::tempdir().unwrap();

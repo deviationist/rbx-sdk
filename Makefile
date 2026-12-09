@@ -30,6 +30,7 @@ check:
 		--test edit_track --test edit_track_no_events --test edit_artwork --test edit_artwork_no_events --test edit_delete --test edit_delete_no_events \
 		--test edit_my_tags --test edit_my_tags_no_events --test edit_reload --test edit_reload_no_events --test edit_playlist --test edit_playlist_no_events \
 		--test library_share_check --test library_artwork \
+		--test library_cues --test edit_cue --test edit_cue_no_events \
 		--test write_checks --test write_checks_apps
 	RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack
 	$(MAKE) test-scripts

@@ -1738,7 +1738,9 @@ pub enum CueRefusalReason {
     /// `(1, n)`, a colour outside the cue's list, a comment with a line
     /// break or white space at either end, a position (a loop's start) past
     /// the track's end; or a cue upstream's call would not read (a `Kind`
-    /// it reads as an integer and that is not stored as one).
+    /// it reads as an integer and that is not stored as one), or would read
+    /// as another kind than the library reads list it (a `Kind` stored as
+    /// an integer outside 0 to 255).
     InvalidValue,
     /// The cue is not of the kind the change needs: a pad move of a cue
     /// that is not a hot cue, an Active Loop of a cue that is not a memory
@@ -1891,12 +1893,14 @@ pub struct CueEdited {
     /// comment on a cue whose `Comment` is NULL is a change (it writes
     /// `''`), as a colour of none on a NULL colour is.
     pub changed: bool,
-    /// A memory add: `true` when an entry within 20 ms was taken for it and
-    /// nothing was written, `false` when the cue was added. Absent for every
-    /// other change.
+    /// A memory add, a cue point or a loop: `true` when an entry within 20
+    /// ms was taken for it (a loop: within 20 ms at both ends) and nothing
+    /// was written, `false` when the cue was added. Absent for every other
+    /// change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<bool>,
-    /// The `djmdCue` rows upstream wrote: 1 for an add, a colour, a comment
+    /// The `djmdCue` rows upstream wrote: 1 for an add (a loop add's one
+    /// row, written twice: its start, then its end), a colour, a comment
     /// and a delete; the cue and each hot cue shifted for a pad move; the
     /// cue and the Active Loop it cleared for an Active Loop turned on. 0
     /// for a memory add that matched, a pad move to the cue's own pad and
@@ -1972,4 +1976,14 @@ pub struct CueFailure {
     /// been changed and should be discarded. Any failure stops a run of
     /// edits on the copy, either way.
     pub library_changed: bool,
+    /// A loop add whose start was written and whose end was not: the id of
+    /// the cue it left, a cue point with no end (on the pad asked, or in
+    /// the MEMORY list), as the same session read it after the failure:
+    /// a new row shaped as upstream's first transaction writes the start,
+    /// with the update number the edit foresaw and the counter at it.
+    /// Upstream's `add_beat_loop` is two transactions, the start, then the
+    /// end; the second failed. Absent for every other failure, and when no
+    /// such row was found (another program's new row is never named).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_cue: Option<String>,
 }

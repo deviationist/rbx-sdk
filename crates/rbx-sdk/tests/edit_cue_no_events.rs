@@ -6,7 +6,8 @@
 //! share folder (with its artwork and analysis files) and the audio files
 //! not even opened: a cue edit writes no analysis file. A change refused
 //! after the writer opened the copy (`pad_taken`, `not_found`), a memory
-//! add that matches an entry, a pad move to the cue's own pad and an Active
+//! add (a cue point or a loop) that matches an entry, a pad move to the
+//! cue's own pad and an Active
 //! Loop set to the state it has do not modify `master.db`; a colour or a
 //! comment the cue holds already does, as upstream writes it again. Own
 //! binary on purpose (see `library_paths_no_open.rs`): the claim is about
@@ -138,6 +139,16 @@ fn a_library_in_use_is_never_opened_and_a_granted_cue_edit_writes_only_its_targe
         pad,
         position_ms,
     };
+    let add_loop = |track: &str, pad: CuePad, in_ms: u32, out_ms: u32| CueChange::AddLoop {
+        track: track.into(),
+        pad,
+        in_ms,
+        out_ms,
+        beats: Some(rbx_sdk::BeatLoop {
+            numerator: 4,
+            denominator: 1,
+        }),
+    };
     let comment = |cue: &str, text: &str| CueChange::Comment {
         cue: cue.into(),
         comment: text.into(),
@@ -158,6 +169,7 @@ fn a_library_in_use_is_never_opened_and_a_granted_cue_edit_writes_only_its_targe
             on: true,
         },
         CueChange::Delete { cue: "9001".into() },
+        add_loop("10000", CuePad::Hot('E'), 5000, 6875),
     ];
     let quiet = |what: &str, events: &[(ReadFlags, PathBuf, String)], lib_master: &Path| {
         let wrote: Vec<_> = events
@@ -252,6 +264,20 @@ fn a_library_in_use_is_never_opened_and_a_granted_cue_edit_writes_only_its_targe
         (changes[5].clone(), true, true),
         // Gone now: not found, nothing written.
         (changes[5].clone(), false, false),
+        // A loop: on a taken pad refused; added, two transactions on the
+        // copy; a memory loop within 20 ms at both ends matched.
+        (
+            add_loop("10000", CuePad::Hot('A'), 5000, 6000),
+            false,
+            false,
+        ),
+        (changes[6].clone(), true, true),
+        (add_loop("10001", CuePad::Memory, 8010, 15_990), true, false),
+        (
+            add_loop("10000", CuePad::Memory, 20_000, 21_875),
+            true,
+            true,
+        ),
     ];
     for (round, (change, edited, writes)) in rounds.into_iter().enumerate() {
         let outcome = edit_cue(&lib.master, &change, &options);
