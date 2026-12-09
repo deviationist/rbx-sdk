@@ -28,6 +28,9 @@
 //! And the artwork: each track's details carry its artwork path
 //! (`TrackDetails::artwork_path`), and `check_artwork_image` makes the
 //! checks an artwork edit makes on its image, as a read (`artwork_image`).
+//! And the cues: a track's cue list (`LibraryCopy::cues`), and the checks
+//! a cue edit makes before it writes, as a read
+//! (`LibraryCopy::check_cue_change`, `cues`).
 //!
 //! Feature `rekordbox`. The JSON shape is `docs/json-shape.md` (*Library*),
 //! the rules are `docs/library.md`. The module tree and the re-exports below
@@ -52,6 +55,7 @@ mod artwork_image;
 pub(crate) use apps::stand_in as apps_stand_in;
 mod check;
 mod copy;
+mod cues;
 mod details;
 mod edit;
 mod holders;
@@ -92,6 +96,7 @@ pub use edit::{
     FieldValue, FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote,
     TableDump, WrittenFile,
 };
+pub use edit::{BeatLoop, CueChange, CueCheck, CueOp, CuePad, CueRefusalReason, PadShift};
 pub use edit::{
     DeletedPlaylist, EditPlaylistOptions, EditedPlaylist, NewPlaylistKind, PlaylistChange,
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,
@@ -104,11 +109,11 @@ pub use edit::{
 pub use importable::is_importable;
 pub use in_use::{library_in_use, write_checks};
 pub use model::{
-    AnalysisState, ColorChoice, CueSummary, FileCounts, FileExample, Holder, InUse, LibraryCheck,
-    LibraryInfo, LibraryOptions, LibraryProvenance, LocalLookupFailure, LocalTrackOutcome,
-    LookupFailure, MyTag, MyTagCategory, MyTagRef, PairReport, PathCheckOptions, PathReport,
-    PathState, PlaylistKind, PlaylistNode, PlaylistRef, RunningApp, SharedLocalPath, TrackDetails,
-    TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix, WriteChecks,
+    AnalysisState, ColorChoice, CueInfo, CueInfoKind, CueSummary, FileCounts, FileExample, Holder,
+    InUse, LibraryCheck, LibraryInfo, LibraryOptions, LibraryProvenance, LocalLookupFailure,
+    LocalTrackOutcome, LookupFailure, MyTag, MyTagCategory, MyTagRef, PairReport, PathCheckOptions,
+    PathReport, PathState, PlaylistKind, PlaylistNode, PlaylistRef, RunningApp, SharedLocalPath,
+    TrackDetails, TrackOutcome, TrackPage, TrackPath, TrackSummary, UnmappedPrefix, WriteChecks,
 };
 pub use query::{SearchField, SortKey, TrackQuery, TrackSource};
 pub use share_check::{share_check, ShareProblem, ShareReason};

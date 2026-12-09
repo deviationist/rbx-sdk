@@ -193,6 +193,71 @@ pub struct CueSummary {
     pub active_loop: bool,
 }
 
+/// One cue of a track, as upstream's app lists it in its cue panels
+/// ([`LibraryCopy::cues`](super::LibraryCopy::cues)): a hot cue, a memory
+/// cue, or a loop of either.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CueInfo {
+    pub schema_version: u32,
+    /// `djmdCue.ID`, what a cue edit takes. Empty for a cue whose id the
+    /// index cannot read (not a number below 2^32): listed, not editable.
+    pub id: String,
+    /// A memory cue (the MEMORY list: `Kind` 0, or 4 for the Active Loop)
+    /// or a hot cue (any other `Kind`).
+    pub kind: CueInfoKind,
+    /// A hot cue's pad, `A` to `P`; `None` for a memory cue, and for a cue
+    /// whose `Kind` names no pad.
+    pub pad: Option<char>,
+    /// Milliseconds from the start of the track.
+    pub position_ms: u32,
+    /// A loop's end; `None` for a cue point.
+    pub end_ms: Option<u32>,
+    /// The track's Active Loop (`Kind` 4).
+    pub active_loop: bool,
+    /// The loop's length in beats as `BeatLoopSize` stores it: `"4"`,
+    /// `"1/2"`; `None` for none (0 or NULL).
+    pub beats: Option<String>,
+    /// The colour as stored: a memory cue's `Color` (0 to 7), a hot cue's
+    /// `ColorTableIndex`; `None` for none.
+    pub color: Option<u8>,
+    /// A memory colour's name (`Pink` … `Purple`); a hot colour's label in
+    /// upstream's app's picker (`Color 1` … `Color 16`). `None` for none,
+    /// and for a hot colour the picker does not offer.
+    pub color_name: Option<String>,
+    /// A hot colour as upstream paints it, `#RRGGBB`; `None` for none, for
+    /// an index upstream does not paint, and for a memory cue.
+    pub color_rgb: Option<String>,
+    /// The cue's name; `""` for none.
+    pub comment: String,
+}
+
+/// What a cue is in upstream's app: a row of its MEMORY list, or a hot cue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CueInfoKind {
+    Memory,
+    Hot,
+}
+
+impl CueInfoKind {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Hot => "hot",
+        }
+    }
+}
+
+impl fmt::Display for CueInfoKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A playlist a track is in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

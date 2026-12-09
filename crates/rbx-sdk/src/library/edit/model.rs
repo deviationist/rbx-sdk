@@ -5,7 +5,8 @@
 //! do: they are inert, so a consumer can build options and read outcome JSON
 //! without the write API. Only `add_track`, `edit_track`, `edit_my_tags`,
 //! `reload_tags`, `delete_tracks` and `edit_playlist` need `write` (the
-//! playlist types are under *playlists*).
+//! playlist types are under *playlists*). The cue types (under *Cues*) are
+//! what `LibraryCopy::check_cue_change` takes and gives.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -1579,4 +1580,236 @@ pub struct TableDump {
     /// Every row in key order; each value as SQLite's text of it (a blob as
     /// `x'<hex>'`), NULL as `None`.
     pub rows: Vec<Vec<Option<String>>>,
+}
+
+// ---------------------------------------------------------------------
+// Cues: the change a cue edit takes, and what the cue check says of it
+// (`LibraryCopy::check_cue_change`). The edit itself comes later.
+// ---------------------------------------------------------------------
+
+/// Where a new cue goes: the MEMORY list, or a hot cue pad by its letter,
+/// `A` to `P` in any case. Upstream's app's `CueKind`
+/// (`src-tauri/src/cues.rs:35`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CuePad {
+    Memory,
+    Hot(char),
+}
+
+/// A beat loop's length as rekordbox holds it: a whole number of beats `n`
+/// is `(n, 1)`, less than one beat `(1, n)` for a whole `n` from 2 (4 beats
+/// `(4, 1)`, half a beat `(1, 2)`). The cue check takes no other pair:
+/// upstream's app makes only these (`beat_fraction`,
+/// `src-tauri/src/cues.rs:384`), and `(1, n)` only where its arithmetic on
+/// `1 / n` gives `n` back (every power of two; not 49, the first that does
+/// not).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BeatLoop {
+    pub numerator: u16,
+    pub denominator: u16,
+}
+
+/// One change to a track's cues: what a cue edit takes, and what
+/// `LibraryCopy::check_cue_change` checks. An add names its track by id;
+/// every other change names its cue by the id `LibraryCopy::cues` gives.
+/// No move of a cue's position: upstream's app never sends one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CueChange {
+    /// A cue point at `position_ms` on a hot cue pad or in the MEMORY list.
+    Add {
+        track: String,
+        pad: CuePad,
+        position_ms: u32,
+    },
+    /// A loop from `in_ms` to `out_ms` (after it), with its length in beats
+    /// when known.
+    AddLoop {
+        track: String,
+        pad: CuePad,
+        in_ms: u32,
+        out_ms: u32,
+        beats: Option<BeatLoop>,
+    },
+    /// A hot cue to another pad, `A` to `P` in any case; the hot cues
+    /// between the two pads shift one pad toward the pad it left.
+    Pad { cue: String, pad: char },
+    /// A memory cue's colour (0 to 7) or a hot cue's (one of the sixteen of
+    /// upstream's app's picker); `None` for none.
+    Color { cue: String, color: Option<u8> },
+    /// The cue's name: no line break (CR, LF), no white space at either
+    /// end, as the app's one-line field sends it; empty clears it.
+    Comment { cue: String, comment: String },
+    /// A memory loop made the track's Active Loop, or no longer.
+    ActiveLoop { cue: String, on: bool },
+    /// The cue taken out.
+    Delete { cue: String },
+}
+
+impl CueChange {
+    /// The operation, as an outcome names it.
+    #[must_use]
+    pub fn op(&self) -> CueOp {
+        match self {
+            Self::Add { .. } => CueOp::Add,
+            Self::AddLoop { .. } => CueOp::AddLoop,
+            Self::Pad { .. } => CueOp::Pad,
+            Self::Color { .. } => CueOp::Color,
+            Self::Comment { .. } => CueOp::Comment,
+            Self::ActiveLoop { .. } => CueOp::ActiveLoop,
+            Self::Delete { .. } => CueOp::Delete,
+        }
+    }
+}
+
+/// The operation of a [`CueChange`]. Stable: it is in the JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CueOp {
+    Add,
+    AddLoop,
+    Pad,
+    Color,
+    Comment,
+    ActiveLoop,
+    Delete,
+}
+
+impl CueOp {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::AddLoop => "add_loop",
+            Self::Pad => "pad",
+            Self::Color => "color",
+            Self::Comment => "comment",
+            Self::ActiveLoop => "active_loop",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+impl fmt::Display for CueOp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A hot cue a pad move shifts: from its pad to the next one toward the
+/// pad the moved cue left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct PadShift {
+    pub cue: String,
+    pub from: char,
+    pub to: char,
+}
+
+/// Why a cue change is declined. Stable: it is in the JSON. The cue check
+/// gives the last five; the first four are the edit's own (its access
+/// mode, target guard and write checks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CueRefusalReason {
+    /// The caller did not allow writes (`AccessMode::ReadOnly`).
+    ReadOnlyMode,
+    /// The library looks in use: its folder holds the database's own
+    /// SQLite sidecar files (`-wal`, `-shm`, `-journal`).
+    NotAtRest,
+    /// The target is not a plain library copy.
+    TargetUnsafe,
+    /// rekordbox, its agent or rbxport is running on this machine.
+    AppRunning,
+    /// The track or cue id is not one the library reads address (a track
+    /// id not in its own decimal spelling; a cue id not in its own decimal
+    /// spelling, 0, or 2^32 and above), no live track or live cue has it,
+    /// or the cue's track is not a live track.
+    NotFound,
+    /// A value upstream's app never sends: a letter past `P`, a loop that
+    /// does not end after it starts, a beat length other than `(n, 1)` or
+    /// `(1, n)`, a colour outside the cue's list, a comment with a line
+    /// break or white space at either end, a position (a loop's start) past
+    /// the track's end; or a cue upstream's call would not read (a `Kind`
+    /// it reads as an integer and that is not stored as one).
+    InvalidValue,
+    /// The cue is not of the kind the change needs: a pad move of a cue
+    /// that is not a hot cue, an Active Loop of a cue that is not a memory
+    /// loop.
+    WrongKind,
+    /// A hot cue add on a pad that holds a hot cue already.
+    PadTaken,
+    /// A memory add on a track whose MEMORY list holds ten entries.
+    MemoryFull,
+}
+
+impl CueRefusalReason {
+    /// The `snake_case` name the JSON uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnlyMode => "read_only_mode",
+            Self::NotAtRest => "not_at_rest",
+            Self::TargetUnsafe => "target_unsafe",
+            Self::AppRunning => "app_running",
+            Self::NotFound => "not_found",
+            Self::InvalidValue => "invalid_value",
+            Self::WrongKind => "wrong_kind",
+            Self::PadTaken => "pad_taken",
+            Self::MemoryFull => "memory_full",
+        }
+    }
+}
+
+impl fmt::Display for CueRefusalReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What a cue edit would do with a change on a library copy, by the rules
+/// it runs before it writes (`LibraryCopy::check_cue_change`): a read, so
+/// a dry run and the edit give the same answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CueCheck {
+    /// Upstream's call would be made and would write.
+    WouldWrite {
+        op: CueOp,
+        /// The track whose cues change.
+        track: String,
+        /// The cue changed; `None` for an add (its id is upstream's to
+        /// choose).
+        cue: Option<String>,
+        /// A pad move: each other hot cue it shifts, in pad order.
+        shifted: Vec<PadShift>,
+        /// An Active Loop turned on: the cue that is the track's Active
+        /// Loop now, which goes back to a plain memory loop.
+        active_loop_cleared: Option<String>,
+        /// A colour or a comment the cue already stores as upstream would
+        /// write it (a colour of none: 255 for a memory cue, 0 for a hot
+        /// one): upstream's call writes the row again, with no value
+        /// changed.
+        written_again: bool,
+    },
+    /// Nothing to write: a pad move to the cue's own pad (not called), an
+    /// Active Loop set to the state it has (called, and upstream writes
+    /// nothing).
+    Unchanged {
+        op: CueOp,
+        track: String,
+        cue: String,
+    },
+    /// A memory add within 20 ms of an entry the MEMORY list holds: that
+    /// entry is the cue, and nothing is written.
+    Matches { cue: String },
+    /// Declined: nothing would be written.
+    WouldRefuse {
+        reason: CueRefusalReason,
+        message: String,
+    },
 }

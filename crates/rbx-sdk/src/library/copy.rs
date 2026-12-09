@@ -13,16 +13,16 @@ use std::sync::OnceLock;
 
 use tempfile::TempDir;
 
-use super::edit::{RowSnapshot, TableDump};
+use super::edit::{CueChange, CueCheck, RowSnapshot, TableDump};
 use super::model::{
-    ColorChoice, LibraryInfo, LibraryOptions, LibraryProvenance, LocalTrackOutcome, LookupFailure,
-    MyTagCategory, PathCheckOptions, PathReport, PlaylistNode, TrackDetails, TrackOutcome,
-    TrackPage,
+    ColorChoice, CueInfo, LibraryInfo, LibraryOptions, LibraryProvenance, LocalTrackOutcome,
+    LookupFailure, MyTagCategory, PathCheckOptions, PathReport, PlaylistNode, TrackDetails,
+    TrackOutcome, TrackPage,
 };
 use super::open::{self, guard};
 use super::query::TrackQuery;
 use super::tracks::color_shown;
-use super::{edit, lookup, my_tags, paths, playlists};
+use super::{cues, edit, lookup, my_tags, paths, playlists};
 use crate::error::LibraryError;
 use crate::path_map::normalize;
 use crate::version::LIBRARY_SCHEMA_VERSION;
@@ -405,6 +405,53 @@ impl LibraryCopy {
             return Err(LibraryError::UnknownTrack(id.to_string()));
         }
         edit::read::live_my_tag_ids(&self.db, id)
+    }
+
+    /// A track's cues, as upstream's app lists them in its cue panels
+    /// (`track_cues`): its hot cues, memory cues and loops, in upstream's
+    /// index order (by position, then by `Kind`), each with its id, the
+    /// address a cue edit takes. [`TrackDetails::cues`] stays the counts.
+    ///
+    /// Upstream's reads: its index (`rbl_index::Library::cues_of`: id,
+    /// position, end, kind, colours, the memory colour read as 0 to 7 or
+    /// none) and each cue's comment (`rbl_db::details::cue_comments`); the
+    /// loop's length in beats (`BeatLoopSize`, as stored) is the SDK's own
+    /// read, which no read of upstream's gives. A hot colour is named by
+    /// its place in upstream's app's picker (`Color 1` … `Color 16`) and
+    /// given as upstream paints it (`rbl_anlz::cue_colour_drawn`). A cue
+    /// whose id the index cannot read has an empty `id`: listed, not
+    /// editable.
+    ///
+    /// No live track with that id (in its own decimal spelling) is
+    /// `UnknownTrack`; a track with none has an empty list. A read that
+    /// fails is `Unreadable`.
+    pub fn cues(&self, track: &str) -> Result<Vec<CueInfo>, LibraryError> {
+        cues::read(self, track)
+    }
+
+    /// What a cue edit would do with `change` on this copy: the checks it
+    /// makes before it writes, as a read, the same code, so a dry run and
+    /// the edit cannot disagree (`docs/library.md`, *Cues*).
+    ///
+    /// They are upstream's app's rules, which live in its command layer
+    /// and interface rather than in upstream's crates, so the SDK restates
+    /// them, each with its source: a hot cue add on a pad that holds one is
+    /// `pad_taken`; a memory add within 20 ms of a MEMORY entry is that
+    /// entry ([`CueCheck::Matches`], nothing written), and with ten entries
+    /// `memory_full`; a beat length other than `(n, 1)` or `(1, n)`, a
+    /// colour outside the cue's list (memory 0 to 7, hot the picker's
+    /// sixteen), a comment the app's one-line field cannot send (a line
+    /// break, white space at either end), and a position (a loop's start)
+    /// past the track's end (its `Length` and one second) are
+    /// `invalid_value`;
+    /// a pad move to the cue's own pad is [`CueCheck::Unchanged`]. A cue id
+    /// the index cannot read, a cue no live row has, a cue of a track that
+    /// is not live, and a track that is not live are `not_found`.
+    ///
+    /// Reads only. A read that fails is `Unreadable`; a refusal is
+    /// [`CueCheck::WouldRefuse`], never an error.
+    pub fn check_cue_change(&self, change: &CueChange) -> Result<CueCheck, LibraryError> {
+        cues::check(&self.db, change)
     }
 
     /// One live track's raw columns that its details do not show
