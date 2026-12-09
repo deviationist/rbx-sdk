@@ -4,8 +4,11 @@ Status: proposed 2026-12-06. Cycle 1 (the analysis lock, My Tags,
 playlists): the operator's decisions recorded 2026-12-07 (*Decisions
 recorded*), released 2026-12-07 as SDK `0.11.0` and rb-cli `0.13.0`.
 Cycle 2 (artwork, Reload Tag): proposed 2026-12-07, the operator's
-decisions 5 to 9 recorded 2026-12-07 (*Decisions recorded*), for SDK
-`0.12.0` and rb-cli `0.14.0`. Cycle 3 (cues): planned. Base branch: `main`. Slug:
+decisions 5 to 11 recorded 2026-12-07 (*Decisions recorded*), released
+2026-12-09 as SDK `0.12.0` and rb-cli `0.14.0`. Cycle 3 (cues): planned
+2026-12-09 (*Cycle 3*), for SDK `0.13.0` and rb-cli `0.15.0`; its
+decisions 12 to 14 are open. Cycle 4 is the USB export, planned in
+`usb-export.md` (the operator's decision, 2026-12-09). Base branch: `main`. Slug:
 `more-edits`. The follow-ups of `edit-delete-tracks.md` (*Follow-ups*, and
 the fields its decision 1 left out), surveyed together and cut into
 development cycles (`docs/releasing.md`, *Development cycles*), each one SDK
@@ -17,7 +20,7 @@ pattern), `write-checks.md` (the two tiers and the override),
 Upstream is read at the pinned tag, `v1.11.0`; every upstream `file:line`
 below is there, and `write.rs` is `crates/rbl-db/src/write.rs`. SDK
 `file:line`s are `main` at `4bca98f`; rb-cli's are `main` at `967e0a4`
-(`0.12.0`), but in *Cycle 2*, which names its own.
+(`0.12.0`), but in *Cycle 2* and *Cycle 3*, which name their own.
 
 ## Why
 
@@ -68,9 +71,10 @@ shows it, how each stays safe, and what fits one cycle.
   (a typed BPM, left out by decision 2), the "Add My Tag to the Comments"
   preference,
   the selection loops with their roll back (`each_track`, `roll_back`,
-  `src-tauri/src/commands.rs:5068`, `:5098`), the memory-cue policies of
-  its cue panel (*Cues*), Convert Memory Cues to Hot Cues, the "Library
-  Protection" preference.
+  `src-tauri/src/commands.rs:5068`, `:5098`), Convert Memory Cues to Hot
+  Cues, the "Library Protection" preference. (The app's cue rules, the
+  taken pad and the memory list's 20 ms and ten, are restated in cycle 3:
+  *Cycle 3*, *The app's rules*.)
 - **Installing into a live library.** Unchanged: every write goes to a copy
   the caller owns.
 - **Upstream writes outside the scope asked**: My Tag catalog edits, moving
@@ -320,7 +324,7 @@ it (`library-undo.md`, *Audit*).
 |---|---|---|---|
 | A memory or hot cue | `add_cue(track, kind, position_ms)` `:3212` | kind 4 or above 17; `no track` | always adds |
 | A loop | `add_beat_loop(track, kind, in, out, beat_loop)` `:3351` (`add_loop` `:3331` over it) | an end not after the start; a zero length; as `add_cue` | always adds; **two transactions** (`add_cue`, then the out point and length) |
-| Move | `move_cue(cue, position_ms)` `:3385` | nothing (a missing cue writes 0 rows) | yes |
+| Move | `move_cue(cue, position_ms)` `:3385` | nothing (a missing cue writes 0 rows, and the counter) | yes |
 | Another pad | `move_hot_cue(cue, kind)` `:3410` | not a pad rekordbox has; a memory cue; `no cue` | no (the same pad writes nothing) |
 | Colour | `set_cue_colour(cue, colour)` `:3283` | outside rekordbox's palette; a missing cue fails its read | yes |
 | Comment | `set_cue_comment(cue, text)` `:3310` | nothing | yes |
@@ -331,11 +335,13 @@ it (`library-undo.md`, *Audit*).
   one, which would leave two cues on the pad (`add_cue` inserts without
   looking). The app refuses it ("Hot Cue A has been set since",
   `cues.rs:249`).
-- **App only**: the memory panel's policy, a memory cue within 20 ms of
+- **App only**: the memory list's rules, a memory cue within 20 ms of
   one already there is that one (nothing written) and at most 10 memory
-  cues or loops (`cues.rs:197`, `:227`); the loop length from a fraction
-  (`beat_fraction`, `:384`); a missing cue reported from 0 rows
-  (`cues.rs:107-170`); Convert Memory Cues to Hot Cues.
+  cues or loops (`cues.rs:197`, applied to every memory add by
+  `apply_recorded`, `:227`, not only by the panel); the loop length from
+  a fraction (`beat_fraction`, `:384`); a missing cue reported from 0 rows
+  (`cues.rs:107-170`); Convert Memory Cues to Hot Cues. The UI never sends
+  `move_cue` at `v1.11.0` (*Cycle 3*, *What upstream offers (cycle 3)*).
 - **Reads**: `rbl_index::Library::cues_of` (`crates/rbl-index/src/lib.rs:623`,
   each cue's id, position, end, kind and colours),
   `rbl_db::details::cue_comments` (`details.rs:278`),
@@ -1648,76 +1654,705 @@ is built.
 
 ---
 
-## Cycle 3 (planned): cues
+## Cycle 3: cues
 
-### SDK
+Planned 2026-12-09, after cycle 2's release (SDK `0.12.0`, rb-cli
+`0.14.0`). The cut: a track's hot cues, memory cues and loops, through the
+seven cue calls upstream's app sends (the eighth, `move_cue`, it never
+sends: decision 13), in one SDK release (`0.13.0`) and one
+rb-cli release (`0.15.0`). Three questions are the operator's, decisions 12
+to 14 (*Open decisions (cycle 3)*); the plan is written with the
+recommendation of each, and every option that departs from rbxport's app is
+marked as such. Upstream is still read at `v1.11.0`; SDK `file:line`s in
+this section are `main` at `18f1d15` (`0.12.0`), rb-cli's are `main` at
+`5485d23` (`0.14.0`).
 
-**Read**: `LibraryCopy::cues(id) -> Result<Vec<CueInfo>, LibraryError>`, the
-track's cues in position order: `{ id, kind (memory, hot with its letter,
-active_loop), position_ms, end_ms (null for a cue point), colour,
-memory_colour, comment, beat_loop }`, from `rbl_index::Library::cues_of`
-and `rbl_db::details::cue_comments`.
+What is new: the first edits addressed by something other than a track or
+a playlist (a cue, by its `djmdCue.ID`); the first call that is two
+upstream transactions for every use (a loop); and the first rules of
+upstream's app the SDK restates rather than calls, because they live in
+the app's command layer, not in its crates (*The app's rules*). No file is
+written: every cue edit is a `djmdCue` write through upstream's crate, and
+neither the crate nor the app's cue commands write the analysis files'
+cue sections (*Cues and loops*, above).
 
-**Write**:
+### Where the SDK and rb stand (after cycle 2)
+
+- **SDK** (`0.12.0`): `add_track`, `edit_track` (19 fields, `artwork`
+  among them), `edit_my_tags`, `reload_tags`, `delete_tracks`,
+  `edit_playlist`; `share_check`, `check_artwork_image`. The cue read is a
+  count: `TrackDetails.cues` is a `CueSummary` (`hot_cues`, `hot_letters`,
+  `memory_cues`, `loops`, `active_loop`; `library/model.rs:187`), built
+  from upstream's index (`cue_summary`, `library/details.rs:21`). No cue
+  ids, positions, colours or comments.
+- **rb** (`0.14.0`): `rb library track` prints the cue summary
+  (`--fields cues`); no cue list, no cue write.
+
+### What upstream offers (cycle 3)
+
+Read at the tag: `write.rs` (`:886-3611`, the cue calls, `CueRow`,
+`cue_owner`, `cue_rows`), `crates/rbl-index/src/lib.rs` (`Cue`,
+`cues_of`, `kind_of_letter`), `crates/rbl-db/src/details.rs`
+(`cue_comments` `:278`, `memory_cue_colours` `:294`),
+`crates/rbl-anlz/src/lib.rs` (`cue_colour_drawn` `:474`), the app's
+`src-tauri/src/cues.rs` and `cue_hot_slots_tests.rs`, `commands.rs`
+(`track_cues` `:3548`, `write_error` `:1106`), the UI's
+`src/views/player/useHotCues.ts`, `useMemoryCues.ts`, `Player.tsx`,
+`CueColorMenu.tsx`, `src/ipc/client.ts`, and `docs/reference/library-undo.md`
+(*Cue and loop Undo*). `docs/reference/device-grid-edits.md` is about grid
+edits on a device's database and has nothing for collection cues;
+`docs/user/` has nothing on cue editing (AppleScript has no cue command).
+
+**Every cue call** runs `prepare` and one immediate transaction (a loop:
+two) that stamps each row it writes with a new `rb_local_usn` and
+`updated_at` and moves the counter. `djmdCue` is not among the tables
+upstream counts (`USN_TABLES`, `write.rs:102`), so the update number comes
+from the counter and those tables. **Four calls commit the counter on 0
+rows**: `move_cue`, `set_cue_comment`, `delete_cue` and the update half of
+`set_cue_colour` run their `UPDATE … WHERE ID = ? AND rb_local_deleted = 0`
+and `set_counter` whatever it matched, so a call on a missing cue still
+writes (the app looks the cue up first, `owner_of`, `cues.rs:283`). Upstream
+gives every refusal as `WriteRefused` with a message; the app maps them all
+to its `ReadOnly` kind (`write_error`, `commands.rs:1106`).
+
+| # | Function (file:line) | Changes | Refuses (crate) | Transactions | Writes on no change |
+|---|---|---|---|---|---|
+| 1 | `add_cue(content, kind, position_ms)` `:3212` | one new row: a decimal `ID` below `MAX_CUE_ID`, a new `UUID`, `ContentID` and `ContentUUID` (the track's), `InMsec`, `In*Frame` 0, `Out*` NULL, `Kind`, `Color` 255 (memory) or -1 (hot), `ColorTableIndex` 0, `ActiveLoop` 0, `Comment` `''`, `BeatLoopSize` NULL | `{kind} is not a cue kind rekordbox uses` (4, or above 17), before `prepare`; `no track {id}` inside the transaction, before the insert. **Not** a pad that holds a cue: it inserts without looking | one | always adds |
+| 2 | `add_beat_loop(content, kind, in, out, beat_loop)` `:3351` (`add_loop` `:3331` over it) | `add_cue`'s row, then `OutMsec` and `BeatLoopSize` (`(numerator << 16) \| denominator`, 0 for none) | `a loop has to end after it starts`; `a beat loop needs a length` (a zero half); both before anything; then `add_cue`'s | **two**: `add_cue`, then the end. A failure in the second leaves the first's row: a cue with no end, on the pad or in the memory list | always adds |
+| 3 | `move_cue(cue, position_ms)` `:3385` | `InMsec` only: a loop's `OutMsec` stays, so a loop's start can be moved past its end | nothing | one; commits the counter on 0 rows | yes |
+| 4 | `move_hot_cue(cue, kind)` `:3410` | `Kind` of the cue and of every hot cue of the track whose pad lies between the two, each shifted one pad toward the pad the cue left (a list drag), one update number | `{kind} is not a hot cue slot rekordbox has` (before `prepare`); `no cue {id}`; `a memory cue has no hot cue slot` (Kind 0); `cue {id} is not in a hot cue slot` (Kind 4, or no pad) | one | no: its own pad writes nothing |
+| 5 | `set_cue_colour(cue, colour)` `:3283` | a memory cue's (Kind 0 or 4) `Color` (0 to 7; none is 255); a hot cue's `ColorTableIndex` (up to 64; none, the menu's Reset, is 0) | `cue colour is outside rekordbox's palette`; a missing cue fails its first read with SQLite's "no rows", not a `WriteRefused` | one | yes |
+| 6 | `set_cue_comment(cue, text)` `:3310` | `Comment` (empty: unnamed) | nothing | one; commits the counter on 0 rows | yes |
+| 7 | `set_active_loop(cue, on)` `:3523` | `Kind` 0 ↔ 4; turning one on also puts the track's other Kind 4 cue back to 0, in the same transaction; `ActiveLoop` (the column) is left | `no cue {id}`; `only a memory loop can be the Active Loop` (not Kind 0 or 4, or no end after its start) | one | no: the state it has writes nothing |
+| 8 | `delete_cue(cue)` `:3492` | `rb_local_deleted = 1` | nothing | one; commits the counter on 0 rows | — |
+
+**Reads in the writer's session**: `Writer::cue_owner` (`:3475`, the
+track of a live cue; `None` for a cue that is not there) and
+`Writer::cue_rows` (`:3568`, every row of a track, deleted ones too, as
+`CueRow`s of the `CUE_STATE` columns, `:888`). `CueRow` gives two of the
+app's decodings: `hot_kind` (`:923`, a live hot cue's pad, the index's
+numeric reading) and `memory_entry` (`:936`, a live memory row's id, start
+and end, NULL and negative points read as 0).
+
+**How the app calls them** (`src-tauri/src/cues.rs`): every cue command
+goes through `edit_cues` (`:299`): the edit gate, the writer, and
+`apply_recorded` (`:227`), which reads the track's rows (`cue_rows`) and
+applies two rules before `apply` (`:107`) calls the crate:
+
+- **A taken pad** (`:241-258`): an `Add` or a valid `AddLoop` on a pad
+  that holds a live hot cue (`hot_kind`) is refused, `Conflict`, "Hot Cue
+  {letter} has been set since", nothing written. The crate would put a
+  second cue on the pad.
+- **The memory list** (`memory_addition`, `:197`; `:260-276`): for a
+  memory `Add` or a valid memory `AddLoop`, a live memory entry
+  (`memory_entry`) within 20 ms is that entry: a point matches a point
+  whose start is within 20 ms, a loop matches a loop whose start and end
+  are each within 20 ms (the nearest wins); the command returns its id and
+  writes nothing. Otherwise, with ten memory entries already (Kind 0 and 4,
+  points and loops), it is refused, `Conflict`, "A track can have at most
+  10 memory cues or loops." Both only for a live track: for any other,
+  the crate's `no track` stands.
+- `apply` then: the letter to a kind (`CueKind::number`, `:44`, any case
+  through `Cue::kind_of_letter`; past `P`, `Malformed`); for the six
+  edits by cue, the owner first (`owner_of`: `no cue {id}`,
+  `NotFound`), and 0 rows reported as `NotFound` after the call, which by
+  then has written the counter (`:119-167`). A loop's beats come as a
+  number and become a fraction (`beat_fraction`, `:384`): a whole
+  number of beats `n` is `(n, 1)` (1 to 65535), less than one beat is
+  `(1, n)` for a whole `n` from 2; anything else is `Malformed`.
+- Each command is one Undo entry, the rows it changed before and after
+  (`CueRevision`, `library-undo.md`, *Cue and loop Undo*).
+
+**What the UI sends** (`src/views/player/`):
+
+| Call | Where | What it sends; what it never sends |
+|---|---|---|
+| `add_cue` | an empty hot pad pressed (`useHotCues.ts:195`); MEMORY (`useMemoryCues.ts:116`) | the playhead (snapped to the nearest beat with Q on) or the deck's cue point, from 0. Never a taken pad (a set pad calls its cue), never an eleventh memory entry (`:96`), never a point already in the list (`:115`) |
+| `add_loop` | an empty hot pad pressed while a loop plays (`useHotCues.ts:189`); MEMORY while a loop plays (`useMemoryCues.ts:107`) | the loop's in and out, with the Auto Beat Loop's length when that set the loop. Never an end at or before the start |
+| `move_cue` | **nothing**: `src/ipc/client.ts:693` defines it and no view calls it at `v1.11.0`; the backend command (`cues.rs:400`) and its Undo label ("Move Cue") exist | — |
+| `move_hot_cue` | a hot cue row dragged onto another row of the HOT CUE list (`useHotCues.ts:211`) | never from a pad to itself, never from an empty pad |
+| `set_cue_colour` | the colour menu of a cue row (`Player.tsx:3277`, `CueColorMenu.tsx`) | a memory cue: one of its eight colours, 0 to 7, or none ("No Color", `:71`, `:85`); a hot cue: one of the picker's sixteen `ColorTableIndex` values, `49, 56, 60, 62, 1, 3, 9, 15, 18, 22, 26, 30, 32, 38, 41, 46` (`:10`), or none ("Reset"). Never another hot value |
+| `set_cue_comment` | the cue row's name field (`Player.tsx:850`) | one line, trimmed (`:870`), saved on Enter also when unchanged; empty clears |
+| `set_active_loop` | the loop button of a MEMORY row, shown only on a loop (`Player.tsx:3213`) | the opposite of the row's state |
+| `delete_cue` | the ✕ of a hot or memory row, Clear Hot Cue, Delete Memory Cue (`useHotCues.ts:200`, `useMemoryCues.ts:157`) | asks nothing first |
+
+**Around it, app only**: Convert Memory Cues to Hot Cues
+(`convert_memory_cues_to_hot`, `cues.rs:456`, a sequence of adds into the
+free pads); the hot cue banks (`djmdSongHotCueBanklist`); cues saved by a
+player over LINK (`save_player_cue`, `write.rs:3637`, which clears the
+pad first: a different contract); the deck's quantise. None is planned.
+
+### The app's rules, and the holes they close
+
+The SDK calls upstream's crate; the rules above live in the app's command
+layer and the UI, which the SDK cannot call. So the SDK restates them,
+each named with its source, checked in the writer's session before the
+call (step 5), with upstream's own decodings (`CueRow::hot_kind`,
+`CueRow::memory_entry`) so a row reads as the app reads it:
+
+| Rule | The app | The SDK | Why |
+|---|---|---|---|
+| A taken pad | refused, "Hot Cue A has been set since" (`cues.rs:256`) | refused, `pad_taken` | the crate would put a second cue on the pad |
+| A memory entry within 20 ms | the existing one, nothing written | the same, `changed: false`, `matched: true` (decision 12) | the app's list never holds two |
+| Ten memory entries | refused (`cues.rs:270`) | refused, `memory_full` (decision 12) | the app's list holds ten; so does rekordbox's |
+| Beats | `(n, 1)` or `(1, n)` (`beat_fraction`) | the same pairs; any other `invalid_value` | the crate takes any pair with no zero |
+| Hot cue colours | the picker's sixteen, or none | the same (decision 14) | the crate takes 0 to 64 |
+| Memory cue colours | 0 to 7, or none | the same | the crate's own range |
+| A comment | one line, trimmed | refused, `invalid_value`: a control character (C0 or DEL), white space at either end. Empty clears | as playlist names (cycle 1) |
+| A pad move to its own pad | never sent | not called: `changed: false`, `rows: 0` | as a rename to the name a node has |
+| A position | the deck's playhead or cue point: inside the track | refused, `invalid_value`, past the track's end (`Length`, whole seconds, plus one second, for rounding); no bound when `Length` is 0 | the crate writes any `u32` |
+| An edit by cue | the cue of a loaded (live) track | `not_found` for a cue whose track is not live | the app's views only show live tracks' cues |
+| A cue id | the index's: a decimal under 2^32; another id is shown with no controls (`dto.rs:312`) | `not_found` for an id not in its own decimal spelling, 0, or 2^32 and above | the read-back reads cues through the index |
+
+Each is pinned where it can be: a test shows the crate writes what the
+SDK refuses (a second cue on a pad, a beat pair `(3, 2)`, an eleventh
+memory entry, a cue past the track's end, a hot colour outside the
+picker), so an upstream crate that adds its own check shows. The app's
+rules themselves are app code: the upstream-bump check (`releasing.md`)
+re-reads `cues.rs` (`memory_addition`, `apply_recorded`, `beat_fraction`)
+and `CueColorMenu.tsx` at each new tag, and the SDK's tests carry the
+app's own cases (`cues.rs:600`, `:633`, `cue_hot_slots_tests.rs`).
+
+### SDK reads (S12)
+
+With `rekordbox`:
+
+```rust
+impl LibraryCopy {
+    /// A track's cues, in upstream's index order (position, then kind):
+    /// `rbl_index::Library::cues_of`, with each cue's comment
+    /// (`rbl_db::details::cue_comments`), memory colour
+    /// (`memory_cue_colours`) and beat length (`BeatLoopSize`, read as
+    /// stored).
+    pub fn cues(&self, track: &str) -> Result<Vec<CueInfo>, LibraryError>;
+
+    /// What `edit_cue` would do with `change` on this copy, by the same
+    /// rules its step 5 runs (*The app's rules*): reads only. rb's dry run
+    /// asks it, so the dry run and the edit cannot disagree.
+    pub fn check_cue_change(&self, change: &CueChange) -> Result<CueCheck, LibraryError>;
+}
+
+pub struct CueInfo {
+    pub schema_version: u32,
+    pub id: String,                 // djmdCue.ID; "" for one the index cannot address (not editable)
+    pub kind: CueInfoKind,          // memory | hot
+    pub pad: Option<char>,          // A to P, a hot cue's
+    pub position_ms: u32,
+    pub end_ms: Option<u32>,        // a loop's end; None for a cue point
+    pub active_loop: bool,          // Kind 4
+    pub beats: Option<String>,      // "4", "1/2"; None for none
+    pub color: Option<u8>,          // as stored: memory 0 to 7, hot ColorTableIndex; None for none
+    pub color_name: Option<String>, // memory: Pink … Purple; hot: "Color 1" … "Color 16", the picker's label
+    pub color_rgb: Option<String>,  // hot: "#RRGGBB" as upstream paints it (rbl_anlz::cue_colour_drawn)
+    pub comment: String,
+}
+
+pub enum CueCheck {
+    WouldWrite { op: CueOp, track: String, cue: Option<String>, shifted: Vec<PadShift>, active_loop_cleared: Option<String>, written_again: bool },
+    Matches { cue: String },        // a memory add within 20 ms of this one
+    WouldRefuse { reason: CueRefusalReason, message: String },
+}
+```
+
+- The list is its own read, as upstream's app reads it in its own command
+  (`track_cues`, `commands.rs:3548`); `TrackDetails.cues` stays the
+  counts. `CueInfo` carries `schema_version` because rb prints one JSON
+  line per cue, as it prints a playlist node.
+- The memory colour names are the eight of `rbl_index::Cue::memory_colour`'s
+  documentation (Pink, Red, Orange, Yellow, Green, Aqua, Blue, Purple);
+  a hot colour's label is its place in the app's picker (decision 14).
+- A row the index reads differently from its columns (a `Kind` stored as
+  a real, a `-1` end) is shown as the index shows it, as the app shows it.
+
+### SDK write (S13, S14): `edit_cue`
 
 ```rust
 #[cfg(feature = "write")]
-pub fn edit_cue(master_db: &Path, change: &CueChange, options: &EditTrackOptions) -> CueOutcome;
+pub fn edit_cue(master_db: &Path, change: &CueChange, options: &EditCueOptions) -> CueOutcome;
 
 #[non_exhaustive]
 pub enum CueChange {
     Add { track: String, pad: CuePad, position_ms: u32 },
-    AddLoop { track: String, pad: CuePad, in_ms: u32, out_ms: u32, beats: Option<(u16, u16)> },
-    Move { cue: String, position_ms: u32 },
-    Pad { cue: String, letter: char },
-    Colour { cue: String, colour: Option<u8> },
+    AddLoop { track: String, pad: CuePad, in_ms: u32, out_ms: u32, beats: Option<BeatLoop> },
+    Pad { cue: String, pad: char },             // another hot cue pad
+    Color { cue: String, color: Option<u8> },
     Comment { cue: String, comment: String },
     ActiveLoop { cue: String, on: bool },
     Delete { cue: String },
 }
-pub enum CuePad { Memory, Hot(char) }   // the app's CueKind; the letter A to P
+#[non_exhaustive]
+pub enum CuePad { Memory, Hot(char) }           // the app's CueKind; A to P, any case
+pub struct BeatLoop { pub numerator: u16, pub denominator: u16 }   // (n, 1) or (1, n)
+pub struct EditCueOptions {
+    pub access: AccessMode,                     // default ReadOnly
+    pub passphrase: Option<String>,
+    pub override_write_checks: bool,
+}
 ```
 
-- Each change calls what upstream's app calls for it (`cues::apply`,
-  `src-tauri/src/cues.rs:107`).
-- The SDK refuses first: a cue that is not live (`not_found`, through
-  `cue_owner`, as the app reports 0 rows); **a hot cue on a pad that holds
-  one** (`pad_taken`, as the app's `apply_recorded`, `cues.rs:249`: the
-  crate would put a second cue on the pad).
-- Upstream's refusals, pinned: a kind it does not use, an end not after the
-  start, a zero length, a pad rekordbox does not have, a memory cue moved to
-  a pad, a colour outside the palette, an Active Loop that is not a memory
-  loop, `no track`, `no cue`: `invalid_value` or `not_found`.
-- Before and after: the track's `djmdCue` rows through `Writer::cue_rows`.
-- **The read-back**: only the rows the change names differ, plus the pads a
-  pad move shifts and the Active Loop a new one clears; every other track's
-  cues unchanged; the analysis files unchanged byte for byte.
-- An `AddLoop` is two upstream transactions: a failure after the first
-  leaves a cue with no end: `failed`, `library_changed: true`.
+- One change per call, through the crate call the app's `apply` makes for
+  it. `color` is spelled as the SDK spells a track's (`colors()`,
+  `ColorChoice`); upstream spells it `colour`.
+- No `Move`: the app's UI never sends `move_cue` (decision 13). The enum
+  is `#[non_exhaustive]`, so adding it later is additive.
+- Options of its own, as `edit_playlist`'s: no path map (rb resolves a
+  `--local-path` to a track id itself).
 
-**May change**: `djmdCue` rows of the one track (new rows; the columns of
-upstream's `CUE_STATE`, `write.rs:888`; `rb_local_usn`, `updated_at`); the
-counter. **Must not**: `djmdContent`, the analysis files, other tracks'
-cues, the hot cue banks.
+| Change | Upstream call | The SDK refuses first | Upstream's refusals (pinned) | The read-back |
+|---|---|---|---|---|
+| `Add` | `add_cue` | the track: `not_found`; a letter past `P`: `invalid_value`; a taken pad: `pad_taken`; a memory cue within 20 ms of a memory cue point: not called, `matched`; ten memory entries: `memory_full`; past the end: `invalid_value` | `no track`: `not_found`; `{kind} is not a cue kind`: unreachable through `CuePad`, pinned | one row more, live, the track's `ContentID` and `ContentUUID`, `Kind`, `InMsec` as asked, `OutMsec` NULL, `Color` 255 or -1, `ColorTableIndex` 0, `Comment` `''`, `ActiveLoop` 0, `BeatLoopSize` NULL; the track's other rows as they were |
+| `AddLoop` | `add_beat_loop` | as `Add`; the end not after the start, or past the end: `invalid_value`; a beat pair that is not `(n, 1)` or `(1, n)`: `invalid_value`; a memory loop within 20 ms at both ends: not called, `matched` | as `Add`, and `a loop has to end after it starts`, `a beat loop needs a length`: `invalid_value` | as `Add`, with `OutMsec` and `BeatLoopSize` as asked |
+| `Pad` | `move_hot_cue` | the cue: `not_found`; not a hot cue (a memory cue, the Active Loop): `wrong_kind`; a letter past `P`: `invalid_value`; its own pad: not called; a track whose live hot cues share a pad, or one whose `Kind` is not stored as an integer: `invalid_value` (the shift would move both, or upstream's read fails) | `no cue`: `not_found`; `a memory cue has no hot cue slot`, `cue … is not in a hot cue slot`: `wrong_kind`; `… is not a hot cue slot rekordbox has`: `invalid_value` | the cue on the pad asked; each hot cue whose pad lies between the two, one pad toward the pad it left; only those rows' `Kind`, `rb_local_usn`, `updated_at` changed |
+| `Color` | `set_cue_colour` | the cue: `not_found`; for a memory cue a value above 7, for a hot cue a value outside the picker's sixteen (0 included: none is `None`): `invalid_value` | `cue colour is outside rekordbox's palette`: `invalid_value` | the cue's `Color` (memory) or `ColorTableIndex` (hot) as asked, the row written also when it held that value |
+| `Comment` | `set_cue_comment` | the cue: `not_found`; a comment the app never sends: `invalid_value` | — | the cue's `Comment`, written also when it held that text |
+| `ActiveLoop` | `set_active_loop` | the cue: `not_found`; not a memory loop: `wrong_kind` | `no cue`: `not_found`; `only a memory loop can be the Active Loop`: `wrong_kind` | the cue's `Kind` 4 (on) or 0 (off); on, the track's other Kind 4 cue at 0; nothing written for the state it has |
+| `Delete` | `delete_cue` | the cue: `not_found` | — | the cue's `rb_local_deleted` 1; nothing else |
 
-### rb
+`reason`: `read_only_mode`, `not_at_rest`, `target_unsafe`, `app_running`,
+`not_found`, `invalid_value`, `wrong_kind`, `pad_taken`, `memory_full`
+(`CueRefusalReason`, `#[non_exhaustive]`; the set may grow).
+
+The steps, numbered as in *The pattern every new write follows*:
+
+1. Read-only: `refused`, `read_only_mode`; nothing is looked at.
+2. The target guard and the write checks, unchanged. No share guard: no
+   file is written.
+3. **Arguments that need no library**: the track or cue id in its own
+   decimal spelling (a cue id also under 2^32 and not 0): `not_found`;
+   the letter (`A` to `P`, any case, upper-cased as the app's
+   `kind_of_letter` does); a loop's end after its start; the beat pair; a
+   comment's characters; a colour in neither list (memory 0 to 7, the hot
+   picker's sixteen) is refused here, and against its cue's kind at step
+   5, once the cue is read.
+4. Upstream's `Writer` on the copy, backups off.
+5. **What must exist, and the app's rules**, in the writer's session: the
+   track (`Writer::has_track`) or the cue (`Writer::cue_owner`, then its
+   track live); the track's rows (`Writer::cue_rows` for upstream's
+   decodings, and every `djmdCue` column of the track's rows as stored,
+   read by the SDK); then the rules of *The app's rules* in the app's
+   order: the pad, then the 20 ms match, then the ten. A match is not
+   called: the outcome is `edited`, `changed: false`, `matched: true`,
+   `cue` the existing one, `rows: 0`, and the read-back checks nothing
+   moved.
+6. **Before**, in the session: the track's rows as read at step 5; a mark
+   of every `djmdCue` row of other tracks (count, highest `rb_local_usn`,
+   a digest of their columns); a mark of every other table but
+   `agentRegistry` (`read::table_marks`, `library/edit/read.rs`); the
+   counter.
+7. **The call**, guarded. Upstream's refusals, told apart by their pinned
+   messages, are `refused` only when a reread in the session shows the
+   track's rows and the counter as they were (for `add_beat_loop`, the
+   refusals come before its first transaction; for the edits by cue, after
+   step 5's checks none can come but in a race). Any other error is
+   `failed`, `library_changed: true` (*A loop is two transactions*).
+8. **After**, in the session: the track's rows; the new cue's id (an add).
+9. The writer is dropped; no sidecar file may remain (with the override,
+   recorded).
+10. **The read-back**, on a fresh private copy: `quick_check`;
+    `LibraryCopy::cues` of the track is `after`; the track's rows differ
+    from before exactly as the table above says, and in no other column
+    (`rb_local_usn` above the one before on every row written,
+    `updated_at`); every other track's cue rows as they were; no other
+    table moved; the counter moved only when a row was written (an Active
+    Loop already in that state, a pad move to its own pad and a match:
+    not).
+11. The outcome.
+
+**A loop is two transactions.** `add_beat_loop` commits the new row
+(`add_cue`), then its end. A failure in the second leaves a live cue with
+no end: on a hot pad, a hot cue point; in the memory list, a memory cue
+point. The SDK reads the track's rows again in the session: when it finds
+that row, the outcome is `failed`, `library_changed: true`,
+`partial_cue` naming its id, and the message says so ("the loop's start
+was written as cue 4711 on pad C, with no end: the add is partial"), as a
+create at an index names the node it left (`edit_playlist`). Discard the
+copy. No other call is two transactions.
+
+**Outcome** (`status`):
+
+| `status` | Fields |
+|---|---|
+| `edited` | `schema_version`, `op` (`add`, `add_loop`, `pad`, `color`, `comment`, `active_loop`, `delete`), `track` (`{ id, title }`), `cue` (the new cue, the one a memory add matched, or the one edited), `changed`, `matched` (a memory add: `true` when an entry within 20 ms was taken for it and nothing written; absent otherwise), `rows` (the `djmdCue` rows written), `before`, `after` (each a `CueInfo`, `null` before an add and after a delete), `shifted` (a pad move: each other cue moved, `{ cue, from, to }`), `active_loop_cleared` (an Active Loop turned on: the cue that was the Active Loop, or `null`), `overridden_checks` |
+| `refused` | `schema_version`, `op`, `track` or `cue`, `reason`, `message` |
+| `failed` | `schema_version`, `op`, `track` or `cue`, `error`, `library_changed`, `partial_cue` (an `add_loop` whose second transaction failed) |
+
+```json
+{ "status": "edited", "schema_version": 1, "op": "pad",
+  "track": { "id": "123456789", "title": "click 120" },
+  "cue": "4711", "changed": true, "rows": 3,
+  "before": { "schema_version": 1, "id": "4711", "kind": "hot", "pad": "C", "position_ms": 8000,
+              "end_ms": null, "active_loop": false, "beats": null, "color": 22,
+              "color_name": "Color 10", "color_rgb": "#28E214", "comment": "Drop" },
+  "after":  { "schema_version": 1, "id": "4711", "kind": "hot", "pad": "A", "position_ms": 8000,
+              "end_ms": null, "active_loop": false, "beats": null, "color": 22,
+              "color_name": "Color 10", "color_rgb": "#28E214", "comment": "Drop" },
+  "shifted": [{ "cue": "4702", "from": "A", "to": "B" }, { "cue": "4705", "from": "B", "to": "C" }],
+  "overridden_checks": null }
+```
+
+**What "unchanged" means**:
+
+| Change | Called | `changed` | The rows |
+|---|---|---|---|
+| A memory add within 20 ms of an entry (decision 12) | no | `false`, `matched: true` | nothing written |
+| Any other add | yes | `true` | one new row |
+| A pad move to its own pad | no | `false` | nothing written |
+| A colour or comment the cue already has | yes, as the app calls it | `false` | written again |
+| An Active Loop set to the state it has | yes, as the app calls it | `false` | nothing written (upstream) |
+| A delete | yes | `true` | tombstoned |
+
+**May change**: the one track's `djmdCue` rows (a new row; `Kind`,
+`Color`, `ColorTableIndex`, `Comment`, `OutMsec`, `BeatLoopSize`,
+`rb_local_deleted` as the change says; `rb_local_usn`, `updated_at`); the
+counter. **Must not**: `djmdContent` and every other table; other tracks'
+cues; the hot cue banks; the share folder and the analysis files; every
+audio file.
+
+**Access and write sites**: `edit_cue` exists only with `write`; its
+options, change, check and outcome types need `rekordbox` only. A new
+`[write]` file, `library/edit/cue.rs` (upstream's `Writer` and its seven
+calls; no SQL that writes). `tools/write-api-probe` names it,
+`scripts/check-write-api.sh` counts it, `tests/write_access.rs` and
+`write_access_no_events.rs` cover it. `CueOutcome`, `CueInfo` and the
+rest are additive: `EDIT_SCHEMA_VERSION` and `LIBRARY_SCHEMA_VERSION`
+stay 1.
+
+### rb (R7, R8)
+
+A new read beside `rb library track`, and a new command beside `rb library
+playlist`:
 
 ```
-rb library cues <ID>                                         the track's cues, with ids (a read)
-rb library cue add <TRACK> (--memory | --hot <A-P>) --at <TIME>
-rb library cue loop <TRACK> (--memory | --hot <A-P>) --in <TIME> --out <TIME> [--beats <N|1/N>]
-rb library cue move <CUE> --at <TIME>
-rb library cue pad <CUE> <A-P>
-rb library cue colour <CUE> (<COLOUR> | none)
-rb library cue comment <CUE> <TEXT>
-rb library cue active-loop <CUE> (on | off)
-rb library cue delete <CUE>
+rb library cues [OPTIONS] (<TRACK> | --local-path <PATH>)        the track's cues, with ids (a read)
+rb library cue add         [OPTIONS] <TRACK> (--memory | --hot <A-P>) --at <TIME>
+rb library cue loop        [OPTIONS] <TRACK> (--memory | --hot <A-P>) --in <TIME> --out <TIME> [--beats <N | 1/N>]
+rb library cue pad         [OPTIONS] <CUE> <A-P>
+rb library cue color       [OPTIONS] <CUE> (<COLOR> | none)
+rb library cue comment     [OPTIONS] <CUE> <TEXT>                ("" clears)
+rb library cue active-loop [OPTIONS] <CUE> (on | off)
+rb library cue delete      [OPTIONS] <CUE>
+      <TRACK>: an id, or --local-path <PATH> through the path map
+      <CUE>:   a cue id, or <TRACK>:<A-P> for the hot cue on that pad
+      --db <PATH>, --path-map <FROM=TO>, --format <FORMAT>, --json
+      --dry-run, --force, --no-interaction, --read-only
 ```
 
-`<TIME>` is milliseconds or `m:ss.fff`. `--dry-run`, `--force`,
-`--no-interaction` and read-only mode as for edit. A cue delete is one row
-and needs no `--yes`, as rekordbox deletes a cue without asking. No form in
-that cycle.
+- One SDK call per command. `<TIME>` is whole milliseconds (`62345`) or
+  `m:ss` with up to three decimals (`1:02.345`); rb prints times as
+  `m:ss.fff`. A hot cue is written at the time given, as the app with Q
+  off: rb snaps nothing to the grid.
+- `<CUE>` as `<TRACK>:<A-P>` (`10001:B`) is rb's own: resolved through
+  `LibraryCopy::cues` before anything is written; a pad that holds none,
+  or two, is reported on stderr and nothing is written, exit 1, as a My
+  Tag name that matches no tag or two.
+- `<COLOR>`: a memory cue takes a name (`pink`, `red`, `orange`,
+  `yellow`, `green`, `aqua`, `blue`, `purple`); a hot cue takes `1` to
+  `16`, the picker's order, as the app's menu labels its colours ("Color
+  1" … "Color 16"). `rb library cues --colors` lists both with their
+  stored values.
+- **No `--set`, no form**: a cue is not a field of a track but a row of a
+  list, addressed by its own id, and the app edits it on the deck, not in
+  its Info tab. A cue list in the form stays a follow-up.
+- **No `--yes` on `delete`**: upstream's app deletes a cue without asking
+  (`useHotCues.ts:200`, `useMemoryCues.ts:157`); one row goes, and the dry
+  run shows which.
+- `rb library cues`: text, one line per cue in the index's order:
+  `C  0:08.000  cue 4711  hot cue  Color 10 (#28E214)  "Drop"`,
+  `M  0:40.000-0:41.875  cue 4720  memory loop  4 beats  active loop`;
+  JSON, one line per cue, the SDK's `CueInfo`. The cue ids it prints are
+  what `<CUE>` takes.
+- `--dry-run`, through a private copy and `check_cue_change`: `would add
+  hot cue B at 0:01.000`; `would add a memory loop 0:30.000-0:31.875 (4
+  beats)`; `unchanged: memory cue 4720 at 0:30.010 is within 20 ms;
+  nothing written`; `would move cue 4711 from C to A; A -> B, B -> C`;
+  `would set the color of cue 4711: Color 10 -> Color 3 (written again
+  when the same)`; `would turn on the Active Loop at cue 4720 (cue 4719
+  off)`; `would delete hot cue B (cue 4711) at 0:01.000`; `would refuse
+  (pad_taken: hot cue B is set, cue 4711)`. JSON: rb's dry-run shape, as
+  playlist's.
+- Text after the edit: `10001: hot cue B added at 0:01.000 (cue 4712)`;
+  `10001: memory cue at 0:30.000: already there (cue 4720), nothing
+  written`; `cue 4711: pad C -> A (A -> B, B -> C)`; `cue 4711: color
+  Color 10 -> Color 3`; `cue 4711: comment "" -> "Drop"`; `cue 4720:
+  Active Loop on (cue 4719 off)`; `cue 4711: deleted (hot cue B at
+  0:01.000)`. JSON: one line, the SDK's `CueOutcome`.
+- `--force`, `--no-interaction` and read-only mode as for `rb library
+  edit`. rb's write-surface allowlist gains `edit_cue`, run only with a
+  `WriteGrant`.
+
+| Exit | `library cue` |
+|---|---|
+| 0 | the change made, a memory add matched, or nothing to change |
+| 1 | refused (`not_found`, `wrong_kind`, `pad_taken`, `memory_full`, `invalid_value`, the copy), failed, a `--local-path` or `<TRACK>:<A-P>` not resolved; with `--force`, any answer but `y` |
+| 2 | usage (a time rb cannot read, `--in` without `--out`, a letter past `P`, a color that is neither a memory name nor `1` to `16`); `--force` without a terminal and without `--no-interaction`; a config error; read-only mode |
+
+### What each call may change (cycle 3)
+
+| Change | May change | Must not change |
+|---|---|---|
+| `Add`, `AddLoop` | one new `djmdCue` row of the track; the counter (a loop's row is written twice: the add, then its end) | the track's other cue rows; other tracks' cues; every other table; the share folder, the analysis files, every audio file |
+| `Pad` | `Kind`, `rb_local_usn`, `updated_at` of the cue and of the hot cues between the two pads; the counter | as above |
+| `Color` | the cue's `Color` (memory) or `ColorTableIndex` (hot), `rb_local_usn`, `updated_at`; the counter | as above |
+| `Comment` | the cue's `Comment`, `rb_local_usn`, `updated_at`; the counter | as above |
+| `ActiveLoop` | `Kind`, `rb_local_usn`, `updated_at` of the cue and, turning one on, of the track's previous Active Loop; the counter (nothing for the state it has) | as above |
+| `Delete` | the cue's `rb_local_deleted`, `rb_local_usn`, `updated_at`; the counter | as above |
+
+### Tests (cycle 3)
+
+| What | How |
+|---|---|
+| The read | `cues` against the index on the fixture and after each edit: positions, ends, pads, kinds, colours (both kinds), comments, beats; a row with a `-1` end and one with a real `Kind`, read as upstream's index reads them |
+| Add | a memory cue, a hot cue on each of A, D (Kind 5) and P; a letter in lower case; past `P`: `invalid_value`; past the track's end: `invalid_value`; a track not live: `not_found`; the new row's columns as `add_cue` writes them |
+| The app's rules | a taken pad, for a cue and for a loop, refused with the copy's SHA-256 unchanged; the app's 20 ms cases (`cues.rs:600`: a point and a loop sharing a start are two entries; 20 ms matches, 21 ms does not; the Active Loop matched); the ten (`cues.rs:633`: Kind 4 counts, hot and deleted rows do not; a match at the limit still matches); a freed pad takes a new cue |
+| Loops | a memory loop and a hot loop with `(4, 1)`, `(1, 2)` and no beats; `(3, 2)` and `(0, 1)`: `invalid_value`; an end at the start: `invalid_value` |
+| Pad move | A to D with B and C set (each shifted), D to A, to an empty pad; its own pad: not called; a memory cue: `wrong_kind`; a track with two cues on a pad: `invalid_value` |
+| Color | each memory colour and none; each of the picker's sixteen and none; 8 for a memory cue, 21 and 0 for a hot cue: `invalid_value`; the same color again: `changed: false`, the row written |
+| Comment | set, clear, the same again (written); a newline, a tab, a leading space: `invalid_value` |
+| Active Loop | on, on another (the first back to 0), off, off again (nothing written); a hot loop and a memory cue point: `wrong_kind` |
+| Delete | a hot cue, a memory loop, the Active Loop; twice: `not_found` the second time, nothing written |
+| Missing cues | every edit by cue on an id no row has and on a deleted cue: `not_found`, nothing written (the counter too: upstream's 0-row calls would move it) |
+| Two transactions | a trigger that aborts the end's update (`OutMsec`): `failed`, `library_changed: true`, `partial_cue` naming the row left with no end |
+| Write checks, in use, still opens | as in cycle 1, for `edit_cue` |
+| Upstream pins | the crate puts a second cue on a taken pad; takes `(3, 2)`; writes an eleventh memory entry, a cue past the end, a hot colour 21; `move_cue`, `set_cue_comment` and `delete_cue` move the counter on a missing cue; `set_cue_colour` on one fails with "no rows"; `move_hot_cue` to its own pad and `set_active_loop` to its state write nothing; colour and comment write on no change; each pinned message. The nightly canary runs them with `write` |
+| No writes outside | inotify: nothing written outside the target's folder but the private copies; never the share folder |
+| JSON | `tests/schema_edit.rs`: `CueOutcome`, every status, `matched`, `shifted`, `partial_cue`; `tests/schema_library.rs`: `CueInfo` |
+| rb | a new `library_cues_cli.rs` (the read, `--colors`, `--json`) and `library_cue_cli.rs` (every op, every exit code, `<TRACK>:<A-P>`, `--local-path`, times, color names, the dry runs); read-only refusal before anything is opened (`read_only_cli.rs`, `read_only_no_write_events.rs`); `--force` and `--no-interaction` |
+
+Every test runs under `RBXPORT_TEST=1` and reaches nothing outside its temp
+folders.
+
+### Test copies and the end-to-end flow (cycle 3)
+
+The rules stay: every write goes to a working copy under the test-copy root
+or to a fixture in a test's temp folder; nothing reads or writes the live
+library. What the flow gains (S15):
+
+- **The dev tool** (`tools/rbx-addtrack`): `cues --db <file> --id <id>`
+  (the read) and `cue --db <file> <op> …` (one `edit_cue` call; every
+  input a flag; JSON on stdout; exit 0, 1, 2 or 30); `readback` gains the
+  track's cues; `diff` already compares every table row by row and every
+  analysis file byte for byte.
+- **`.rbx-work`**: the state `cueing`, the count `cue_edits`. `pack.sh`
+  refuses a copy with it above 0, or with `snapshots/cue-*`.
+- **`cues.sh --work <dir> --tool <path> [<track id>]`**: once per working
+  copy, `ready` with its recorded SHA-256; each step with `library/`
+  copied to `snapshots/cue-<step>/`, the copy marked `cueing`, then
+  `ready`; after each, `quick-check`, the `diff` against the snapshot
+  (only what *What each call may change (cycle 3)* allows), the
+  `readback`. On an added track (or the track given):
+  1. **In use**: refused `not_at_rest`.
+  2. **Hot cues** on A, B and D; **a taken pad** (A): refused, nothing
+     written.
+  3. **Memory**: a cue; the same 15 ms later (matched, nothing written);
+     a loop with `(4, 1)`; a loop with `(1, 2)`; then up to ten, and an
+     eleventh refused `memory_full`.
+  4. **A hot loop** on C.
+  5. **Pad moves**: D to A (A, B, C shift), back.
+  6. **Colors and comments**: each kind; the same again (written).
+  7. **Active Loop**: on, on another, off.
+  8. **Deletes**: a hot cue, a memory loop; the same again: `not_found`.
+  9. **Refusals** that change nothing: a letter past `P`, a beat pair
+     `(3, 2)`, a hot color 21, a comment with a newline, a time past the
+     end, a cue id no row has.
+
+  Writes `reports/cues-report.json` and `.txt`. Exit 1 on any mismatch.
+- **On a copy of a real library** (a base from `take-base.sh`): the read
+  is compared with the index on every base track that has cues (the
+  kinds, colours and comments rekordbox itself wrote); `cues.sh` runs on
+  a base track with rekordbox's own hot cues and memory cues, so the
+  rules meet rows rekordbox made; the report counts the base's tracks
+  whose live hot cues share a pad (read only), which says whether the pad
+  move's refusal of them is ever met.
+- **The flow** (`tools/rbx-addtrack/tests/acceptance.rs`): `cues.sh`
+  between `reload.sh` and `delete.sh`, under the end-to-end test's watch;
+  the final `diff` against the base allows the cue rows.
+- `library-edits.md` (*Test copies*) says all of it.
+
+### Risks (cycle 3)
+
+1. **The app's rules are restated, not called.** The pad, the 20 ms and
+   the ten, the beat pairs, the picker's colours live in upstream's app,
+   not its crates; an upstream change to them reaches the SDK only through
+   the upstream-bump check's reading of `cues.rs` and `CueColorMenu.tsx`.
+   The crate pins show when the crate starts refusing one itself.
+2. **A loop is two transactions.** A failure between them leaves a cue
+   with no end: `failed`, `library_changed: true`, `partial_cue`; discard
+   the copy.
+3. **Always written.** A colour and a comment are written on no change, as
+   the app writes them; rekordbox takes the row as changed.
+4. **A pad move moves other cues.** Every hot cue between the two pads
+   shifts one pad, as upstream's list drag does; the outcome's `shifted`
+   and the dry run name each.
+5. **Cue ids are the address.** An id read before is checked live at step
+   5; another program's edit between rb's read and the write is caught
+   there or by the read-back.
+6. **The analysis files' cue sections are not written**, by upstream's
+   crate or its app: a copy edited here holds cues in `djmdCue` that its
+   analysis files do not. The USB export (cycle 4) writes a device's cues
+   from `djmdCue`, as upstream's does.
+7. **rekordbox is not run in this cycle either**: that it shows the cues
+   rests on the writes being upstream's own and on the read-back.
+
+### Chosen for cycle 3
+
+Not operator decisions; each follows from the rules above, and the operator
+may change any before its slice starts.
+
+| Question | Choice | Why |
+|---|---|---|
+| The call's shape | One call, `edit_cue`, with a change enum | One guard, one read-back framework, one write-site file, one probe entry, as `edit_playlist` |
+| The options | `EditCueOptions`, no path map | As `edit_playlist`'s; rb resolves `--local-path` |
+| The cue list | Its own read, `LibraryCopy::cues`; `TrackDetails.cues` stays the counts | As upstream's app reads it (`track_cues`) |
+| The dry run's rules | `check_cue_change`, the code step 5 runs | rb's dry run and the SDK's write cannot disagree, as `share_check` |
+| A taken pad | Refused, `pad_taken` | The app refuses it; the crate would write a second cue |
+| Beats | `(n, 1)` or `(1, n)` only | The app's `beat_fraction`; the crate takes any pair |
+| A comment the app never sends | Refused (a control character, white space at either end) | The app's field is one line and trims; as playlist names |
+| A position past the track's end | Refused, one second of slack | The app's deck never sends one; the crate writes it |
+| A cue of a track not live, a cue id the index cannot read | `not_found` | The app shows neither with controls |
+| A pad move on a track whose pad holds two cues | Refused, `invalid_value` | Upstream's shift would move both; as a reorder of a playlist with a track twice |
+| A pad move to its own pad | Not called | The app never sends it; upstream writes nothing |
+| The same colour or comment again | Called, written | The app calls it |
+| `--yes` on `rb library cue delete` | Not needed | The app deletes a cue without asking |
+| A cue form, `--set` | None in this cycle | A cue is a row of a list, not a field |
+| Quantise | None: rb writes the time given | The app with Q off |
+| Convert Memory Cues to Hot Cues, hot cue banks | Not taken | App orchestration over the adds; a separate table (*Further items*) |
+
+### Open decisions (cycle 3)
+
+Numbered on from cycle 2. Each has a recommendation; an option marked
+**departure** departs from rbxport's app and is taken only by the
+operator's explicit choice.
+
+**12. The app's memory rules: the 20 ms match and the ten.** The app
+applies them in its command layer to every memory add (`memory_addition`,
+`cues.rs:197`, `:260-276`), not only in its panel. *Chosen in this plan*
+said "not taken, revisited when cycle 3 is planned"; under the recorded
+principle the plan now proposes them.
+- **(a) Mirror both** (recommended; as the app): a memory cue or loop
+  within 20 ms of one already there is that one, nothing written
+  (`matched: true`); an eleventh memory entry refused, `memory_full`.
+- (b) The ten only, every add within the limit writes a row. **Departure**:
+  the app never writes a second entry within 20 ms.
+- (c) Neither, as the crate. **Departure**: the app never writes a
+  duplicate within 20 ms or an eleventh entry.
+
+**13. Moving a cue (`move_cue`).** The app's backend has the command, but
+no view calls it at `v1.11.0` (`client.ts:693` only), and the crate moves a
+loop's start alone, so it can leave a loop that ends before it starts.
+- **(a) Left out** (recommended; as the app's UI): to move a cue, delete
+  it and add it again, then set its colour and comment.
+- (b) Taken for a cue point (memory or hot, no end); a loop refused,
+  `wrong_kind`. **Departure**: the app's UI never sends a move.
+- (c) Taken for every cue, refused only where a loop's start would reach
+  its end. **Departure**: as (b), and it moves loops the app never moves.
+
+**14. Hot cue colours.** The app's picker offers sixteen `ColorTableIndex`
+values and Reset (`CueColorMenu.tsx:10`); the crate takes 0 to 64; a cue
+a player saves over LINK gets 21.
+- **(a) The picker's sixteen and none** (recommended; as the app): the
+  SDK keeps a copy of the picker's table, naming its source, re-read at
+  each upstream bump; rb takes `1` to `16`, the picker's order.
+- (b) Every index upstream paints (`rbl_anlz::cue_colour_drawn`).
+  **Departure**: wider than the picker; rb would take the stored index.
+
+### Slices (cycle 3)
+
+SDK slices merge into `main` after review, each with targeted checks. rb
+slices go on rb-cli's branch `chore/rbx-sdk-v0.13.0` as a draft PR, pinned
+by `rev` to the SDK's `main` and moved forward as SDK slices merge
+(`releasing.md`, *Development cycles*). Each slice's PR says which checks
+ran.
+
+#### S12: cue reads and the cue check (SDK)
+
+Branch `feat/cue-reads`. Agent: `builder`. Review: full, though it writes
+nothing: the write's step 5 rests on its rules. `LibraryCopy::cues`,
+`CueInfo`, `CueChange` and its types (built with `rekordbox`, so the check
+can take them), `check_cue_change`, `CueCheck`, `CueRefusalReason`; the
+app's rules with their sources; `library.md` (*Lists for an edit form*),
+`json-shape.md` (*Library*).
+
+Checks: `cargo fmt --check`; clippy for the `rekordbox` build;
+`RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support --test library_cues --test schema_library`.
+
+#### S13: `edit_cue`, the one-transaction changes (SDK)
+
+Branch `feat/edit-cue`, after S12. Agent: **`builder-deep`**: a new write
+surface addressed by cue id, the restated rules, and a read-back of one
+track's rows. Review: full. `edit_cue` with `Add`, `Pad`, `Color`,
+`Comment`, `ActiveLoop`, `Delete`; `EditCueOptions`, `CueOutcome`;
+`library/edit/cue.rs` (`[write]`), the probe, the allowlist, the access
+and write-check tests, the pins; `library-edits.md` (*Cues*),
+`json-shape.md`, `access.md`, README.
+
+Checks: fmt; clippy with and without `write`;
+`RBXPORT_TEST=1 cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write --test edit_cue --test edit_cue_no_events --test edit_upstream_pins --test write_checks --test write_access --test write_access_no_events --test schema_edit`;
+`scripts/check-write-api.sh`; `scripts/check-write-surface.py`.
+
+#### S14: loops (SDK)
+
+Branch `feat/edit-cue-loops`, after S13. Agent: `builder`. Review: full
+(the two-transaction call). `AddLoop`, its checks, the partial failure
+(`partial_cue`) and its trigger test; the Makefile's `write` test line
+gains the new test files of S12 to S14.
+
+Checks: as S13.
+
+#### S15: tooling and the end-to-end flow (SDK)
+
+Branch `feat/cue-tooling`, after S14. Agent: `builder`. Review: short
+(test tooling; no library code). The dev tool's `cues` and `cue`,
+`readback`'s cues, `cues.sh`, the marker, `pack.sh`, the flow, the
+canary's `write` test line, `library-edits.md` (*Test copies*).
+
+Checks: `cargo clippy --locked --all-targets -p rbx-addtrack -- -D warnings`;
+`RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack`; `scripts/tests/run.sh`.
+
+#### R7: `rb library cues` and `rb library cue` (rb-cli)
+
+After S12 and S13 (the pin moved past them). Review: full. The read,
+`--colors`; `cue add|pad|color|comment|active-loop|delete`; `<TRACK>:<A-P>`,
+`--local-path`, the time and color parsing; the dry runs; README; the
+allowlist entry.
+
+Checks: `cargo fmt --check`; `cargo clippy --locked --all-targets -- -D warnings`;
+`RBXPORT_TEST=1 cargo test --locked --test library_cues_cli --test library_cue_cli --test read_only_cli --test read_only_no_write_events`;
+`scripts/check-write-surface.py`.
+
+#### R8: `rb library cue loop` (rb-cli)
+
+After S14. Review: full. `cue loop`, `--beats`, its dry run, the partial
+failure's wording, README.
+
+Checks: as R7.
+
+#### End of cycle 3
+
+1. **Nits**: the cycle's review nits, one cleanup PR per repo (short
+   review), before the version PRs.
+2. The SDK version PR, `0.13.0`: its `make check` is the cycle's one full
+   SDK gate. The cycle changes no holder, process check, write check or
+   target guard, so the on-demand macOS run is not needed unless a slice
+   touched one; the version PR says which. Then `make release-tag
+   VERSION=0.13.0`.
+3. On `chore/rbx-sdk-v0.13.0`: the pin moved to `tag = "v0.13.0"`, the
+   lockfile updated, rb-cli's version `0.15.0`, its `make check` once; the
+   PR is marked ready.
+4. `make bump-consumers TAG=v0.13.0`: rb-cli is reported `PR-OPEN` and left
+   alone.
+5. Review and merge rb-cli's PR; tag `v0.15.0`.
+
+#### Order (cycle 3)
+
+```
+SDK main:      S12 reads, check ──> S13 edit_cue ──> S14 loops ──> S15 tooling, flow
+                                        │               │
+rb-cli branch:                          R7 (S12, S13)   R8 (S14)          (pinned by rev)
+
+end of cycle:  nits ──> SDK 0.13.0 (full gate, tag) ──> rb-cli 0.15.0 (pin the tag, full gate, tag)
+```
+
+R7 can start on S13's merge commit while S14 is built.
 
 ---
 
@@ -1755,6 +2390,11 @@ Upstream crate calls outside this scope, for a later plan if wanted:
 - **The comment preference**: `refresh_my_tag_comment_with_undo` after a My
   Tag edit, as an option, if a consumer keeps rekordbox's "Add My Tag to the
   Comments" on.
+- **Cues** (after cycle 3): Convert Memory Cues to Hot Cues (the app's
+  `convert_memory_cues_to_hot`, `src-tauri/src/cues.rs:456`, adds into the
+  free pads in position order); the hot cue banks
+  (`djmdSongHotCueBanklist`); moving a cue (`move_cue`, `write.rs:3385`),
+  should decision 13 leave it out and the app's UI later send it.
 
 ---
 
@@ -1893,8 +2533,9 @@ S3 and S4 are built.
    a second cue on a pad: the crate writes them, upstream's app never sends
    them. The SDK refuses each before the call, and a pin test shows the
    crate would write it, so an upstream that adds its own check shows up.
-2. **Calls that always write.** The lock, a reorder, Reload Tag and three
-   cue edits move the row's USN on no change, so rekordbox takes the row as
+2. **Calls that always write.** The lock, a reorder, Reload Tag and two
+   cue edits (a colour, a comment; a move too, should decision 13 take
+   it) move the row's USN on no change, so rekordbox takes the row as
    changed. The SDK says `changed: false` and the docs and rb say the row
    was written again. A rename would too, and so would an artwork clear of
    a track without artwork, but upstream's app does not call either there,
@@ -1965,7 +2606,7 @@ may change any before its slice starts.
 | Checks where the crate writes what the app never sends | Refused first: a parent that is not a folder, a name the app never sends, a target that is not a playlist, a repeated or doubled track in a reorder; in cycle 3 a taken pad | The crate would write a tree, a numbering or a pad rekordbox never makes; the same footing as `color` 0 to 8 |
 | A track not live in an add | The whole call refused, naming the ids | Upstream refuses the whole call (`write.rs:1810`) |
 | The My Tag comment preference | Not taken | The app's preference; upstream's automation leaves the comment |
-| The cue panel's 20 ms and ten-cue rules (cycle 3) | Not taken; the taken-pad refusal is | The pad refusal keeps the library whole; the others are the panel's policy. Revisited when cycle 3 is planned |
+| The cue panel's 20 ms and ten-cue rules (cycle 3) | Revisited in *Cycle 3*: the plan now proposes to mirror them (decision 12, open) | They are in the app's command layer, applied to every memory add (`apply_recorded`, `cues.rs:227`), not only the panel's policy |
 
 Cycle 2's choices (artwork's and Reload Tag's homes, the clear, the old
 files, the two checks as reads) are in *Cycle 2*, *Chosen for cycle 2*; the
@@ -1973,17 +2614,24 @@ image checks are decision 7, the tag key decision 9.
 
 ## Open decisions
 
-None: decisions 1 to 4 (cycle 1) and 5 to 11 (cycle 2) are taken
-(*Decisions recorded*).
+Decisions 1 to 4 (cycle 1) and 5 to 11 (cycle 2) are taken (*Decisions
+recorded*). Open, for cycle 3, with options and recommendations in
+*Cycle 3*, *Open decisions (cycle 3)*:
+
+- 12: the app's memory rules (the 20 ms match and the ten);
+- 13: moving a cue (`move_cue`), which the app's UI never sends;
+- 14: hot cue colours (the app's picker, or every index upstream paints).
 
 ## Follow-ups
 
-- Cycle 3 (cues), as planned above, with its own plan update before it
-  starts.
+- Cycle 3 (cues), planned in *Cycle 3*; its decisions 12 to 14 before
+  its first slice.
+- Cycle 4: the USB export (`usb-export.md`).
 - After cycle 2: packing an artwork-edited or reloaded copy for the
   operator's check on the rekordbox machine (*Risks (cycle 2)*, 9).
 - The *Further items*: My Tag catalog edits, playlist move, Sort Items,
   intelligent playlists, playlist artwork (cycle 2's share guard and image
   check apply to it as they are), the comment preference.
-- A playlist picker (`fzf`) for `rb library playlist`, and a cue form.
+- A playlist picker (`fzf`) for `rb library playlist`, and a cue form (a
+  cue list in `rb library edit -i`).
 - A batch read-back for many edits on one copy (`edit-delete-tracks.md`).
