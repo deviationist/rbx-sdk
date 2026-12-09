@@ -1,9 +1,12 @@
 # USB export: a survey
 
-Status: **a survey for the operator's decision; nothing decided.** Written
-2026-12-09, to weigh USB export against the planned cues cycle
-(`more-edits.md`, *Cycle 3 (planned): cues*). Base branch: `main`. Slug:
-`usb-export`. Nothing here is planned until the operator takes it; every
+Status: **a survey; decision 1 taken (after cues), decisions 2 to 8 open
+until cycle 4 is planned.** Decision 9 was added with decision 1 and is open
+too. Written 2026-12-09, to weigh USB export against the planned cues cycle
+(`more-edits.md`, *Cycle 3 (planned): cues*); decision 1 recorded 2026-12-09
+(*Decisions recorded*): cycle 3 is cues as planned, and export to a folder
+(E1) becomes cycle 4. Base branch: `main`. Slug: `usb-export`. Nothing
+beyond decision 1 is planned until the operator takes it; every other
 recommendation below is one option among those listed.
 
 Upstream is read at the pinned tag, `v1.11.0`; every upstream `file:line`
@@ -309,7 +312,7 @@ which a folder on another filesystem does not reproduce.
 | Step of the pattern (`more-edits.md`) | For an export |
 |---|---|
 | 1. Read-only access refuses first | The same: `refused`, `read_only_mode`, before the folder or the library is looked at |
-| 2. The target and the write checks | The source library is only read, through the SDK's private copy: no tier 1 on it. The target is the folder: a directory, not a symlink; a pending journal reported; tier 2 as today (`apps_running`: rekordbox, its agent, rbxport), stricter than the app's check, which leaves the agent out (`crates/rbl-db/src/lib.rs:229`): a departure to mark, or narrowed to the app alone. The override as today. The crate adds its own lock and volume identity |
+| 2. The target and the write checks | The source library is only read, through the SDK's private copy: no tier 1 on it. The target is the folder: a directory, not a symlink; a pending journal reported; tier 2 as today (`apps_running`: rekordbox, its agent, rbxport), stricter than the app's check, which leaves the agent out (`crates/rbl-db/src/lib.rs:229`): decision 9. The override as today. The crate adds its own lock and volume identity |
 | 3. Arguments with no library | Playlist and track ids in their decimal spelling; the folder exists |
 | 4. Upstream's writer | `export_cancellable` with the options the app passes (`commands.rs:2593` to `:2611`): `sync` always given, no cache, no settings files, no Verify all files (decisions 4, 7) |
 | 5. What must exist | The playlists in the copy; each track's source file (decision 6); the share folder for analysis |
@@ -431,7 +434,12 @@ opens a second track of work.
 
 ## 6. Open decisions
 
-### 1. Take export, and when
+Decision 1 is taken (*Decisions recorded*); 2 to 9 are open until cycle 4
+is planned. Two of the recommendations, 5(b) and 6(b), would be **marked
+departures from rbxport's app** and are to be put to the operator as such,
+not taken as the default.
+
+### 1. Take export, and when (taken: (a), 2026-12-09)
 
 - **(a) After cues**: cycle 3 as planned, then E1 as cycle 4.
 - (b) Before cues: E1 as cycle 3, cues after.
@@ -486,7 +494,7 @@ journal, so a stick filled that way should be an empty one each time.
 - (a) As upstream: another library's manifest is refused (upstream's own
   conflict, `snapshot.rs:301`); a rekordbox export is reconciled, its
   playlists and tracks carried, its byte-equal tracks adopted.
-- **(b) Stricter, a marked departure**: refuse any folder holding a library
+- **(b) Stricter, a marked departure from rbxport's app**: refuse any folder holding a library
   that has no manifest of this library (a rekordbox export, an empty-
   manifest stick, another library), before anything is written; accept an
   empty folder and one this library's export wrote.
@@ -503,7 +511,8 @@ write.
 - (a) The stored path, as rbxport's app (`source_audio`,
   `commands.rs:2711`): export works only where the library's paths resolve.
 - **(b) The path map's local path** (`PathMap::map_path`,
-  `crates/rbx-sdk/src/path_map.rs:290`), **a marked departure**; a track
+  `crates/rbx-sdk/src/path_map.rs:290`), **a marked departure from
+  rbxport's app**; a track
   whose file is not there is reported in the dry run and skipped by the
   write, as upstream skips a missing source.
 - (c) As (b), but the whole call refused when any selected track's file is
@@ -536,6 +545,37 @@ Recommendation: **(a)**. (c) means mirroring `device_settings.rs` as well.
 Recommendation: **(a)** for E1. Conversion is upstream's own and well
 tested, but it is the longest part of a run; the XDJ-R1 library is
 experimental upstream.
+
+### 9. Which programs refuse a write to the folder
+
+The SDK's write checks (tier 2, `apps_running`) refuse while rekordbox, its
+agent or rbxport runs. Upstream's app checks only for the rekordbox app
+before a USB write (`is_rekordbox_app_running`,
+`crates/rbl-db/src/lib.rs:229`, used at `commands.rs:2211` and `:2572`):
+rekordbox rewrote a stick's databases within a minute of seeing it, while
+the agent changed no file on a stick (`usb-export-pipeline.md`,
+*rekordbox-running checks*).
+
+- **(a) The SDK's tier 2 as it is**: rekordbox, its agent and rbxport
+  refuse, with `override_write_checks` as today. Stricter than rbxport's
+  app, **a marked departure**.
+- (b) As rbxport's app: only the rekordbox app refuses a write to the
+  folder; the agent and rbxport do not (the crate's own lock already stops
+  a second rbxport writer on the same folder).
+- (c) As (b), plus rbxport, since a running rbxport may start its own
+  export to the same stick.
+
+Recommendation: **(a)**, one check for every SDK write, put to the operator
+as a departure. The cost is a refusal (or `--force`) while the agent runs,
+which on a machine with rekordbox installed is most of the time.
+
+## Decisions recorded
+
+### Operator (2026-12-09)
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Take export, and when | **(a) After cues**: cycle 3 is cues as planned (`more-edits.md`, *Cycle 3 (planned): cues*); USB export to a folder (E1) becomes cycle 4. Not taken: (b) before cues; (c) not now. Decisions 2 to 9 stay open until cycle 4 is planned; 5(b) and 6(b), as recommended, are marked departures from rbxport's app and go to the operator as such. |
 
 ## Not covered
 
