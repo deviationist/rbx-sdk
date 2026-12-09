@@ -1796,12 +1796,12 @@ call (step 5), with upstream's own decodings (`CueRow::hot_kind`,
 | A taken pad | refused, "Hot Cue A has been set since" (`cues.rs:256`) | refused, `pad_taken` | the crate would put a second cue on the pad |
 | A memory entry within 20 ms | the existing one, nothing written | the same, `changed: false`, `matched: true` (decision 12) | the app's list never holds two |
 | Ten memory entries | refused (`cues.rs:270`) | refused, `memory_full` (decision 12) | the app's list holds ten; so does rekordbox's |
-| Beats | `(n, 1)` or `(1, n)` (`beat_fraction`) | the same pairs; any other `invalid_value` | the crate takes any pair with no zero |
+| Beats | `(n, 1)` or `(1, n)` (`beat_fraction`) | the same pairs, `(1, n)` by the app's own `f64` test on `1 / n` (every power of two; not 49); any other `invalid_value` | the crate takes any pair with no zero |
 | Hot cue colours | the picker's sixteen, or none | the same (decision 14) | the crate takes 0 to 64 |
 | Memory cue colours | 0 to 7, or none | the same | the crate's own range |
-| A comment | one line, trimmed | refused, `invalid_value`: a control character (C0 or DEL), white space at either end. Empty clears | as playlist names (cycle 1) |
+| A comment | one line, trimmed | refused, `invalid_value`: a line break (CR, LF, which the app's `<input>` drops), white space its `trim` takes off at either end. A tab or another control character inside is taken, as the field keeps it. Empty clears | what the app's field can send (S12's review) |
 | A pad move to its own pad | never sent | not called: `changed: false`, `rows: 0` | as a rename to the name a node has |
-| A position | the deck's playhead or cue point: inside the track | refused, `invalid_value`, past the track's end (`Length`, whole seconds, plus one second, for rounding); no bound when `Length` is 0 | the crate writes any `u32` |
+| A position | the deck's playhead or cue point: inside the track; a loop's end is not clamped (`beatLoopRange`, `src/lib/player.ts:1089`) and is sent from a pad or MEMORY (`useHotCues.ts:186`, `useMemoryCues.ts:98-107`) | refused, `invalid_value`, a start past the track's end (`Length`, whole seconds, plus one second, for rounding); a loop's end is not bounded; no bound when `Length` is 0 | the crate writes any `u32` |
 | An edit by cue | the cue of a loaded (live) track | `not_found` for a cue whose track is not live | the app's views only show live tracks' cues |
 | A cue id | the index's: a decimal under 2^32; another id is shown with no controls (`dto.rs:312`) | `not_found` for an id not in its own decimal spelling, 0, or 2^32 and above | the read-back reads cues through the index |
 
@@ -1901,9 +1901,9 @@ pub struct EditCueOptions {
 
 | Change | Upstream call | The SDK refuses first | Upstream's refusals (pinned) | The read-back |
 |---|---|---|---|---|
-| `Add` | `add_cue` | the track: `not_found`; a letter past `P`: `invalid_value`; a taken pad: `pad_taken`; a memory cue within 20 ms of a memory cue point: not called, `matched`; ten memory entries: `memory_full`; past the end: `invalid_value` | `no track`: `not_found`; `{kind} is not a cue kind`: unreachable through `CuePad`, pinned | one row more, live, the track's `ContentID` and `ContentUUID`, `Kind`, `InMsec` as asked, `OutMsec` NULL, `Color` 255 or -1, `ColorTableIndex` 0, `Comment` `''`, `ActiveLoop` 0, `BeatLoopSize` NULL; the track's other rows as they were |
-| `AddLoop` | `add_beat_loop` | as `Add`; the end not after the start, or past the end: `invalid_value`; a beat pair that is not `(n, 1)` or `(1, n)`: `invalid_value`; a memory loop within 20 ms at both ends: not called, `matched` | as `Add`, and `a loop has to end after it starts`, `a beat loop needs a length`: `invalid_value` | as `Add`, with `OutMsec` and `BeatLoopSize` as asked |
-| `Pad` | `move_hot_cue` | the cue: `not_found`; not a hot cue (a memory cue, the Active Loop): `wrong_kind`; a letter past `P`: `invalid_value`; its own pad: not called; a track whose live hot cues share a pad, or one whose `Kind` is not stored as an integer: `invalid_value` (the shift would move both, or upstream's read fails) | `no cue`: `not_found`; `a memory cue has no hot cue slot`, `cue … is not in a hot cue slot`: `wrong_kind`; `… is not a hot cue slot rekordbox has`: `invalid_value` | the cue on the pad asked; each hot cue whose pad lies between the two, one pad toward the pad it left; only those rows' `Kind`, `rb_local_usn`, `updated_at` changed |
+| `Add` | `add_cue` | the track (live, its `UUID` text, as `add_cue` reads it): `not_found`; a letter past `P`: `invalid_value`; a taken pad: `pad_taken`; a memory cue within 20 ms of a memory cue point: not called, `matched`; ten memory entries: `memory_full`; past the end: `invalid_value` | `no track`: `not_found`; `{kind} is not a cue kind`: unreachable through `CuePad`, pinned | one row more, live, the track's `ContentID` and `ContentUUID`, `Kind`, `InMsec` as asked, `OutMsec` NULL, `Color` 255 or -1, `ColorTableIndex` 0, `Comment` `''`, `ActiveLoop` 0, `BeatLoopSize` NULL; the track's other rows as they were |
+| `AddLoop` | `add_beat_loop` | as `Add` (the start past the end: `invalid_value`; the loop's end unbounded, as the app); the end not after the start: `invalid_value`; a beat pair that is not `(n, 1)` or `(1, n)`: `invalid_value`; a memory loop within 20 ms at both ends: not called, `matched` | as `Add`, and `a loop has to end after it starts`, `a beat loop needs a length`: `invalid_value` | as `Add`, with `OutMsec` and `BeatLoopSize` as asked |
+| `Pad` | `move_hot_cue` | the cue: `not_found`; not a hot cue (a memory cue, the Active Loop): `wrong_kind`; a letter past `P`: `invalid_value`; its own pad: not called; a track with a hot cue whose `Kind` is not stored as an integer: `invalid_value` (upstream's read fails). Two cues on one pad both shift, as upstream shifts them and the app's drag sends it (S12's review) | `no cue`: `not_found`; `a memory cue has no hot cue slot`, `cue … is not in a hot cue slot`: `wrong_kind`; `… is not a hot cue slot rekordbox has`: `invalid_value` | the cue on the pad asked; each hot cue whose pad lies between the two, one pad toward the pad it left; only those rows' `Kind`, `rb_local_usn`, `updated_at` changed |
 | `Color` | `set_cue_colour` | the cue: `not_found`; for a memory cue a value above 7, for a hot cue a value outside the picker's sixteen (0 included: none is `None`): `invalid_value` | `cue colour is outside rekordbox's palette`: `invalid_value` | the cue's `Color` (memory) or `ColorTableIndex` (hot) as asked, the row written also when it held that value |
 | `Comment` | `set_cue_comment` | the cue: `not_found`; a comment the app never sends: `invalid_value` | — | the cue's `Comment`, written also when it held that text |
 | `ActiveLoop` | `set_active_loop` | the cue: `not_found`; not a memory loop: `wrong_kind` | `no cue`: `not_found`; `only a memory loop can be the Active Loop`: `wrong_kind` | the cue's `Kind` 4 (on) or 0 (off); on, the track's other Kind 4 cue at 0; nothing written for the state it has |
@@ -2103,12 +2103,12 @@ rb library cue delete      [OPTIONS] <CUE>
 | What | How |
 |---|---|
 | The read | `cues` against the index on the fixture and after each edit: positions, ends, pads, kinds, colours (both kinds), comments, beats; a row with a `-1` end and one with a real `Kind`, read as upstream's index reads them |
-| Add | a memory cue, a hot cue on each of A, D (Kind 5) and P; a letter in lower case; past `P`: `invalid_value`; past the track's end: `invalid_value`; a track not live: `not_found`; the new row's columns as `add_cue` writes them |
+| Add | a memory cue, a hot cue on each of A, D (Kind 5) and P; a letter in lower case; past `P`: `invalid_value`; a start past the track's end: `invalid_value`, a loop's end past it taken; a track whose `UUID` is NULL or not text: `not_found`; a track not live: `not_found`; the new row's columns as `add_cue` writes them |
 | The app's rules | a taken pad, for a cue and for a loop, refused with the copy's SHA-256 unchanged; the app's 20 ms cases (`cues.rs:600`: a point and a loop sharing a start are two entries; 20 ms matches, 21 ms does not; the Active Loop matched); the ten (`cues.rs:633`: Kind 4 counts, hot and deleted rows do not; a match at the limit still matches); a freed pad takes a new cue |
 | Loops | a memory loop and a hot loop with `(4, 1)`, `(1, 2)` and no beats; `(3, 2)` and `(0, 1)`: `invalid_value`; an end at the start: `invalid_value` |
-| Pad move | A to D with B and C set (each shifted), D to A, to an empty pad; its own pad: not called; a memory cue: `wrong_kind`; a track with two cues on a pad: `invalid_value` |
+| Pad move | A to D with B and C set (each shifted), D to A, to an empty pad; its own pad: not called; a memory cue: `wrong_kind`; a track with two cues on a pad: both shifted |
 | Color | each memory colour and none; each of the picker's sixteen and none; 8 for a memory cue, 21 and 0 for a hot cue: `invalid_value`; the same color again: `changed: false`, the row written |
-| Comment | set, clear, the same again (written); a newline, a tab, a leading space: `invalid_value` |
+| Comment | set, clear, the same again (written); a tab inside taken; a newline, a leading space or tab: `invalid_value` |
 | Active Loop | on, on another (the first back to 0), off, off again (nothing written); a hot loop and a memory cue point: `wrong_kind` |
 | Delete | a hot cue, a memory loop, the Active Loop; twice: `not_found` the second time, nothing written |
 | Missing cues | every edit by cue on an id no row has and on a deleted cue: `not_found`, nothing written (the counter too: upstream's 0-row calls would move it) |
@@ -2162,8 +2162,8 @@ library. What the flow gains (S15):
   kinds, colours and comments rekordbox itself wrote); `cues.sh` runs on
   a base track with rekordbox's own hot cues and memory cues, so the
   rules meet rows rekordbox made; the report counts the base's tracks
-  whose live hot cues share a pad (read only), which says whether the pad
-  move's refusal of them is ever met.
+  whose live hot cues share a pad (read only), which says how often a pad
+  move shifts two cues of one pad.
 - **The flow** (`tools/rbx-addtrack/tests/acceptance.rs`): `cues.sh`
   between `reload.sh` and `delete.sh`, under the end-to-end test's watch;
   the final `diff` against the base allows the cue rows.
@@ -2207,10 +2207,10 @@ may change any before its slice starts.
 | The dry run's rules | `check_cue_change`, the code step 5 runs | rb's dry run and the SDK's write cannot disagree, as `share_check` |
 | A taken pad | Refused, `pad_taken` | The app refuses it; the crate would write a second cue |
 | Beats | `(n, 1)` or `(1, n)` only | The app's `beat_fraction`; the crate takes any pair |
-| A comment the app never sends | Refused (a control character, white space at either end) | The app's field is one line and trims; as playlist names |
-| A position past the track's end | Refused, one second of slack | The app's deck never sends one; the crate writes it |
+| A comment the app never sends | Refused (a line break, white space at either end); a tab or other control character inside taken | The app's field is one `<input>` line, which drops line breaks, and trims (S12's review) |
+| A position past the track's end | A start refused, one second of slack; a loop's end not bounded | The app's deck never sends such a start; it does not clamp a loop's end (S12's review); the crate writes either |
 | A cue of a track not live, a cue id the index cannot read | `not_found` | The app shows neither with controls |
-| A pad move on a track whose pad holds two cues | Refused, `invalid_value` | Upstream's shift would move both; as a reorder of a playlist with a track twice |
+| A pad move on a track whose pad holds two cues | Taken; `shifted` names both | The app's HOT CUE drag sends it (`useHotCues.ts:211`) and upstream shifts both (S12's review, mirroring the app) |
 | A pad move to its own pad | Not called | The app never sends it; upstream writes nothing |
 | The same colour or comment again | Called, written | The app calls it |
 | `--yes` on `rb library cue delete` | Not needed | The app deletes a cue without asking |
