@@ -15,7 +15,8 @@
 //! `my_tags` (`edit_my_tags`, a track's My Tags), `reload`
 //! (`reload_tags`, Reload Tag from a track's own file) and `playlist`
 //! (`edit_playlist`, the playlist tree) are built only with `write` too and
-//! hold those calls' write sites.
+//! hold those calls' write sites, as `cue` (`edit_cue`, one change to a
+//! track's cues) does its.
 
 #[cfg(feature = "write")]
 mod add;
@@ -23,6 +24,8 @@ mod add;
 mod anlz_write;
 #[cfg(feature = "write")]
 mod artwork;
+#[cfg(feature = "write")]
+mod cue;
 #[cfg(feature = "write")]
 mod delete;
 mod model;
@@ -43,6 +46,8 @@ mod track_edit;
 #[cfg(feature = "write")]
 pub use add::add_track;
 #[cfg(feature = "write")]
+pub use cue::edit_cue;
+#[cfg(feature = "write")]
 pub use delete::delete_tracks;
 pub use model::{
     AddFailure, AddOutcome, AddRefusal, AddRefusalReason, AddTrackOptions, Added, AnalysedKey,
@@ -52,7 +57,10 @@ pub use model::{
     FolderSpelling, KeyNote, KeyNoteReason, PairUsed, RowSnapshot, SpellingNote, TableDump,
     WrittenFile,
 };
-pub use model::{BeatLoop, CueChange, CueCheck, CueOp, CuePad, CueRefusalReason, PadShift};
+pub use model::{
+    BeatLoop, CueChange, CueCheck, CueEdited, CueFailure, CueOp, CueOutcome, CuePad, CueRefusal,
+    CueRefusalReason, CueTrack, EditCueOptions, PadShift,
+};
 pub use model::{
     DeletedPlaylist, EditPlaylistOptions, EditedPlaylist, NewPlaylistKind, PlaylistChange,
     PlaylistEdited, PlaylistFailure, PlaylistOp, PlaylistOutcome, PlaylistRefusal,

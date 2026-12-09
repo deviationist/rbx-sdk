@@ -6,7 +6,7 @@ The SDK can promise it writes nothing. Two locks, independent of each other:
    `write`. It is off by default and `rekordbox` does not imply it. A
    consumer built without it has no write API: `write_key`, `swap_key`,
    `add_track`, `edit_track`, `edit_my_tags`, `reload_tags`,
-   `delete_tracks` and `edit_playlist` do not exist.
+   `delete_tracks`, `edit_playlist` and `edit_cue` do not exist.
 2. **Run time.** Every write entry point takes an explicit access mode and, in
    read-only mode, refuses before it opens, copies or stats anything.
 
@@ -18,8 +18,9 @@ write (the `tags::write` module; `tags.md`, *The key tag*), `add_track`
 `edit_track` (the module `library::edit::track_edit`), `edit_my_tags`
 (the module `library::edit::my_tags`), `reload_tags` (the module
 `library::edit::reload`), `delete_tracks` (the module
-`library::edit::delete`) and `edit_playlist` (the module
-`library::edit::playlist`; all of them `library-edits.md`). The target
+`library::edit::delete`), `edit_playlist` (the module
+`library::edit::playlist`) and `edit_cue` (the module `library::edit::cue`;
+all of them `library-edits.md`). The target
 guard the edits share (`library::edit::target`) is built with them and
 writes nothing. The data types stay where they are: `AccessMode`,
 `KeyWriteOptions`, `KeyWriteOutcome` and its parts, `AddTrackOptions`,
@@ -27,7 +28,8 @@ writes nothing. The data types stay where they are: `AccessMode`,
 `EditOutcome` and its parts, `MyTagEdit`, `MyTagOp`, `MyTagsOutcome` and
 its parts, `ReloadOutcome` and its parts, `DeleteTracksOptions`, `DeleteOutcome` and its parts,
 `EditPlaylistOptions`, `PlaylistChange`, `NewPlaylistKind`,
-`PlaylistOutcome` and its parts. They are inert, so a consumer can validate
+`PlaylistOutcome` and its parts, `EditCueOptions`, `CueChange` and its
+parts, `CueOutcome` and its parts. They are inert, so a consumer can validate
 arguments and read outcome JSON without turning `write` on. `read_key`, and
 the read-back an add is checked with (`LibraryCopy::row_snapshot`,
 `summarize_analysis`), are read-only and need no `write`. "No write API"
@@ -39,7 +41,7 @@ means "nothing callable that writes".
 build. A write call carries it in its options (`KeyWriteOptions.access`,
 `AddTrackOptions.access`, `EditTrackOptions.access` (`edit_track`,
 `edit_my_tags` and `reload_tags`), `DeleteTracksOptions.access`, `EditPlaylistOptions.access`,
-default `ReadOnly`), per call: no global, no thread-local.
+`EditCueOptions.access`, default `ReadOnly`), per call: no global, no thread-local.
 
 Read-only refuses **every** write call. The answer is `refused` with the
 reason `read_only_mode`, message "read-only mode: the caller did not allow
@@ -50,7 +52,9 @@ empty), for `edit_track` with its own (`id`, `field`, `value` as given), for
 given), for `reload_tags` with its own (`id` as given, no `file`), for
 `delete_tracks` with its own (`ids` as given), for
 `edit_playlist` with its own (`op`, and the node `id` or a create's
-`parent` as given). The key, the track, the value, the ids or the change
+`parent` as given), for `edit_cue` with its own (`op`, and an add's
+`track` or an edit's `cue` as given; a loop add, which is not taken yet,
+too). The key, the track, the value, the ids or the change
 are not looked at either: read-only answers first (a delete with no ids is
 refused too, not `invalid_options`).
 
@@ -82,6 +86,9 @@ temporary copy of its read-back.
 `edit_playlist` with `ReadWrite` makes one change to the playlist tree or
 to a playlist's tracks (added, removed, reordered): the target library copy
 only and the private temporary copy of its read-back.
+`edit_cue` with `ReadWrite` makes one change to one track's cues: the
+target library copy only (no share folder, no analysis file, no audio
+file) and the private temporary copy of its read-back.
 `reload_tags` with `ReadWrite` reads one track's row again from its own
 file: it **reads the audio file and never writes it** (no tag writer is
 called; its size, modification time and SHA-256 are read back), writes the
@@ -102,7 +109,7 @@ temporary copies of its first check and its read-back.
    write-surface check.
 
 `write_key`, `swap_key`, `add_track`, `edit_track`, `edit_my_tags`,
-`reload_tags`, `delete_tracks` and `edit_playlist` follow it. Their write sites are
+`reload_tags`, `delete_tracks`, `edit_playlist` and `edit_cue` follow it. Their write sites are
 `[write]` entries of the allowlist: the write-surface check also fails if
 their files could be built without the feature (its `mod` line, or an
 ancestor's, must carry `#[cfg(feature = "write")]`). The key writes' one
@@ -117,8 +124,8 @@ check counts the calls.
   per imported item, one `E0425` per full-path call, naming those items) and
   nothing else; with `write` it must compile (the control). The probe names
   `write_key`, `swap_key`, `add_track`, `edit_track`, `delete_tracks`,
-  `edit_my_tags`, `edit_playlist` and `reload_tags`: one of each error per
-  entry point. It
+  `edit_my_tags`, `edit_playlist`, `reload_tags` and `edit_cue`: one of each
+  error per entry point. It
   also requires that `rbx-analyze` and `rbx-golden` do not
   turn `write` on, and that the add-track dev tool (`tools/rbx-addtrack`,
   never published; `library-edits.md`, *Test copies*) does: it is the one
@@ -132,17 +139,18 @@ check counts the calls.
   `write`): read-only refuses before looking at the path, leaves a file's
   bytes and stat as they were, and raises no inotify event at all, for the
   key writes, `add_track`, `edit_track`, `edit_my_tags`, `reload_tags`,
-  `delete_tracks` and `edit_playlist`;
+  `delete_tracks`, `edit_playlist` and `edit_cue`;
   `tests/key_tag.rs`: what a granted key write does;
   `tests/edit_add_no_events.rs`: a library in use or a program running is
   refused with `master.db` and the audio never opened, and a granted add
   writes nothing outside the target's folder (but its private temp copies)
   and never the local audio file; `tests/edit_track_no_events.rs`,
-  `tests/edit_my_tags_no_events.rs`, `tests/edit_delete_no_events.rs` and
-  `tests/edit_playlist_no_events.rs`: a library in use or a program running
-  is refused with `master.db` never opened, and a granted edit, My Tag
-  edit, delete or playlist edit writes nothing outside the target's folder
-  and never opens an audio file or the share folder;
+  `tests/edit_my_tags_no_events.rs`, `tests/edit_delete_no_events.rs`,
+  `tests/edit_playlist_no_events.rs` and `tests/edit_cue_no_events.rs`: a
+  library in use or a program running is refused with `master.db` never
+  opened, and a granted edit, My Tag edit, delete, playlist edit or cue
+  edit writes nothing outside the target's folder and never opens an audio
+  file or the share folder;
   `tests/edit_artwork_no_events.rs`: an artwork edit in a library in use is
   refused with `master.db` and the image never opened, and a granted
   artwork set writes only the target, its one new folder in the share and

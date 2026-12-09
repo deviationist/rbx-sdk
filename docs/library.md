@@ -1163,6 +1163,10 @@ Active Loop set to the state it has, which upstream writes nothing for),
 `Matches { cue }` (a memory add within 20 ms of an entry: that entry,
 nothing written), or `WouldRefuse { reason, message }`. A refusal is never
 an error; a read that fails is `unreadable`.
+The cue edit (`edit_cue`, feature `write`; `library-edits.md`, *Cues*)
+runs the same check, whole, in its writer's session on the writer's own
+connection before it calls upstream, so what the check says of a copy is
+what the edit does to it.
 
 The rules are upstream's app's, which live in its command layer
 (`src-tauri/src/cues.rs`) and interface (`src/views/player/`), not in

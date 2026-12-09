@@ -9,7 +9,10 @@
 //! the tracks' marks, the update counter, the tree as the reads show it). A
 //! My Tag edit reads a track's `djmdSongMyTag` rows and the update counter,
 //! each given tag's highest number and the other tracks' rows in four
-//! values; `LibraryCopy::track_my_tag_ids` reads a track's live tag ids.
+//! values; `LibraryCopy::track_my_tag_ids` reads a track's live tag ids. A
+//! cue edit reads a track's `djmdCue` rows column for column, the other
+//! tracks' rows in four values (one a digest of every column), and the
+//! update number upstream's next write takes.
 //! Every write's read-back compares a mark of each table it is not expected
 //! to change (`table_marks`). The copy's queries run on its own read-only
 //! connection; an
@@ -1065,6 +1068,233 @@ pub(crate) fn other_song_my_tags(
         top_usn: text(&row, 2),
         top_updated_at: text(&row, 3),
     })
+}
+
+// ---------------------------------------------------------------------
+// A track's cue rows, and what a cue edit's read-back compares beyond
+// them: the other tracks' cue rows, and the update number upstream gives.
+// ---------------------------------------------------------------------
+
+/// A table's columns, in table order. `table` is one of the SDK's own
+/// names, never input.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+fn columns_of(lib: &rbl_db::Library, table: &'static str) -> Result<Vec<String>, LibraryError> {
+    let columns: Vec<String> = text_rows!(
+        lib.connection(),
+        &format!(
+            "SELECT CAST(name AS TEXT) FROM pragma_table_info({}) ORDER BY cid",
+            quote_literal(table)
+        ),
+        (),
+        1
+    )?
+    .into_iter()
+    .filter_map(|row| text(&row, 0))
+    .collect();
+    if columns.is_empty() {
+        return Err(LibraryError::Internal(format!("{table} has no columns")));
+    }
+    Ok(columns)
+}
+
+/// The select list of `columns`, each as [`content_row`] gives a value
+/// (`integer:7`, `text:abc`, a blob as `blob:<hex>`, NULL as NULL).
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+fn typed_select(columns: &[String]) -> String {
+    columns
+        .iter()
+        .map(|column| {
+            let c = quoted(column);
+            format!(
+                "CASE typeof({c}) WHEN 'null' THEN NULL \
+                 WHEN 'blob' THEN 'blob:' || hex({c}) \
+                 ELSE typeof({c}) || ':' || CAST({c} AS TEXT) END"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One table row: every column by name, as [`content_row`] gives it.
+pub(crate) type TypedRow = std::collections::BTreeMap<String, Option<String>>;
+
+/// Every `djmdCue` row of the track `track` (`ContentID = ?1`, as
+/// upstream's `Writer::cue_rows` selects them), deleted ones too, every
+/// column as stored ([`TypedRow`]), by `rowid`, on any connection to the
+/// library: what a cue edit compares before and after its call, row for row
+/// and column for column.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn cue_rows(
+    lib: &rbl_db::Library,
+    track: &str,
+) -> Result<std::collections::BTreeMap<i64, TypedRow>, LibraryError> {
+    let columns = columns_of(lib, "djmdCue")?;
+    let found = text_rows!(
+        lib.connection(),
+        &format!(
+            "SELECT CAST(rowid AS TEXT), {} FROM djmdCue WHERE ContentID = ?1 ORDER BY rowid",
+            typed_select(&columns)
+        ),
+        [track],
+        columns.len() + 1
+    )?;
+    let mut out = std::collections::BTreeMap::new();
+    for row in found {
+        let rowid = number(row[0].as_ref())
+            .ok_or_else(|| LibraryError::Internal("djmdCue has a row without a rowid".into()))?;
+        out.insert(
+            rowid,
+            columns
+                .iter()
+                .cloned()
+                .zip(row[1..].iter().cloned())
+                .collect(),
+        );
+    }
+    Ok(out)
+}
+
+/// The `djmdCue` rows of every track but one, in four values: what a cue
+/// edit of that track must leave as they were.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OtherCues {
+    /// Every such row, live or not.
+    pub rows: u64,
+    pub live: u64,
+    /// The highest `rb_local_usn`, as text.
+    pub top_usn: Option<String>,
+    /// FNV-1a 64 over every column of every such row as stored, in `rowid`
+    /// order: a row changed in any column, added or taken out, moves it.
+    pub digest: u64,
+}
+
+/// [`OtherCues`] for the rows that are not the track `track`'s (`ContentID
+/// IS NOT ?1`: a NULL `ContentID` is not its), on any connection to the
+/// library. The rows are read one at a time and folded into the digest,
+/// never held together.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn other_cues(lib: &rbl_db::Library, track: &str) -> Result<OtherCues, LibraryError> {
+    let found = text_rows!(
+        lib.connection(),
+        "SELECT CAST(COUNT(*) AS TEXT), CAST(COALESCE(SUM(rb_local_deleted = 0), 0) AS TEXT), \
+                CAST(MAX(rb_local_usn) AS TEXT) \
+         FROM djmdCue WHERE ContentID IS NOT ?1",
+        [track],
+        3
+    )?;
+    let row = found.first().cloned().unwrap_or_default();
+    let count = |at: usize| {
+        number(row.get(at).and_then(Option::as_ref))
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| LibraryError::Internal("djmdCue cannot be counted".into()))
+    };
+    let columns = columns_of(lib, "djmdCue")?;
+    let width = columns.len();
+    let sql = format!(
+        "SELECT {} FROM djmdCue WHERE ContentID IS NOT ?1 ORDER BY rowid",
+        typed_select(&columns)
+    );
+    let digest = crate::library::open::guard(
+        "reading the other tracks' cues",
+        || -> Result<u64, LibraryError> {
+            use crate::fnv::{fnv1a64_on, FNV_START};
+            let mut statement = lib.connection().prepare(&sql).map_err(unreadable)?;
+            let mut rows = statement.query([track]).map_err(unreadable)?;
+            let mut digest = FNV_START;
+            while let Some(r) = rows.next().map_err(unreadable)? {
+                for at in 0..width {
+                    let value: Option<String> = r.get(at).map_err(unreadable)?;
+                    // A value's presence and length before its bytes, so no
+                    // two rows run together the same way.
+                    digest = match value {
+                        None => fnv1a64_on(digest, &[0]),
+                        Some(value) => {
+                            let length = u64::try_from(value.len()).unwrap_or(u64::MAX);
+                            let digest = fnv1a64_on(digest, &[1]);
+                            let digest = fnv1a64_on(digest, &length.to_le_bytes());
+                            fnv1a64_on(digest, value.as_bytes())
+                        }
+                    };
+                }
+            }
+            Ok(digest)
+        },
+    )
+    .and_then(|inner| inner)?;
+    Ok(OtherCues {
+        rows: count(0)?,
+        live: count(1)?,
+        top_usn: text(&row, 2),
+        digest,
+    })
+}
+
+/// The tables whose highest `rb_local_usn` upstream's update number is
+/// above: its `USN_TABLES` (`crates/rbl-db/src/write.rs:102` at `v1.11.0`).
+/// `djmdCue` is not one of them.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+const USN_TABLES: [&str; 5] = [
+    "djmdMixerParam",
+    "djmdContent",
+    "djmdPlaylist",
+    "djmdSongPlaylist",
+    "djmdSongHotCueBanklist",
+];
+
+/// The update number upstream's next write takes, as its `next_usn`
+/// (`write.rs:7027`) finds it, on any connection to the library: one past
+/// the highest of the update counter (NULL as 0) and each of its
+/// `USN_TABLES`' highest `rb_local_usn` (a table that is not there passes,
+/// one with none is 0). `None` where upstream's read would fail (no
+/// counter row, a value that is not stored as an integer): its call fails
+/// too, before it writes.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn next_update_number(lib: &rbl_db::Library) -> Result<Option<i64>, LibraryError> {
+    let conn = lib.connection();
+    let integer = |found: &[Vec<Option<String>>]| -> Option<i64> {
+        match found {
+            [row] if row[0].as_deref() == Some("integer") => {
+                row[1].as_deref().and_then(|v| v.parse().ok())
+            }
+            _ => None,
+        }
+    };
+    let counter = text_rows!(
+        conn,
+        "SELECT typeof(COALESCE(int_1, 0)), CAST(COALESCE(int_1, 0) AS TEXT) FROM agentRegistry \
+         WHERE registry_id = 'localUpdateCount'",
+        (),
+        2
+    )?;
+    let Some(mut highest) = integer(&counter) else {
+        return Ok(None);
+    };
+    for table in USN_TABLES {
+        let exists = text_rows!(
+            conn,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            1
+        )?;
+        if exists.first().and_then(|row| number(row[0].as_ref())) == Some(0) {
+            continue;
+        }
+        let top = text_rows!(
+            conn,
+            &format!(
+                "SELECT typeof(COALESCE(MAX(rb_local_usn), 0)), \
+                        CAST(COALESCE(MAX(rb_local_usn), 0) AS TEXT) FROM {}",
+                quoted(table)
+            ),
+            (),
+            2
+        )?;
+        let Some(top) = integer(&top) else {
+            return Ok(None);
+        };
+        highest = highest.max(top);
+    }
+    Ok(highest.checked_add(1))
 }
 
 // ---------------------------------------------------------------------

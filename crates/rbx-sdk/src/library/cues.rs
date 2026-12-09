@@ -330,6 +330,57 @@ pub(super) fn read(copy: &LibraryCopy, track: &str) -> Result<Vec<CueInfo>, Libr
         .collect())
 }
 
+/// A track's live cues as [`read`] gives them, decoded from its `djmdCue`
+/// rows as stored, on any connection to the library (the writer's, in a cue
+/// edit, which has no index of its own): upstream's index reads each live
+/// row of a live track with `read_cue` (`rbl-index/src/load.rs:464`),
+/// restated here on the same columns and its tolerant number reading
+/// (`num`): the id a decimal below 2^32 or 0, `Kind`, `InMsec` and
+/// `OutMsec` (negative as 0), `ColorTableIndex`, and `Color` (NULL as -1)
+/// for a memory cue, 0 to 7 or none. The comment is the row's `Comment`,
+/// the beats its `BeatLoopSize`, found by the id as [`read`] finds them. In
+/// the rows' order; a cue edit's read-back
+/// compares this with [`read`] on the reopened copy, as sets. The track is
+/// not looked up: the caller has.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) fn decoded(lib: &rbl_db::Library, track: &str) -> Result<Vec<CueInfo>, LibraryError> {
+    let rows: Vec<CueRow> = cue_rows(lib, track)?
+        .into_iter()
+        .filter(|row| row.live)
+        .collect();
+    // The comment and the beats by the id the index gives, as [`read`]
+    // looks them up: a cue whose id the index reads as 0 gets none (but a
+    // row's whose `ID` is "0").
+    let by_id: HashMap<&str, &CueRow> = rows.iter().map(|row| (row.id.as_str(), row)).collect();
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let point = |value: &Stored| u32::try_from(value.number().max(0)).unwrap_or(0);
+            let mut cue = rbl_index::Cue {
+                id: row.id.parse::<u32>().unwrap_or(0),
+                position_ms: point(&row.in_ms),
+                out_ms: point(&row.out_ms),
+                kind: row.kind_number(),
+                colour: u8::try_from(row.color_table.number()).unwrap_or(0),
+                memory_colour: None,
+            };
+            if cue.is_memory() {
+                let color = match row.color {
+                    Stored::Null => -1,
+                    ref other => other.number(),
+                };
+                cue.memory_colour = u8::try_from(color).ok().filter(|value| *value <= 7);
+            }
+            let named = by_id.get(cue.id.to_string().as_str());
+            info(
+                &cue,
+                named.map(|row| row.comment.clone()).unwrap_or_default(),
+                named.and_then(|row| beats_shown(&row.beat_loop)),
+            )
+        })
+        .collect())
+}
+
 /// One cue as upstream's app's `track_cues` gives it, with the SDK's names.
 fn info(cue: &rbl_index::Cue, comment: String, beats: Option<String>) -> CueInfo {
     let memory = cue.is_memory();
@@ -499,8 +550,9 @@ pub(crate) fn check(lib: &rbl_db::Library, change: &CueChange) -> Result<CueChec
 // ---------------------------------------------------------------- step 3
 
 /// What needs no library: the ids, the letter, a loop's ends, the beat
-/// pair, the colour, the comment.
-fn arguments(change: &CueChange) -> Option<CueCheck> {
+/// pair, the colour, the comment. [`check`] runs it first; a cue edit runs
+/// it alone before it opens the copy for writing, too.
+pub(crate) fn arguments(change: &CueChange) -> Option<CueCheck> {
     match change {
         CueChange::Add { track, pad, .. } => track_id(track).or_else(|| pad_letter(*pad)),
         CueChange::AddLoop {
@@ -1113,6 +1165,64 @@ mod tests {
         assert_eq!(row("8014").memory_entry(), None);
         assert_eq!(row("8016").memory_entry(), None);
         assert_eq!(row("8017").memory_entry(), Some(("8017", 1000, 3000)));
+    }
+
+    /// The rows read as the index reads them ([`decoded`], what a cue edit
+    /// gives as a cue before it): the same cues as the list (the index's),
+    /// also for rows stored oddly: a `Kind` stored as a real or text, NULL
+    /// and negative points, a NULL `Color`, an id the index cannot read,
+    /// deleted rows, comments and beats.
+    #[test]
+    fn rows_decode_as_the_index_reads_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+        let rows: [(&str, &str, &str, &str, &str, &str, &str); 12] = [
+            ("8001", "1.75", "1000", "-1", "NULL", "22", "0"),
+            ("8002", "'7'", "1000", "NULL", "3", "NULL", "0"),
+            ("8003", "0", "NULL", "NULL", "NULL", "0", "0"),
+            ("8004", "0", "-5", "-1", "-1", "0", "0"),
+            ("8005", "4", "30000", "32000", "9", "0", "0"),
+            ("8006", "0", "'30000.9'", "'-1'", "'2'", "0", "0"),
+            ("8007", "2", "1000", "NULL", "-1", "64", "1"),
+            ("8008", "99", "1000", "NULL", "-1", "0", "0"),
+            ("x8009", "0", "1000", "NULL", "4", "0", "0"),
+            ("4294967296", "3", "1000", "NULL", "-1", "1", "0"),
+            ("8011", "0", "40000", "48000", "255", "0", "0"),
+            ("8012", "17", "1000", "NULL", "-1", "300", "0"),
+        ];
+        let mut sql = String::new();
+        for (id, kind, in_ms, out_ms, color, table, deleted) in rows {
+            writeln!(
+                sql,
+                "INSERT INTO djmdCue (ID, ContentID, InMsec, OutMsec, Kind, Color, \
+                 ColorTableIndex, Comment, BeatLoopSize, rb_local_deleted, created_at, \
+                 updated_at) VALUES ('{id}', '10005', {in_ms}, {out_ms}, {kind}, {color}, \
+                 {table}, 'c {id}', {}, {deleted}, '2026-01-01', '2026-01-01');",
+                (4 << 16) | 1
+            )
+            .unwrap();
+        }
+        fixture_sql(&master, &sql).unwrap();
+        let copy = LibraryCopy::open(
+            &master,
+            &crate::library::model::LibraryOptions {
+                passphrase: Some(FIXTURE_PASSPHRASE.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let sorted = |mut cues: Vec<CueInfo>| {
+            cues.sort_by_cached_key(|cue| format!("{cue:?}"));
+            cues
+        };
+        for track in ["10000", "10001", "10002", "10003", "10005"] {
+            let listed = read(&copy, track).unwrap();
+            let rows = decoded(&copy.db, track).unwrap();
+            assert_eq!(sorted(rows), sorted(listed.clone()), "{track}");
+            if track == "10005" {
+                assert_eq!(listed.len(), 11, "{listed:#?}");
+            }
+        }
     }
 
     #[test]

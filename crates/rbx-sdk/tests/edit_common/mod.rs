@@ -24,6 +24,7 @@ use rbx_sdk::{
     EditOutcome, EditRefusal, EditTrackOptions, Edited, FieldEdit, LibraryCopy, LibraryOptions,
     PathMap,
 };
+use rbx_sdk::{CueChange, CueEdited, CueFailure, CueOutcome, CueRefusal, EditCueOptions};
 use rbx_sdk::{
     EditPlaylistOptions, NewPlaylistKind, PlaylistChange, PlaylistEdited, PlaylistFailure,
     PlaylistOutcome, PlaylistRefusal,
@@ -486,6 +487,41 @@ pub fn playlist_refused(outcome: PlaylistOutcome) -> PlaylistRefusal {
 pub fn playlist_failed(outcome: PlaylistOutcome) -> PlaylistFailure {
     match outcome {
         PlaylistOutcome::Failed(f) => f,
+        other => panic!("expected failed, got {other:#?}"),
+    }
+}
+
+/// `rbx_sdk::edit_cue`, nothing running (as [`add_track`]).
+pub fn edit_cue(master: &Path, change: &CueChange, options: &EditCueOptions) -> CueOutcome {
+    with_apps_running(&[], || rbx_sdk::edit_cue(master, change, options))
+}
+
+/// Granted cue-edit options with the fixture passphrase.
+pub fn cue_granted() -> EditCueOptions {
+    EditCueOptions {
+        access: AccessMode::ReadWrite,
+        passphrase: Some(FIXTURE_PASSPHRASE.into()),
+        ..EditCueOptions::default()
+    }
+}
+
+pub fn cue_edited(outcome: CueOutcome) -> CueEdited {
+    match outcome {
+        CueOutcome::Edited(e) => e,
+        other => panic!("expected edited, got {other:#?}"),
+    }
+}
+
+pub fn cue_refused(outcome: CueOutcome) -> CueRefusal {
+    match outcome {
+        CueOutcome::Refused(r) => r,
+        other => panic!("expected refused, got {other:#?}"),
+    }
+}
+
+pub fn cue_failed(outcome: CueOutcome) -> CueFailure {
+    match outcome {
+        CueOutcome::Failed(f) => f,
         other => panic!("expected failed, got {other:#?}"),
     }
 }

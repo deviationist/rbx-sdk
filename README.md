@@ -137,7 +137,16 @@ share folder, the add's included (`docs/library-edits.md`, `docs/library.md`).
    library lacks gets a lookup row, a key spelled as the library does not
    spell it included (as upstream's app); for a track with no artwork the
    file's picture is filed in the share, so that needs the share folder
-   and the share guard. All of them
+   and the share guard. The seventh changes one track's cues, one change
+   per call through the call upstream's app makes (`edit_cue`, feature
+   `write`): a hot cue or a memory cue added, a hot cue moved to another
+   pad (the cues between shifting, as the app's list drag), a cue's colour
+   or comment, a memory loop made the Active Loop or no longer, a cue
+   deleted. The app's rules, which live in its command layer, are restated
+   and checked first, as the dry-run read `check_cue_change` checks them: a
+   hot cue on a pad that holds one is refused, a memory cue within 20 ms of
+   one already there is that one (nothing written), and a track holds ten
+   memory entries. A loop add is not taken yet. All of them
    run the
    write checks first: they refuse while the database's own SQLite sidecar files are
    beside the copy (`not_at_rest`) or rekordbox, its agent or rbxport runs
@@ -296,8 +305,9 @@ read a dependency's `.cargo/config.toml`.
 - `docs/library-edits.md`: adding a track to a library copy (`add_track`),
   editing one field of a track (`edit_track`), a track's My Tags
   (`edit_my_tags`), Reload Tag (`reload_tags`), removing tracks from the
-  collection (`delete_tracks`)
-  and editing the playlist tree and a playlist's tracks (`edit_playlist`): the target and the write checks (the
+  collection (`delete_tracks`),
+  editing the playlist tree and a playlist's tracks (`edit_playlist`)
+  and a track's cues (`edit_cue`): the target and the write checks (the
   override, its risks, what the checks cannot see), the stored path, the
   steps,
   keys, duplicates and spelling, the field edits, the removal and what it
