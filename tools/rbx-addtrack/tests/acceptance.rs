@@ -1178,10 +1178,11 @@ impl World {
 /// two tracks added with no path map, a reload with nothing to change, after
 /// edits, after a clear of the artwork, a key the library names otherwise,
 /// an added and a base track refused `file_unreachable`, an unknown id; the
-/// audio watched), cues.sh (the survey; hot cues, a taken pad, the MEMORY
-/// list to ten and an eleventh refused, pad moves, colours and comments, the
-/// Active Loop's refusals, deletes, the refusals, the in-use case, on the
-/// analysed WAV; the audio, the images and the share watched), delete.sh (an
+/// audio watched), cues.sh (the survey; hot cues, a taken pad, a memory cue
+/// and two memory loops, each matched again, the MEMORY list to ten and an
+/// eleventh refused, a hot loop, pad moves, colours and comments, the Active
+/// Loop, deletes, the refusals, the in-use case, on the analysed WAV; the
+/// audio, the images and the share watched), delete.sh (an
 /// added track and a base track in a playlist and a history session, then
 /// the same ids again, and the in-use case), with `quick-check` and
 /// `readback` after each; then `readback` and `diff` against the base;
@@ -1603,8 +1604,9 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     // 8. cues.sh on the track it takes when none is given (the analysed WAV,
     // as edit.sh picks it), with audio/, images/ and the share folder
     // watched: a cue edit writes no file. Then quick-check and readback: the
-    // hot cues on A and D and the nine memory fills stay, the hot cue on B
-    // and the first memory cue are deleted.
+    // hot cues on A and D, the hot loop on C, the memory cue, the half-beat
+    // loop and the seven memory fills stay; the hot cue on B and the 4-beat
+    // loop are deleted.
     let quiet = [
         Watch::new(&work.join("audio"), &work.join("-")),
         Watch::new(&work.join("images"), &work.join("-")),
@@ -1637,14 +1639,18 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         "pad-taken",
         "memory",
         "memory-again",
+        "memory-loop-4",
+        "memory-loop-half",
+        "memory-loop-again",
     ]
     .iter()
     .map(ToString::to_string)
     .collect();
-    want.extend((1..=9).map(|k| format!("memory-fill-{k}")));
+    want.extend((1..=7).map(|k| format!("memory-fill-{k}")));
     want.extend(
         [
             "memory-full",
+            "hot-loop",
             "pad-move",
             "pad-back",
             "pad-own",
@@ -1658,12 +1664,19 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
             "comment-hot-again",
             "comment-memory",
             "comment-clear",
+            "active-on",
+            "active-other",
+            "active-off",
+            "active-off-again",
             "active-point",
             "active-hot",
+            "active-hot-loop",
             "delete-hot",
-            "delete-memory",
+            "delete-loop",
             "delete-again",
             "past-p",
+            "beats-3-2",
+            "loop-no-length",
             "hot-color-outside",
             "comment-newline",
             "past-end",
@@ -1680,14 +1693,33 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert_eq!(cue_step("in-use")["reason"], "not_at_rest");
     assert_eq!(cue_step("memory-again")["matched"], true);
     assert_eq!(cue_step("memory-again")["cue"], cue_step("memory")["cue"]);
+    assert_eq!(cue_step("memory-loop-again")["matched"], true);
+    assert_eq!(
+        cue_step("memory-loop-again")["cue"],
+        cue_step("memory-loop-4")["cue"]
+    );
+    assert_eq!(cue_step("memory-loop-4")["after"]["beats"], "4");
+    assert_eq!(cue_step("memory-loop-half")["after"]["beats"], "1/2");
+    assert_eq!(cue_step("hot-loop")["after"]["beats"], Value::Null);
     assert_eq!(cue_step("memory-full")["reason"], "memory_full");
+    // The Active Loop: on at the 4-beat loop, on at the half-beat loop (the
+    // first cleared), off.
+    assert_eq!(
+        cue_step("active-other")["active_loop_cleared"],
+        cue_step("memory-loop-4")["cue"]
+    );
+    assert_eq!(cue_step("active-off-again")["changed"], false);
     let shifted: Vec<(&str, &str)> = cue_step("pad-move")["shifted"]
         .as_array()
         .unwrap()
         .iter()
         .map(|s| (s["from"].as_str().unwrap(), s["to"].as_str().unwrap()))
         .collect();
-    assert_eq!(shifted, [("A", "B"), ("B", "C")], "{cue_report:#}");
+    assert_eq!(
+        shifted,
+        [("A", "B"), ("B", "C"), ("C", "D")],
+        "{cue_report:#}"
+    );
     assert_eq!(cue_step("color-hot-again")["changed"], false);
     assert_eq!(cue_step("color-hot-again")["rows"], 1);
     for (name, reason) in [
@@ -1695,6 +1727,9 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         ("pad-memory", "wrong_kind"),
         ("active-point", "wrong_kind"),
         ("active-hot", "wrong_kind"),
+        ("active-hot-loop", "wrong_kind"),
+        ("beats-3-2", "invalid_value"),
+        ("loop-no-length", "invalid_value"),
         ("delete-again", "not_found"),
         ("past-p", "invalid_value"),
         ("hot-color-outside", "invalid_value"),
@@ -1714,10 +1749,11 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         .collect();
     let mut want_kept = vec![("hot", Some("A")), ("hot", Some("D"))];
     want_kept.extend(std::iter::repeat_n(("memory", None), 9));
+    want_kept.push(("hot", Some("C")));
     assert_eq!(kept, want_kept, "{:#}", back[wav]);
     let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
     assert!(
-        marker.contains("state=ready") && marker.contains("cues=26"),
+        marker.contains("state=ready") && marker.contains("cues=30"),
         "{marker}"
     );
 
@@ -1778,8 +1814,8 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
 
     // 10. readback and diff against the base: the base's tracks and the added
     // ones, less the two removed; every other table as the base had it, but
-    // for the rows the steps may change (cues.sh's rows of the WAV, two of
-    // them tombstoned); in the share's artwork tree, the
+    // for the rows the steps may change (cues.sh's rows of the WAV, its
+    // loops among them, two of them tombstoned); in the share's artwork tree, the
     // three folders the sets made, the reload track's cover as its add filed
     // it and as its reload filed it again, and nothing else.
     let mut live: Vec<&str> = base_ids.iter().map(String::as_str).collect();
@@ -1901,7 +1937,8 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     want_keys.sort();
     assert_eq!(key_rows, want_keys, "the key track's reload made one row");
     // cues.sh's rows: the base has no cue, so each is new, all of the WAV,
-    // the deleted hot cue and memory cue tombstoned.
+    // the deleted hot cue and 4-beat loop tombstoned; three loops (the two
+    // memory loops and the hot loop), each with its end.
     let cue_rows: Vec<(&str, &str)> = tables["djmdCue"]["rows_added"]
         .as_array()
         .unwrap()
@@ -1913,7 +1950,14 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
             )
         })
         .collect();
-    assert_eq!(cue_rows.len(), 13, "{cue_rows:?}");
+    assert_eq!(cue_rows.len(), 14, "{cue_rows:?}");
+    let ends = tables["djmdCue"]["rows_added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["OutMsec"].is_string())
+        .count();
+    assert_eq!(ends, 3);
     assert!(cue_rows.iter().all(|(t, _)| *t == wav), "{cue_rows:?}");
     assert_eq!(cue_rows.iter().filter(|(_, d)| *d == "1").count(), 2);
     assert_eq!(tables["djmdCue"]["rows_changed"], serde_json::json!([]));

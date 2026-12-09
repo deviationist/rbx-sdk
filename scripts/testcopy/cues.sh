@@ -18,12 +18,14 @@
 # snapshot (only the track's djmdCue rows the change writes, in the columns
 # it may write, and the counter; the share folder byte for byte), the cues
 # read again, which must be the cues before as the change leaves them, and
-# the read-back of the track. The first step is the in-use case: an empty
+# the read-back of the track, and the cue the outcome names read on its own
+# (the tool's `cues --cue`). The first step is the in-use case: an empty
 # master.db-journal beside the copy must give not_at_rest and leave the
 # SHA-256 unchanged; the script removes the file, however the run ends. The
-# set: hot cues, a taken pad, the MEMORY list to its ten and an eleventh
-# refused, pad moves, colors and comments, the Active Loop, deletes and the
-# refusals. After the set, the survey again (reports/cue-survey-after.json):
+# set: hot cues, a taken pad, a memory cue and two memory loops (each also
+# matched 15 ms later), the MEMORY list to its ten and an eleventh refused,
+# a hot loop, pad moves, colors and comments, the Active Loop on the set's
+# loops, deletes and the refusals. After the set, the survey again (reports/cue-survey-after.json):
 # the track must read as its rows say. The audio under audio/ must not
 # change. Writes reports/cue-report.json and reports/cue-report.txt; exit 1
 # on any mismatch. A working copy of a fixture base needs no
@@ -141,7 +143,7 @@ while IFS=$'\t' read -r -u 3 i name; do
   fi
   after=$(tc_sha "$DB")
   tc_py cue-status "$R/cue-$i.json" >"$TMPDIR/status"
-  IFS=$'\t' read -r status rows <"$TMPDIR/status"
+  IFS=$'\t' read -r status rows named <"$TMPDIR/status"
   if [ "$status" = edited ] && [ "$rows" -gt 0 ]; then
     tc_marker_set "$M" master_sha256 "$after"
     cues_done=$(tc_marker_count "$M" cues) || exit
@@ -160,6 +162,10 @@ while IFS=$'\t' read -r -u 3 i name; do
   [ "$drc" -le 1 ] || mismatch=1
   tool cues --db "$DB" "${pass_args[@]}" --id "$TRACK" --json >"$R/cue-$i-cues-after.json" || true
   tool readback --db "$DB" "${pass_args[@]}" --json -- "$TRACK" >"$R/cue-$i-readback.json" || true
+  # The cue the outcome names, read on its own.
+  if [ "$named" != - ]; then
+    tool cues --db "$DB" "${pass_args[@]}" --cue "$named" --json >"$R/cue-$i-cue.json" || true
+  fi
   tc_py audio-sums "$LIB/share" "$R/cue-$i-share-after.json"
   tc_py check-cue "$R/cue-plan.json" "$i" "$R" || mismatch=1
 done 3<"$TMPDIR/steps"

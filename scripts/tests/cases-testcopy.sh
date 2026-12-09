@@ -109,7 +109,10 @@ if cmd == "cues":
 if cmd == "cue-survey":
     print(json.dumps({"db": db, "tracks_with_cues": 0, "cues_read": 0, "hot": 0, "memory": 0, "loops": 0,
                       "differences": [], "unread": [], "tracks_with_shared_pads": 0, "shared_pads": [],
-                      "unknown_cue_id": "4294967295"}))
+                      "unknown_cue_id": "4294967295",
+                      "hot_cue_colors": [{"color": c, "color_name": f"Color {n}", "color_rgb": "#000000"}
+                                         for n, c in enumerate([49, 56, 60, 62, 1, 3, 9, 15, 18, 22, 26, 30,
+                                                                32, 38, 41, 46], 1)]}))
     sys.exit(0)
 # The reads of my-tags and playlist: the catalog (empty, or with
 # ctl/my_tag_catalog one category of two tags) and an empty tree.
@@ -1578,17 +1581,25 @@ case_tc_cues_runs_its_steps_with_snapshots_and_marks() {
   eq "$(marker master_sha256)" "$before" "the digest as it was"
   eq "$(marker cues)" 0 "no row written, none counted"
   if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
-  # Five free pads (A to E), nine memory fills, no loop on the track, no
-  # length (no past-end step): 39 steps.
-  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'cue-*' | wc -l)" 39 "one snapshot per step"
+  # Five free pads (A to E), seven memory fills, no length (no past-end
+  # step): 48 steps.
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'cue-*' | wc -l)" 48 "one snapshot per step"
   eq "$(stat -c %a "$W/snapshots/cue-00-in-use")" 700 "snapshot folders are 0700"
   calls=$(grep '^cue ' "$TCR/stub-calls.log")
   has "$calls" "add --id 101 --pad A --at 2000\$" "the in-use case and the first hot cue on A"
   has "$calls" "add --id 101 --pad D --at 4000\$" "a hot cue on D, C left free"
   has "$calls" "add --id 101 --pad memory --at 6015\$" "a memory cue 15 ms after the first"
   has "$calls" "pad --cue 900101 --pad A\$" "a pad move names the cue an add made"
+  has "$calls" "loop --id 101 --pad memory --in 7000 --out 7500 --beats 4\$" "a memory loop of (4, 1)"
+  has "$calls" "loop --id 101 --pad memory --in 8000 --out 8500 --beats 1/2\$" "and of (1, 2)"
+  has "$calls" "loop --id 101 --pad memory --in 7015 --out 7515 --beats 4\$" "the first 15 ms later at both ends"
+  has "$calls" "loop --id 101 --pad C --in [0-9]* --out [0-9]*\$" "a hot loop on C, no beats"
+  has "$calls" "loop --id 101 --pad E .* --beats 3/2\$" "a beat length of (3, 2)"
+  has "$calls" "active-loop --cue 900101 --state on\$" "the Active Loop on a loop the set made"
+  has "$(grep '^cues ' "$TCR/stub-calls.log")" "--cue 900101 --json\$" "the cue an outcome names, read on its own"
   has "$calls" "add --id 101 --pad Q --at" "a letter past P"
-  has "$calls" "color --cue 900101 --color 21\$" "a hot color outside the picker"
+  has "$calls" "color --cue 900101 --color 22\$" "the picker's tenth color, from the survey"
+  has "$calls" "color --cue 900101 --color 2\$" "a hot color outside the picker"
   has "$calls" "comment --cue 4294967295 --comment" "a cue id the survey says no row has"
   eq "$(grep -c '^comment --cue 900101 --comment rbx-cue$' <<<"$calls")" 0 "a comment's line break reaches the tool"
   eq "$(grep -c '^cue-survey ' "$TCR/stub-calls.log")" 2 "the survey before and after the set"
@@ -1705,6 +1716,9 @@ elif mutation == "kind":
     rows[1]["columns"]["Kind"]["db"] = "3"
 elif mutation == "before":
     o["before"] = dict(before[2], pad="C")
+one = {"cue": "14", "track": "7", "info": after[2]}
+if mutation == "one-cue":
+    one["track"] = "8"
 w("plan.json", {"track": "7", "title": "t", "length_ms": 0, "unknown_cue": "9", "pads": list("ABCDE"),
                 "start": [], "steps": [step]})
 w("cue-0.json", {"outcome": o})
@@ -1715,6 +1729,7 @@ w("cue-0-cues-after.json", {"track": "7", "cues": after})
 w("cue-0-readback.json", {"tracks": [{"id": "7", "details": {"title": "t"}, "cues": back}]})
 w("cue-0-share-before.json", {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"})
 w("cue-0-share-after.json", share)
+w("cue-0-cue.json", one)
 PY
 }
 
@@ -1732,7 +1747,8 @@ case_tc_check_cue_catches_what_a_cue_edit_may_not_change() {
     "other-table:djmdContent changed: a cue edit may not change it" \
     "share:the share folder changed" \
     "readback:the read-back's cues are not the cues read after the step" \
-    "kind:its pad is B" "before:the read before the step gives"; do
+    "kind:its pad is B" "before:the read before the step gives" \
+    "one-cue:cue 14 reads on its own as"; do
     m=${case%%:*} why=${case#*:}
     tc_checker_cue "$d/$m" "$m"
     out=$(python3 -I -B "$TCS/lib/tc.py" check-cue "$d/$m/plan.json" 0 "$d/$m" 2>&1); rc=$?

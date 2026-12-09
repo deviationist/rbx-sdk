@@ -87,10 +87,11 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
                  add     --id <playlist id> [--allow-duplicates] <track id>...
                  remove  --id <playlist id> <track id>...
                  reorder --id <playlist id> <track id>...
-  cues         --db <file> --id <track id> [--passphrase-file <file>]
+  cues         --db <file> (--id <track id> | --cue <cue id>) [--passphrase-file <file>]
   cue-survey   --db <file> [--passphrase-file <file>]
   cue          --db <file> [--passphrase-file <file>] <op> ..., where <op> ... is one of
                  add         --id <track id> --pad memory|<A-P> --at <milliseconds>
+                 loop        --id <track id> --pad memory|<A-P> --in <ms> --out <ms> [--beats <n|a/b>]
                  pad         --cue <cue id> --pad <A-P>
                  color       --cue <cue id> --color <value>|none
                  comment     --cue <cue id> --comment <text>   (\"\" clears)
@@ -135,6 +136,10 @@ struct Args {
     color: Option<String>,
     comment: Option<String>,
     state: Option<String>,
+    /// `--in`, `--out` and `--beats` of `cue loop`.
+    in_ms: Option<String>,
+    out_ms: Option<String>,
+    beats: Option<String>,
     /// The flags without a value, but `--row-only`: `--list`, `--folder`,
     /// `--allow-duplicates`.
     switches: BTreeSet<String>,
@@ -156,13 +161,16 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
     Some(match command {
         "source-check" => &["--db", "--settle-secs", "--partial-suffixes"],
         "quick-check" | "keys" | "readback" | "cue-survey" => &["--db", "--passphrase-file"],
-        "cues" => &["--db", "--id", "--passphrase-file"],
+        "cues" => &["--db", "--id", "--cue", "--passphrase-file"],
         "cue" => &[
             "--db",
             "--id",
             "--cue",
             "--pad",
             "--at",
+            "--in",
+            "--out",
+            "--beats",
             "--color",
             "--comment",
             "--state",
@@ -253,6 +261,9 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             "--color" => args.color = Some(value),
             "--comment" => args.comment = Some(value),
             "--state" => args.state = Some(value),
+            "--in" => args.in_ms = Some(value),
+            "--out" => args.out_ms = Some(value),
+            "--beats" => args.beats = Some(value),
             "--at" => {
                 args.at = Some(value.parse().map_err(|_| {
                     format!("--at wants a whole number from 0 (an index, or milliseconds), not `{value}`")

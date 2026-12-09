@@ -3,36 +3,46 @@
 //! them (`docs/library-edits.md`, *Cues*).
 //!
 //! `cues --id <track>` lists the track's cues (`LibraryCopy::cues`) through
-//! a private copy. `cue <op> ...` makes one `edit_cue` call: `add`, `pad`,
-//! `color`, `comment`, `active-loop` or `delete`. Every input is a flag; a
+//! a private copy; `cues --cue <id>` reads one cue with its track
+//! (`LibraryCopy::cue`). `cue <op> ...` makes one `edit_cue` call: `add`,
+//! `loop`, `pad`, `color`, `comment`, `active-loop` or `delete`. Every input is a flag; a
 //! value the SDK refuses (a letter past `P`, a hot colour outside the
 //! picker, a comment with a line break) is passed to it as given, so the
 //! refusal is the SDK's. `cue-survey` reads every live track's cues and its
 //! `djmdCue` rows as stored, and reports where they read differently and
-//! which tracks hold two live hot cues on one pad: a read, for a copy of a
-//! real library as much as for a fixture.
+//! which tracks hold two live hot cues on one pad, with the hot cue picker
+//! (`hot_cue_colors`): a read, for a copy of a real library as much as for
+//! a fixture.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rbx_sdk::library::TableDump;
 use rbx_sdk::{
-    edit_cue, AccessMode, CueChange, CueInfo, CueInfoKind, CueOutcome, CuePad, EditCueOptions,
-    LibraryCopy, LibraryError,
+    edit_cue, hot_cue_colors, AccessMode, BeatLoop, CueChange, CueInfo, CueInfoKind, CueOutcome,
+    CuePad, EditCueOptions, LibraryCopy, LibraryError,
 };
 use serde_json::{json, Value};
 
 use crate::{open, passphrase, print, shown, Args, ERROR, NO, YES};
 
-/// The operations of `cue`, as the command line names them. A loop add
-/// (`loop`) joins them with `CueChange::AddLoop`.
-const OPS: [&str; 6] = ["add", "pad", "color", "comment", "active-loop", "delete"];
+/// The operations of `cue`, as the command line names them.
+const OPS: [&str; 7] = [
+    "add",
+    "loop",
+    "pad",
+    "color",
+    "comment",
+    "active-loop",
+    "delete",
+];
 
 /// The flags of `cue` an operation takes, besides `--db` and
 /// `--passphrase-file`.
 fn shape(op: &str) -> Option<&'static [&'static str]> {
     Some(match op {
         "add" => &["--id", "--pad", "--at"],
+        "loop" => &["--id", "--pad", "--in", "--out", "--beats"],
         "pad" => &["--cue", "--pad"],
         "color" => &["--cue", "--color"],
         "comment" => &["--cue", "--comment"],
@@ -50,6 +60,9 @@ fn given(args: &Args) -> Vec<&'static str> {
         ("--cue", args.cue.is_some()),
         ("--pad", args.pad.is_some()),
         ("--at", args.at.is_some()),
+        ("--in", args.in_ms.is_some()),
+        ("--out", args.out_ms.is_some()),
+        ("--beats", args.beats.is_some()),
         ("--color", args.color.is_some()),
         ("--comment", args.comment.is_some()),
         ("--state", args.state.is_some()),
@@ -92,6 +105,27 @@ fn color_of(text: &str) -> Result<Option<u8>, String> {
         .map_err(|_| format!("--color wants none or a number from 0 to 255, not `{text}`"))
 }
 
+/// `--in` or `--out`: whole milliseconds.
+fn ms_of(flag: &str, text: &str) -> Result<u32, String> {
+    text.parse()
+        .map_err(|_| format!("{flag} wants whole milliseconds from 0 below 2^32, not `{text}`"))
+}
+
+/// `--beats`: `n` for `(n, 1)`, `a/b` for `(a, b)`, each below 2^16, passed
+/// as given (the SDK takes only `(n, 1)` and `(1, n)`, with no 0).
+fn beats_of(text: &str) -> Result<BeatLoop, String> {
+    let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
+    match (numerator.parse(), denominator.parse()) {
+        (Ok(numerator), Ok(denominator)) => Ok(BeatLoop {
+            numerator,
+            denominator,
+        }),
+        _ => Err(format!(
+            "--beats wants n or a/b, whole numbers below 65536, not `{text}`"
+        )),
+    }
+}
+
 /// The change a command line asks for. Every flag is one of its
 /// operation's, and the ones it needs are there.
 fn change(args: &Args) -> Result<CueChange, String> {
@@ -126,6 +160,13 @@ fn change(args: &Args) -> Result<CueChange, String> {
                 u32::try_from(at).map_err(|_| format!("--at {at} is past 2^32 ms"))?
             },
         },
+        "loop" => CueChange::AddLoop {
+            track: need(&args.id, "--id")?,
+            pad: pad_of(&need(&args.pad, "--pad")?)?,
+            in_ms: ms_of("--in", &need(&args.in_ms, "--in")?)?,
+            out_ms: ms_of("--out", &need(&args.out_ms, "--out")?)?,
+            beats: args.beats.as_deref().map(beats_of).transpose()?,
+        },
         "pad" => CueChange::Pad {
             cue: cue()?,
             pad: letter_of(&need(&args.pad, "--pad")?)?,
@@ -155,8 +196,8 @@ pub fn check(command: &str, args: &Args) -> Result<(), String> {
     match command {
         "cue" => change(args).map(|_| ()),
         "cues" => {
-            if args.id.is_none() {
-                return Err("cues needs --id".into());
+            if args.id.is_some() == args.cue.is_some() {
+                return Err("cues needs --id <track> or --cue <cue id>, one of them".into());
             }
             if !args.rest.is_empty() {
                 return Err("cues takes no other argument".into());
@@ -207,6 +248,9 @@ fn code_of(outcome: &CueOutcome) -> u8 {
 /// (1); a read that fails, an error.
 pub fn list(args: &Args, db: &Path) -> Result<u8, String> {
     let library = open(db, passphrase(args)?.as_deref())?;
+    if let Some(cue) = args.cue.as_deref() {
+        return one(&library, db, cue);
+    }
     let id = args.id.as_deref().unwrap_or_default();
     match library.cues(id) {
         Ok(cues) => {
@@ -223,6 +267,20 @@ pub fn list(args: &Args, db: &Path) -> Result<u8, String> {
         }
         Err(e) => Err(format!("cues of {id}: {e}")),
     }
+}
+
+/// `cues --cue <id>`: one live cue of a live track, with its track
+/// (`LibraryCopy::cue`); none is no (1), with `track` and `info` null.
+fn one(library: &LibraryCopy, db: &Path, cue: &str) -> Result<u8, String> {
+    let found = library.cue(cue).map_err(|e| format!("cue {cue}: {e}"))?;
+    let (track, info) = found.map_or((None, None), |(track, info)| (Some(track), Some(info)));
+    print(&json!({
+        "db": shown(db),
+        "cue": cue,
+        "track": track,
+        "info": serde_json::to_value(&info).map_err(|e| e.to_string())?,
+    }));
+    Ok(if info.is_some() { YES } else { NO })
 }
 
 /// The track's cues for `readback`: the list, or the read's error.
@@ -510,6 +568,7 @@ pub fn survey(args: &Args, db: &Path) -> Result<u8, String> {
         "tracks_with_shared_pads": shared.len(),
         "shared_pads": shared,
         "unknown_cue_id": unknown,
+        "hot_cue_colors": serde_json::to_value(hot_cue_colors()).map_err(|e| e.to_string())?,
     }));
     Ok(code)
 }
@@ -595,10 +654,78 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_takes_its_ends_and_beats() {
+        assert_eq!(
+            asked(&[
+                "--db", "x", "loop", "--id", "7", "--pad", "C", "--in", "1000", "--out", "3000",
+                "--beats", "4"
+            ]),
+            CueChange::AddLoop {
+                track: "7".into(),
+                pad: CuePad::Hot('C'),
+                in_ms: 1000,
+                out_ms: 3000,
+                beats: Some(BeatLoop {
+                    numerator: 4,
+                    denominator: 1
+                })
+            }
+        );
+        // A pair the SDK refuses is passed on as given; no --beats is none.
+        assert_eq!(
+            asked(&[
+                "--db", "x", "loop", "--id", "7", "--pad", "memory", "--in", "1000", "--out",
+                "1000", "--beats", "3/2"
+            ]),
+            CueChange::AddLoop {
+                track: "7".into(),
+                pad: CuePad::Memory,
+                in_ms: 1000,
+                out_ms: 1000,
+                beats: Some(BeatLoop {
+                    numerator: 3,
+                    denominator: 2
+                })
+            }
+        );
+        assert_eq!(
+            asked(&[
+                "--db", "x", "loop", "--id", "7", "--pad", "memory", "--in", "0", "--out", "5"
+            ]),
+            CueChange::AddLoop {
+                track: "7".into(),
+                pad: CuePad::Memory,
+                in_ms: 0,
+                out_ms: 5,
+                beats: None
+            }
+        );
+    }
+
+    #[test]
     fn a_flag_belongs_to_its_operation() {
         for bad in [
             &["--db", "x"][..],
-            &["--db", "x", "loop", "--id", "7"],
+            &["--db", "x", "loop", "--id", "7", "--pad", "A", "--in", "0"],
+            &["--db", "x", "loop", "--id", "7", "--pad", "A", "--out", "9"],
+            &[
+                "--db", "x", "loop", "--id", "7", "--pad", "A", "--in", "x", "--out", "9",
+            ],
+            &[
+                "--db", "x", "loop", "--id", "7", "--pad", "A", "--in", "0", "--out", "9",
+                "--beats", "1/x",
+            ],
+            &[
+                "--db", "x", "loop", "--id", "7", "--pad", "A", "--in", "0", "--out", "9",
+                "--beats", "65536",
+            ],
+            &[
+                "--db", "x", "loop", "--id", "7", "--pad", "A", "--in", "0", "--out", "9", "--at",
+                "0",
+            ],
+            &[
+                "--db", "x", "add", "--id", "7", "--pad", "A", "--at", "0", "--beats", "4",
+            ],
             &["--db", "x", "move", "--cue", "9"],
             &["add", "--id", "7", "--pad", "A", "--at", "0"],
             &["--db", "x", "add", "--pad", "A", "--at", "0"],
@@ -657,9 +784,14 @@ mod tests {
         let a = parse("cues", &argv(&["--db", "x", "--id", "7", "--json"])).unwrap();
         assert_eq!(a.id.as_deref(), Some("7"));
         assert!(parse("cues", &argv(&["--db", "x"])).is_err(), "--id");
+        let c = parse("cues", &argv(&["--db", "x", "--cue", "9"])).unwrap();
+        assert_eq!(c.cue.as_deref(), Some("9"));
+        assert!(
+            parse("cues", &argv(&["--db", "x", "--id", "7", "--cue", "9"])).is_err(),
+            "one of them"
+        );
         assert!(parse("cues", &argv(&["--id", "7"])).is_err(), "--db");
         assert!(parse("cues", &argv(&["--db", "x", "--id", "7", "8"])).is_err());
-        assert!(parse("cues", &argv(&["--db", "x", "--id", "7", "--cue", "9"])).is_err());
         assert!(parse("cue-survey", &argv(&["--db", "x", "--json"])).is_ok());
         assert!(parse("cue-survey", &argv(&[])).is_err(), "--db");
         assert!(parse("cue-survey", &argv(&["--db", "x", "--id", "7"])).is_err());

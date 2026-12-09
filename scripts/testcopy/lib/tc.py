@@ -88,7 +88,7 @@ Commands:
                                          the cue acceptance set (cues.sh) and its expectations
   cue-steps <plan>                       <index> TAB <name> per step
   cue-args <plan> <index> <reports>      the step's `cue` arguments, each ended by a NUL
-  cue-status <outcome>                   <status> TAB <rows written> of a cue edit
+  cue-status <outcome>                   <status> TAB <rows written> TAB <the cue it names, or -> of a cue edit
   check-cue <plan> <index> <reports>     one step against its expectations; exit 1 on a mismatch
   cue-report <plan> <results> <survey-before> <survey-after> <audio-before> <audio-after> <report>
              <summary> <work> <commit>
@@ -2867,10 +2867,11 @@ CUE_STEP_MS = 1000
 CUE_CLEAR_MS = 100
 # What a later memory add is off the first by: within the app's 20 ms.
 CUE_NEAR_MS = 15
-# The hot colour (one of the picker's sixteen), one outside it, and a memory
-# colour (Yellow).
-CUE_HOT_COLOR = 22
-CUE_HOT_COLOR_OUTSIDE = 21
+# A loop's length: its end this far after its start.
+CUE_LOOP_MS = 500
+# The hot colour, by its place in the picker (`hot_cue_colors`, which the
+# survey gives: the tenth, Color 10), and a memory colour (Yellow).
+CUE_HOT_COLOR_PLACE = 9
 CUE_MEMORY_COLOR = 3
 CUE_NAMES = {"hot": "rbx-cue Drop", "memory": "rbx-cue\tMemory", "broken": "rbx-cue\nTwo"}
 # The fields of a cue the set compares, as `cues` lists it.
@@ -2930,18 +2931,22 @@ def cmd_cue_plan(track_path, readback_path, survey_path, out):
         die(f"track {track} has {len(free)} free hot cue pads; the cue set needs five")
     p1, p2, p3, p4, p5 = free[:5]
     memory = [c for c in start if c.get("kind") == "memory"]
-    # A loop add (CueChange::AddLoop) adds two memory entries here.
-    adds = 1
+    # The set's own MEMORY entries before its fills: a cue and two loops.
+    adds = 3
     if len(memory) + adds > MEMORY_ENTRIES:
         die(f"track {track}'s MEMORY list holds {len(memory)} entries; the cue set needs room for {adds}")
     fills = MEMORY_ENTRIES - len(memory) - adds
-    loops = [c for c in memory if c.get("end_ms") is not None and c.get("id")]
+    picker = [c["color"] for c in survey.get("hot_cue_colors") or []]
+    if len(picker) <= CUE_HOT_COLOR_PLACE:
+        die("the survey gives no hot cue picker (hot_cue_colors)")
+    hot_color = picker[CUE_HOT_COLOR_PLACE]
+    outside = next(v for v in range(1, 256) if v not in picker)
     near = [c["position_ms"] for c in start] + [c["end_ms"] for c in start if c.get("end_ms") is not None]
 
     def positions():
         at = CUE_FIRST_MS
         while True:
-            if all(abs(at - n) > CUE_CLEAR_MS for n in near) and all(abs(at + CUE_NEAR_MS - n) > CUE_CLEAR_MS for n in near):
+            if all(abs(p - n) > CUE_CLEAR_MS for n in near for p in (at, at + CUE_NEAR_MS, at + CUE_LOOP_MS)):
                 yield at
             at += CUE_STEP_MS
 
@@ -2950,7 +2955,7 @@ def cmd_cue_plan(track_path, readback_path, survey_path, out):
 
     def spot():
         at = next(spots)
-        taken.append(at)
+        taken.append(at + CUE_LOOP_MS)
         return at
 
     def cue(name):
@@ -2968,6 +2973,13 @@ def cmd_cue_plan(track_path, readback_path, survey_path, out):
     def add(pad, at):
         return ["add", "--id", track, "--pad", pad, "--at", str(at)]
 
+    def loop(pad, at, beats=None, length=CUE_LOOP_MS):
+        args = ["loop", "--id", track, "--pad", pad, "--in", str(at), "--out", str(at + length)]
+        return args + (["--beats", beats] if beats else [])
+
+    def active(name, state):
+        return ["active-loop", "--cue", cue(name), "--state", state]
+
     first = spot()
     steps = [
         refused("in-use", "an empty master.db-journal beside the copy: the library is in use",
@@ -2977,21 +2989,23 @@ def cmd_cue_plan(track_path, readback_path, survey_path, out):
         edited("hot-4", f"a hot cue on {p4}, {p3} left free", add(p4, spot()), rows=1),
         refused("pad-taken", f"a hot cue on {p1}, which holds one: nothing written", add(p1, spot()), "pad_taken"),
     ]
-    m0 = spot()
+    m0, l4, l2 = spot(), spot(), spot()
     steps += [
         edited("memory", "a memory cue", add("memory", m0), rows=1, matched=False),
         edited("memory-again", f"a memory cue {CUE_NEAR_MS} ms later: that entry, nothing written",
                add("memory", m0 + CUE_NEAR_MS), changed=False, rows=0, matched=True, cue=cue("memory")),
+        edited("memory-loop-4", "a memory loop of 4 beats, (4, 1)", loop("memory", l4, "4"), rows=1, matched=False),
+        edited("memory-loop-half", "a memory loop of half a beat, (1, 2)", loop("memory", l2, "1/2"), rows=1,
+               matched=False),
+        edited("memory-loop-again", f"the first loop {CUE_NEAR_MS} ms later at both ends: that entry, nothing written",
+               loop("memory", l4 + CUE_NEAR_MS, "4"), changed=False, rows=0, matched=True, cue=cue("memory-loop-4")),
     ]
-    # The memory loops (`(4, 1)`, `(1, 2)`) go here with CueChange::AddLoop.
     for k in range(1, fills + 1):
         steps.append(edited(f"memory-fill-{k}", f"memory entry {len(memory) + adds + k} of {MEMORY_ENTRIES}",
                             add("memory", spot()), rows=1, matched=False))
-    steps.append(refused("memory-full", f"an eleventh memory entry: nothing written", add("memory", spot()),
-                         "memory_full"))
-    # The hot loop on the free pad between (p3) goes here with
-    # CueChange::AddLoop.
     steps += [
+        refused("memory-full", "an eleventh memory entry: nothing written", add("memory", spot()), "memory_full"),
+        edited("hot-loop", f"a hot loop on {p3}, no beats", loop(p3, spot()), rows=1),
         edited("pad-move", f"the hot cue on {p4} to {p1}: the hot cues from {p1} on shift one pad",
                ["pad", "--cue", cue("hot-4"), "--pad", p1]),
         edited("pad-back", f"back to {p4}: they shift back", ["pad", "--cue", cue("hot-4"), "--pad", p4]),
@@ -2999,10 +3013,10 @@ def cmd_cue_plan(track_path, readback_path, survey_path, out):
                ["pad", "--cue", cue("hot-4"), "--pad", p4], changed=False, rows=0),
         refused("pad-memory", "a memory cue to a pad: nothing written",
                 ["pad", "--cue", cue("memory"), "--pad", p3], "wrong_kind"),
-        edited("color-hot", f"a hot cue's color, {CUE_HOT_COLOR}",
-               ["color", "--cue", cue("hot-1"), "--color", str(CUE_HOT_COLOR)], rows=1),
+        edited("color-hot", f"a hot cue's color, {hot_color}",
+               ["color", "--cue", cue("hot-1"), "--color", str(hot_color)], rows=1),
         edited("color-hot-again", "the same again: written all the same",
-               ["color", "--cue", cue("hot-1"), "--color", str(CUE_HOT_COLOR)], changed=False, rows=1),
+               ["color", "--cue", cue("hot-1"), "--color", str(hot_color)], changed=False, rows=1),
         edited("color-hot-none", "no color",
                ["color", "--cue", cue("hot-1"), "--color", "none"], rows=1),
         edited("color-memory", f"a memory cue's color, {CUE_MEMORY_COLOR}",
@@ -3017,43 +3031,29 @@ def cmd_cue_plan(track_path, readback_path, survey_path, out):
                ["comment", "--cue", cue("memory"), "--comment", CUE_NAMES["memory"]], rows=1),
         edited("comment-clear", "the hot cue's comment cleared",
                ["comment", "--cue", cue("hot-1"), "--comment", ""], rows=1),
-    ]
-    # The Active Loop, on the track's own memory loops (a base track's); the
-    # set's own loops join them with CueChange::AddLoop.
-    if loops:
-        l0 = loops[0]
-        steps.append(edited("active-on", f"the Active Loop on, at cue {l0['id']}",
-                            ["active-loop", "--cue", l0["id"], "--state", "on"], changed=not l0.get("active_loop")))
-        last = l0
-        if len(loops) > 1:
-            last = loops[1]
-            steps.append(edited("active-other", f"on at another, cue {last['id']}: the first off",
-                                ["active-loop", "--cue", last["id"], "--state", "on"]))
-        steps += [
-            edited("active-off", f"off, at cue {last['id']}", ["active-loop", "--cue", last["id"], "--state", "off"]),
-            edited("active-off-again", "off again: nothing written",
-                   ["active-loop", "--cue", last["id"], "--state", "off"], changed=False, rows=0),
-        ]
-    steps += [
+        # The Active Loop on the set's own memory loops; the track's own
+        # Active Loop, if it has one, goes back to a memory loop at the first.
+        edited("active-on", "the Active Loop on, at the 4-beat loop", active("memory-loop-4", "on")),
+        edited("active-other", "on at the half-beat loop: the first off", active("memory-loop-half", "on"), rows=2),
+        edited("active-off", "off", active("memory-loop-half", "off"), rows=1),
+        edited("active-off-again", "off again: nothing written", active("memory-loop-half", "off"),
+               changed=False, rows=0),
         refused("active-point", "the Active Loop on a memory cue point: nothing written",
-                ["active-loop", "--cue", cue("memory"), "--state", "on"], "wrong_kind"),
-        refused("active-hot", "the Active Loop on a hot cue: nothing written",
-                ["active-loop", "--cue", cue("hot-1"), "--state", "on"], "wrong_kind"),
+                active("memory", "on"), "wrong_kind"),
+        refused("active-hot", "the Active Loop on a hot cue: nothing written", active("hot-1", "on"), "wrong_kind"),
+        refused("active-hot-loop", "the Active Loop on a hot loop: nothing written",
+                active("hot-loop", "on"), "wrong_kind"),
         edited("delete-hot", f"the hot cue on {p2} deleted", ["delete", "--cue", cue("hot-2")], rows=1),
-    ]
-    if loops:
-        steps.append(edited("delete-loop", f"a memory loop deleted, cue {loops[-1]['id']}",
-                            ["delete", "--cue", loops[-1]["id"]], rows=1))
-    else:
-        steps.append(edited("delete-memory", "the memory cue deleted (the track has no memory loop)",
-                            ["delete", "--cue", cue("memory")], rows=1))
-    steps.append(refused("delete-again", "the hot cue again: no such cue, nothing written",
-                         ["delete", "--cue", cue("hot-2")], "not_found"))
-    steps += [
+        edited("delete-loop", "the 4-beat memory loop deleted", ["delete", "--cue", cue("memory-loop-4")], rows=1),
+        refused("delete-again", "the hot cue again: no such cue, nothing written",
+                ["delete", "--cue", cue("hot-2")], "not_found"),
         refused("past-p", "a hot cue on Q: nothing written", add("Q", spot()), "invalid_value"),
-        # A beat length of (3, 2) goes here with CueChange::AddLoop.
-        refused("hot-color-outside", f"a hot cue color outside the picker, {CUE_HOT_COLOR_OUTSIDE}: nothing written",
-                ["color", "--cue", cue("hot-1"), "--color", str(CUE_HOT_COLOR_OUTSIDE)], "invalid_value"),
+        refused("beats-3-2", f"a hot loop on {p5} of (3, 2) beats: nothing written",
+                loop(p5, spot(), "3/2"), "invalid_value"),
+        refused("loop-no-length", f"a hot loop on {p5} that ends where it starts: nothing written",
+                loop(p5, spot(), length=0), "invalid_value"),
+        refused("hot-color-outside", f"a hot cue color outside the picker, {outside}: nothing written",
+                ["color", "--cue", cue("hot-1"), "--color", str(outside)], "invalid_value"),
         refused("comment-newline", "a comment with a line break: nothing written",
                 ["comment", "--cue", cue("hot-1"), "--comment", CUE_NAMES["broken"]], "invalid_value"),
     ]
@@ -3068,7 +3068,8 @@ def cmd_cue_plan(track_path, readback_path, survey_path, out):
     for i, s in enumerate(steps):
         s["index"] = i
     dump(out, {"track": track, "title": details.get("title"), "length_ms": length_ms, "unknown_cue": unknown,
-               "pads": [p1, p2, p3, p4, p5], "start": start, "steps": steps})
+               "pads": [p1, p2, p3, p4, p5], "picker": survey.get("hot_cue_colors"), "start": start,
+               "steps": steps})
 
 
 def cmd_cue_steps(plan_path):
@@ -3103,7 +3104,7 @@ def cmd_cue_args(plan_path, index, reports):
 
 def cmd_cue_status(path):
     outcome = load_opt(path).get("outcome") or {}
-    print(f"{outcome.get('status', 'none')}\t{outcome.get('rows') or 0}")
+    print(f"{outcome.get('status', 'none')}\t{outcome.get('rows') or 0}\t{outcome.get('cue') or '-'}")
 
 
 def cues_read(path):
@@ -3127,7 +3128,7 @@ def expected_cues(change, o, before):
     op, problems = change["op"], []
     after = {i: dict(c) for i, c in before.items()}
     cue = change.get("cue")
-    if op == "add":
+    if op in ("add", "add_loop"):
         if o.get("matched"):
             return after, problems
         new = o.get("cue")
@@ -3136,7 +3137,8 @@ def expected_cues(change, o, before):
         pad = change["pad"]
         after[new] = {"id": new, "kind": "memory" if pad == "memory" else "hot",
                       "pad": None if pad == "memory" else pad.upper(), "position_ms": change["at"],
-                      "end_ms": None, "active_loop": False, "beats": None, "color": None, "comment": ""}
+                      "end_ms": change.get("out"), "active_loop": False, "beats": beats_shown(change.get("beats")),
+                      "color": None, "comment": ""}
     elif op == "pad":
         p, q = before[cue]["pad"], change["pad"].upper()
         shifted = []
@@ -3171,12 +3173,32 @@ def expected_cues(change, o, before):
     return after, problems
 
 
+def beats_shown(beats):
+    """A beat length `n` or `a/b` as `cues` shows it: `(n, 1)` as `n`; none
+    as None."""
+    if not beats:
+        return None
+    numerator, _, denominator = beats.partition("/")
+    return numerator if denominator in ("", "1") else beats
+
+
+def beats_stored(beats):
+    """`BeatLoopSize` as upstream stores a beat length: `(numerator << 16) |
+    denominator`, 0 for none."""
+    if not beats:
+        return "0"
+    numerator, _, denominator = beats.partition("/")
+    return str((int(numerator) << 16) | int(denominator or 1))
+
+
 def change_of(args):
     """A `cue` command line, as the checks read it."""
     op, flags = args[0], dict(zip(args[1::2], args[2::2]))
-    change = {"op": op.replace("-", "_"), "cue": flags.get("--cue")}
+    change = {"op": "add_loop" if op == "loop" else op.replace("-", "_"), "cue": flags.get("--cue")}
     if op == "add":
         change.update(pad=flags["--pad"], at=int(flags["--at"]))
+    elif op == "loop":
+        change.update(pad=flags["--pad"], at=int(flags["--in"]), out=int(flags["--out"]), beats=flags.get("--beats"))
     elif op == "pad":
         change["pad"] = flags["--pad"]
     elif op == "color":
@@ -3224,13 +3246,15 @@ def check_cue_diff(plan, change, o, before, after, diff):
         if not set(c["columns"]) <= columns | book:
             problems.append(f"djmdCue {c['key']}: {sorted(c['columns'])} changed, only {sorted(columns)} may")
 
-    if op == "add":
+    if op in ("add", "add_loop"):
         new = o.get("cue")
         kind = "memory" if change["pad"] == "memory" else "hot"
+        loop = op == "add_loop"
         want = {"ID": new, "ContentID": plan["track"], "InMsec": str(change["at"]),
                 "Kind": str(kind_number(change["pad"] if kind == "memory" else change["pad"].upper())),
-                "OutMsec": None, "Comment": "", "Color": "255" if kind == "memory" else "-1",
-                "ColorTableIndex": "0", "ActiveLoop": "0", "BeatLoopSize": None, "rb_local_deleted": "0"}
+                "OutMsec": str(change["out"]) if loop else None, "Comment": "",
+                "Color": "255" if kind == "memory" else "-1", "ColorTableIndex": "0", "ActiveLoop": "0",
+                "BeatLoopSize": beats_stored(change.get("beats")) if loop else None, "rb_local_deleted": "0"}
         if len(made) != 1 or changed:
             problems.append(f"djmdCue: {len(made)} rows made and {len(changed)} changed, expected one new row")
         else:
@@ -3325,13 +3349,33 @@ def cmd_check_cue(plan_path, index, reports):
                             f"expected {[shown_expect.get(k) for k in moved]}")
         if o.get("status") == "edited":
             cue = o.get("cue")
-            if change["op"] != "add" and o.get("before") != before.get(cue):
+            adding = change["op"] in ("add", "add_loop")
+            if not adding and o.get("before") != before.get(cue):
                 problems.append(f"before is {o.get('before')}, the read before the step gives {before.get(cue)}")
-            if change["op"] == "add" and o.get("before") is not None:
+            if adding and o.get("before") is not None:
                 problems.append(f"an add's before is {o.get('before')}")
             # A match's after is the entry it matched; a delete's is none.
             if o.get("after") != after.get(cue):
                 problems.append(f"after is {o.get('after')}, the read after the step gives {after.get(cue)}")
+            # A hot colour reads as the picker names and paints it.
+            got = after.get(cue) or {}
+            if change["op"] == "color" and got.get("kind") == "hot" and change["color"] is not None:
+                listed = next((c for c in plan.get("picker") or [] if c.get("color") == change["color"]), None)
+                if not listed or (got.get("color_name"), got.get("color_rgb")) != (listed.get("color_name"),
+                                                                                    listed.get("color_rgb")):
+                    problems.append(f"the cue reads {got.get('color_name')!r} {got.get('color_rgb')!r}, "
+                                    f"the picker gives {listed}")
+        # The cue the step names (its outcome's), read on its own
+        # (LibraryCopy::cue): the track's, as the list reads it; none when
+        # the list has none.
+        named = o.get("cue")
+        if named:
+            one = load_opt(os.path.join(reports, f"cue-{i}-cue.json"))
+            info = after.get(named)
+            if one.get("cue") != named or one.get("info") != info or \
+                    one.get("track") != (plan["track"] if info else None):
+                problems.append(f"cue {named} reads on its own as {one.get('info')} of track {one.get('track')!r}, "
+                                f"the track's list gives {info}")
     problems += check_cue_diff(plan, change, o, before or {}, after or {}, diff)
     back = readback_by_id(load_opt(os.path.join(reports, f"cue-{i}-readback.json")))
     entry = back.get(plan["track"]) or {}
