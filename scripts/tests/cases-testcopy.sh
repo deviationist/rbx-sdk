@@ -98,8 +98,18 @@ if cmd == "diff" and on("edit_answers"):
 if cmd == "readback" and on("edit_answers"):
     # Every id is a track, but the ones edit.sh takes as unknown (9...).
     ids = args[args.index("--") + 1:]
-    print(json.dumps({"tracks": [{"id": i, "details": {"title": "stub"}, "row": {}} if not i.startswith("99999")
+    print(json.dumps({"tracks": [{"id": i, "details": {"title": "stub"}, "row": {}, "cues": []}
+                                 if not i.startswith("99999")
                                  else {"id": i, "error": "no such track"} for i in ids]}))
+    sys.exit(0)
+# The cue reads: no cue on any track, and an id no cue row has.
+if cmd == "cues":
+    print(json.dumps({"db": db, "track": flag("--id"), "cues": []}))
+    sys.exit(0)
+if cmd == "cue-survey":
+    print(json.dumps({"db": db, "tracks_with_cues": 0, "cues_read": 0, "hot": 0, "memory": 0, "loops": 0,
+                      "differences": [], "unread": [], "tracks_with_shared_pads": 0, "shared_pads": [],
+                      "unknown_cue_id": "4294967295"}))
     sys.exit(0)
 # The reads of my-tags and playlist: the catalog (empty, or with
 # ctl/my_tag_catalog one category of two tags) and an empty tree.
@@ -127,7 +137,7 @@ if cmd == "share-check":
 # changes master.db. Otherwise a -journal beside the copy is refused
 # (not_at_rest), and anything else is answered without a write: edited
 # unchanged, or every id not found.
-if cmd in ("edit", "delete", "my-tags", "playlist", "reload-tags"):
+if cmd in ("edit", "delete", "my-tags", "playlist", "reload-tags", "cue"):
     mode = open(os.path.join(ctl, "write_mode")).read().strip() if on("write_mode") else "honest"
     in_use = os.path.exists(db + "-journal") and mode != "ignore_journal"
     if os.path.exists(db + "-journal") and on("kill_in_use"):
@@ -158,6 +168,14 @@ if cmd in ("edit", "delete", "my-tags", "playlist", "reload-tags"):
             print(json.dumps({"outcome": dict(asked, **refused)}))
             sys.exit(1)
         print(json.dumps({"outcome": dict(asked, status="edited", changed=False, before=[], after=[], rows=0)}))
+        sys.exit(0)
+    if cmd == "cue":
+        if in_use or mode == "refuse_and_change":
+            print(json.dumps({"outcome": dict(refused, op="stub")}))
+            sys.exit(1)
+        # Every change made with no row written, on one stub cue.
+        print(json.dumps({"outcome": {"status": "edited", "op": "stub", "cue": "900101", "changed": False,
+                                      "rows": 0, "before": None, "after": None}}))
         sys.exit(0)
     if cmd == "playlist":
         if in_use or mode == "refuse_and_change":
@@ -877,6 +895,7 @@ case_tc_new_work_counts_edits_and_deletes() {
   eq "$(marker edits)" 0 "no edits yet"
   eq "$(marker deletes)" 0 "no deletes yet"
   eq "$(marker playlists)" 0 "no playlist changes yet"
+  eq "$(marker cues)" 0 "no cue edits yet"
 }
 
 case_tc_edit_runs_its_steps_with_snapshots_and_marks() {
@@ -1531,14 +1550,206 @@ case_tc_check_reload_catches_what_a_reload_may_not_change() {
   done
 }
 
+case_tc_cues_runs_its_steps_with_snapshots_and_marks() {
+  tc_world
+  tc_work
+  : >"$TC/ctl/edit_answers"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 10001 10002
+  eq "$RC" 2 "two ids is a usage error"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" x-1
+  eq "$RC" 2 "an id that is not a number is a usage error"
+  tcrun cues.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "no id and no add.sh report"; has "$OUT" "give the track the cue set takes" "it says why"
+  eq "$(marker state)" ready "nothing was marked"
+  tcrun new-work.sh --base b1 --label c
+  W=$(tail -n1 <<<"$OUT")
+  tc_report
+  local before calls
+  before=$(marker master_sha256)
+  tcrun cues.sh --work "$W" --tool "$TC/tool"
+  # The stub edits nothing: every step after the in-use case and the
+  # refusals is a mismatch, and the run goes on to the end.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "in-use: ok" "the in-use case is refused and checked first"
+  has "$OUT" "unknown-cue" "every step runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(cat "$W/reports/cue-ids.txt")" 101 "add.sh's analysed WAV, when no track is given"
+  eq "$(marker state)" ready "each step marks ready again"
+  eq "$(marker master_sha256)" "$before" "the digest as it was"
+  eq "$(marker cues)" 0 "no row written, none counted"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  # Five free pads (A to E), nine memory fills, no loop on the track, no
+  # length (no past-end step): 39 steps.
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'cue-*' | wc -l)" 39 "one snapshot per step"
+  eq "$(stat -c %a "$W/snapshots/cue-00-in-use")" 700 "snapshot folders are 0700"
+  calls=$(grep '^cue ' "$TCR/stub-calls.log")
+  has "$calls" "add --id 101 --pad A --at 2000\$" "the in-use case and the first hot cue on A"
+  has "$calls" "add --id 101 --pad D --at 4000\$" "a hot cue on D, C left free"
+  has "$calls" "add --id 101 --pad memory --at 6015\$" "a memory cue 15 ms after the first"
+  has "$calls" "pad --cue 900101 --pad A\$" "a pad move names the cue an add made"
+  has "$calls" "add --id 101 --pad Q --at" "a letter past P"
+  has "$calls" "color --cue 900101 --color 21\$" "a hot color outside the picker"
+  has "$calls" "comment --cue 4294967295 --comment" "a cue id the survey says no row has"
+  eq "$(grep -c '^comment --cue 900101 --comment rbx-cue$' <<<"$calls")" 0 "a comment's line break reaches the tool"
+  eq "$(grep -c '^cue-survey ' "$TCR/stub-calls.log")" 2 "the survey before and after the set"
+  if [ -f "$W/reports/cue-report.json" ] && [ -f "$W/reports/cue-report.txt" ]; then pass; else fail "the report is written"; fi
+  has "$(cat "$W/reports/cue-report.txt")" "survey before the set: 0 tracks with cues" "the report gives the survey"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 101
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the cue acceptance" "it says why"
+  # An id that is no track: the set is not made, no step runs.
+  tcrun new-work.sh --base b1 --label n
+  W=$(tail -n1 <<<"$OUT")
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 99999
+  eq "$RC" 1 "an id that is no track stops the run"; has "$OUT" "99999 is no live track of this library" "it says why"
+  eq "$(find "$W/snapshots" -mindepth 1 -maxdepth 1 -name 'cue-*' | wc -l)" 0 "before any step"
+}
+
+case_tc_cues_in_use_not_refused_or_a_refusal_that_writes() {
+  tc_world
+  tc_work
+  : >"$TC/ctl/edit_answers"
+  echo ignore_journal >"$TC/ctl/write_mode"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "an in-use library that is not refused stops the run"
+  has "$OUT" "in-use case was not refused" "it says why"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed after its case"; fi
+  eq "$(marker state)" cueing "the working copy stays marked cueing"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a working copy marked cueing is refused"; has "$OUT" "marked 'cueing'" "it says why"
+  tcrun delete.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "and delete.sh refuses it too"; has "$OUT" "marked 'cueing'" "named"
+  # A refusal that changes master.db.
+  tcrun new-work.sh --base b1 --label r
+  W=$(tail -n1 <<<"$OUT")
+  echo refuse_and_change >"$TC/ctl/write_mode"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/write_mode"
+  eq "$RC" 1 "a refusal that changes master.db stops the run"
+  has "$OUT" "wrote no row changed library/master.db" "it says why"
+  eq "$(marker state)" cueing "and leaves cueing"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "the in-use file is removed"; fi
+  # A journal already beside the copy: refused before anything.
+  tcrun new-work.sh --base b1 --label j
+  W=$(tail -n1 <<<"$OUT")
+  : >"$W/library/master.db-journal"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 10001
+  eq "$RC" 1 "a library already in use is refused"; has "$OUT" "the library is in use" "it says why"
+  eq "$(marker state)" ready "nothing was marked"
+  # Stopped by a signal in the in-use case: the file goes however it ends.
+  tcrun new-work.sh --base b1 --label k
+  W=$(tail -n1 <<<"$OUT")
+  : >"$TC/ctl/kill_in_use"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 10001
+  rm "$TC/ctl/kill_in_use"
+  eq "$RC" 143 "cues.sh stopped by a signal during its in-use case"
+  if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "cues.sh removes the in-use file on the way out"; fi
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder is gone"
+}
+
+# tc_checker_cue <dir> [mutation]: the reports of one cue step (the hot cue
+# on D moved to A, the cues on A and B shifted), as cues.sh leaves them.
+tc_checker_cue() {
+  python3 -I -B - "$@" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+mutation = sys.argv[2] if len(sys.argv) > 2 else ""
+os.makedirs(d, exist_ok=True)
+def w(name, value):
+    with open(os.path.join(d, name), "w") as f:
+        json.dump(value, f)
+def table(name, **parts):
+    t = {"name": name, "columns_added": [], "columns_removed": [], "rows_added": [], "rows_removed": [], "rows_changed": []}
+    t.update(parts)
+    return t
+def cue(i, pad, at):
+    return {"schema_version": 1, "id": i, "kind": "hot", "pad": pad, "position_ms": at, "end_ms": None,
+            "active_loop": False, "beats": None, "color": None, "color_name": None, "color_rgb": None, "comment": ""}
+moved = {"db": "2", "against": "1"}
+counter = table("agentRegistry", rows_changed=[{"key": "localUpdateCount", "columns": {"int_1": moved, "updated_at": moved}}])
+def kind(key, was, now, track="7"):
+    return {"key": key, "row": {"ID": key, "ContentID": track, "Kind": now},
+            "columns": {"Kind": {"db": now, "against": was}, "rb_local_usn": moved, "updated_at": moved}}
+rows = [kind("14", "5", "1"), kind("11", "1", "2"), kind("12", "2", "3")]
+cues = table("djmdCue", rows_changed=rows)
+diff = {"identical": False, "tables_only_in_db": [], "tables_only_in_against": [], "analysis": [],
+        "tables": [counter, cues], "artwork": {"added": [], "removed": [], "changed": []}}
+before = [cue("11", "A", 2000), cue("12", "B", 3000), cue("14", "D", 4000)]
+after = [cue("11", "B", 2000), cue("12", "C", 3000), cue("14", "A", 4000)]
+o = {"status": "edited", "op": "pad", "track": {"id": "7", "title": "t"}, "cue": "14", "changed": True, "rows": 3,
+     "before": before[2], "after": after[2], "overridden_checks": None,
+     "shifted": [{"cue": "11", "from": "A", "to": "B"}, {"cue": "12", "from": "B", "to": "C"}]}
+step = {"index": 0, "name": "pad-move", "about": "a pad move", "args": ["pad", "--cue", "14", "--pad", "A"],
+        "expect": {"status": "edited", "changed": True}}
+share = {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"}
+back = [dict(c) for c in after]
+if mutation == "other-track":
+    rows.append(kind("90", "1", "2", track="99"))
+    o["rows"] = 4
+elif mutation == "other-column":
+    rows[1]["columns"]["Comment"] = {"db": "x", "against": ""}
+elif mutation == "unshifted":
+    after[1]["pad"] = "B"
+    back[1]["pad"] = "B"
+elif mutation == "shifted-claim":
+    o["shifted"] = o["shifted"][:1]
+elif mutation == "rows":
+    o["rows"] = 2
+elif mutation == "other-table":
+    diff["tables"].append(table("djmdContent", rows_changed=[{"key": "7", "row": {}, "columns": {"Title": moved}}]))
+elif mutation == "share":
+    share = {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "22"}
+elif mutation == "readback":
+    back[0]["comment"] = "x"
+elif mutation == "kind":
+    rows[1]["columns"]["Kind"]["db"] = "3"
+elif mutation == "before":
+    o["before"] = dict(before[2], pad="C")
+w("plan.json", {"track": "7", "title": "t", "length_ms": 0, "unknown_cue": "9", "pads": list("ABCDE"),
+                "start": [], "steps": [step]})
+w("cue-0.json", {"outcome": o})
+w("cue-0-quick.json", {"ok": True, "quick_check": ["ok"]})
+w("cue-0-diff.json", diff)
+w("cue-0-cues-before.json", {"track": "7", "cues": before})
+w("cue-0-cues-after.json", {"track": "7", "cues": after})
+w("cue-0-readback.json", {"tracks": [{"id": "7", "details": {"title": "t"}, "cues": back}]})
+w("cue-0-share-before.json", {"PIONEER/USBANLZ/a/ANLZ0000.DAT": "11"})
+w("cue-0-share-after.json", share)
+PY
+}
+
+case_tc_check_cue_catches_what_a_cue_edit_may_not_change() {
+  local d="$T/chk/cue" m why out rc case
+  tc_checker_cue "$d/ok"
+  out=$(python3 -I -B "$TCS/lib/tc.py" check-cue "$d/ok/plan.json" 0 "$d/ok" 2>&1); rc=$?
+  eq "$rc" 0 "check-cue passes the pad move as made ($out)"
+  # <mutation>:<what check-cue must say>
+  for case in "other-track:djmdCue 90: a row of track 99 written" \
+    "other-column:\['Comment', 'Kind', 'rb_local_usn', 'updated_at'\] changed, only \['Kind'\] may" \
+    "unshifted:the track's cues read" \
+    "shifted-claim:the cues between the pads were" \
+    "rows:rows 2, the diff shows 3 rows written" \
+    "other-table:djmdContent changed: a cue edit may not change it" \
+    "share:the share folder changed" \
+    "readback:the read-back's cues are not the cues read after the step" \
+    "kind:its pad is B" "before:the read before the step gives"; do
+    m=${case%%:*} why=${case#*:}
+    tc_checker_cue "$d/$m" "$m"
+    out=$(python3 -I -B "$TCS/lib/tc.py" check-cue "$d/$m/plan.json" 0 "$d/$m" 2>&1); rc=$?
+    eq "$rc" 1 "check-cue catches $m ($out)"
+    has "$out" "$why" "and says why ($m)"
+  done
+}
+
 case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tc_world
   tc_work
   echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
   local mark
   # Each mark on its own refuses, before anything is packed.
-  for mark in edits=1 deletes=2 playlists=3 artworks=4 reloads=5 snapshots reports/edit-plan.json \
-    reports/delete-ids.txt reports/playlist-ids.txt reports/artwork-plan.json reports/reload-ids.txt; do
+  for mark in edits=1 deletes=2 playlists=3 artworks=4 reloads=5 cues=6 snapshots reports/edit-plan.json \
+    reports/delete-ids.txt reports/playlist-ids.txt reports/artwork-plan.json reports/reload-ids.txt \
+    reports/cue-ids.txt; do
     case $mark in
       *=*) tc_marker_set_here "${mark%%=*}" "${mark#*=}" ;;
       snapshots) mkdir "$W/snapshots" ;;
@@ -1559,7 +1770,7 @@ case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tcrun pack.sh --work "$W"
   eq "$RC" 1 "a count that is not a number is refused"; has "$OUT" "edits=x, which is not a count" "named"
   # An older marker with no counts is 0: past the edit marks.
-  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d; /^artworks=/d; /^reloads=/d' "$W/.rbx-work"
+  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d; /^artworks=/d; /^reloads=/d; /^cues=/d' "$W/.rbx-work"
   tcrun pack.sh --work "$W"
   hasnt "$OUT" "was edited" "a marker without counts is not refused as edited"
   hasnt "$OUT" "not a count" "nor as malformed"
@@ -1592,6 +1803,13 @@ case_tc_edit_older_marker_without_counts() {
   tcrun playlist.sh --work "$W" --tool "$TC/tool" 10001 10002
   hasnt "$OUT" "already ran" "nor a marker without a playlists= line"
   has "$OUT" "in-use: ok" "the playlist set runs"
+  eq "$(marker state)" ready "and marks ready"
+  tcrun new-work.sh --base b1 --label c
+  W=$(tail -n1 <<<"$OUT")
+  sed -i '/^cues=/d' "$W/.rbx-work"
+  tcrun cues.sh --work "$W" --tool "$TC/tool" 10001
+  hasnt "$OUT" "already ran" "nor a marker without a cues= line"
+  has "$OUT" "in-use: ok" "the cue set runs"
   eq "$(marker state)" ready "and marks ready"
 }
 

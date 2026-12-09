@@ -28,10 +28,12 @@
 //! the analysis lock, My Tags), playlists, artwork (with an inotify watch on
 //! the working copy's `audio/` and `images/`, which must see no write),
 //! Reload Tag (the same watch on what was there, and the script's own on the
-//! reload tracks' folder), delete, each followed by the tool's `quick-check` and `readback`, then
-//! `readback` and `diff` against the base (docs/plans/edit-delete-tracks.md,
-//! *The end-to-end flow*; docs/plans/more-edits.md, *Test copies and the
-//! end-to-end flow* and its cycle 2).
+//! reload tracks' folder), cues (the same watch on `audio/`, `images/` and the
+//! share folder), delete, each followed by the tool's `quick-check` and
+//! `readback`, then `readback` and `diff` against the base
+//! (docs/plans/edit-delete-tracks.md, *The end-to-end flow*;
+//! docs/plans/more-edits.md, *Test copies and the end-to-end flow* and its
+//! cycles 2 and 3).
 //!
 //! Linux only. Needs `setpriv` with Landlock: without it the scripts exit 30
 //! and this test fails; it does not skip.
@@ -1176,7 +1178,10 @@ impl World {
 /// two tracks added with no path map, a reload with nothing to change, after
 /// edits, after a clear of the artwork, a key the library names otherwise,
 /// an added and a base track refused `file_unreachable`, an unknown id; the
-/// audio watched), delete.sh (an
+/// audio watched), cues.sh (the survey; hot cues, a taken pad, the MEMORY
+/// list to ten and an eleventh refused, pad moves, colours and comments, the
+/// Active Loop's refusals, deletes, the refusals, the in-use case, on the
+/// analysed WAV; the audio, the images and the share watched), delete.sh (an
 /// added track and a base track in a playlist and a history session, then
 /// the same ids again, and the in-use case), with `quick-check` and
 /// `readback` after each; then `readback` and `diff` against the base;
@@ -1595,7 +1600,128 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         "{marker}"
     );
 
-    // 8. delete.sh: an added track with analysis files and a base track in a
+    // 8. cues.sh on the track it takes when none is given (the analysed WAV,
+    // as edit.sh picks it), with audio/, images/ and the share folder
+    // watched: a cue edit writes no file. Then quick-check and readback: the
+    // hot cues on A and D and the nine memory fills stay, the hot cue on B
+    // and the first memory cue are deleted.
+    let quiet = [
+        Watch::new(&work.join("audio"), &work.join("-")),
+        Watch::new(&work.join("images"), &work.join("-")),
+        Watch::new(&work.join("library/share"), &work.join("-")),
+    ];
+    let out = w.script("cues.sh", &["--work", w_str, "--tool", TOOL]);
+    outputs.push(text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    for q in &quiet {
+        assert_eq!(q.events(), Vec::<String>::new(), "watched {:?}", q.folders);
+    }
+    let cue_report = json(&work.join("reports/cue-report.json"));
+    assert_eq!(cue_report["ok"], true, "{cue_report:#}");
+    assert_eq!(cue_report["track"], wav, "{cue_report:#}");
+    assert_eq!(
+        cue_report["pads"],
+        serde_json::json!(["A", "B", "C", "D", "E"])
+    );
+    let steps: Vec<&str> = cue_report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    let mut want: Vec<String> = [
+        "in-use",
+        "hot-1",
+        "hot-2",
+        "hot-4",
+        "pad-taken",
+        "memory",
+        "memory-again",
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    want.extend((1..=9).map(|k| format!("memory-fill-{k}")));
+    want.extend(
+        [
+            "memory-full",
+            "pad-move",
+            "pad-back",
+            "pad-own",
+            "pad-memory",
+            "color-hot",
+            "color-hot-again",
+            "color-hot-none",
+            "color-memory",
+            "color-memory-again",
+            "comment-hot",
+            "comment-hot-again",
+            "comment-memory",
+            "comment-clear",
+            "active-point",
+            "active-hot",
+            "delete-hot",
+            "delete-memory",
+            "delete-again",
+            "past-p",
+            "hot-color-outside",
+            "comment-newline",
+            "past-end",
+            "unknown-cue",
+        ]
+        .iter()
+        .map(ToString::to_string),
+    );
+    assert_eq!(steps, want);
+    assert!(!work.join("library/master.db-journal").exists());
+    let cue_step = |name: &str| {
+        &cue_report["steps"][steps.iter().position(|s| *s == name).unwrap()]["outcome"]
+    };
+    assert_eq!(cue_step("in-use")["reason"], "not_at_rest");
+    assert_eq!(cue_step("memory-again")["matched"], true);
+    assert_eq!(cue_step("memory-again")["cue"], cue_step("memory")["cue"]);
+    assert_eq!(cue_step("memory-full")["reason"], "memory_full");
+    let shifted: Vec<(&str, &str)> = cue_step("pad-move")["shifted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["from"].as_str().unwrap(), s["to"].as_str().unwrap()))
+        .collect();
+    assert_eq!(shifted, [("A", "B"), ("B", "C")], "{cue_report:#}");
+    assert_eq!(cue_step("color-hot-again")["changed"], false);
+    assert_eq!(cue_step("color-hot-again")["rows"], 1);
+    for (name, reason) in [
+        ("pad-taken", "pad_taken"),
+        ("pad-memory", "wrong_kind"),
+        ("active-point", "wrong_kind"),
+        ("active-hot", "wrong_kind"),
+        ("delete-again", "not_found"),
+        ("past-p", "invalid_value"),
+        ("hot-color-outside", "invalid_value"),
+        ("comment-newline", "invalid_value"),
+        ("past-end", "invalid_value"),
+        ("unknown-cue", "not_found"),
+    ] {
+        assert_eq!(cue_step(name)["reason"], reason, "{name}");
+    }
+    assert_eq!(w.quick_check(db, pass), 50);
+    let back = w.readback(db, pass, &[wav], 0);
+    let kept: Vec<(&str, Option<&str>)> = back[wav]["cues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["kind"].as_str().unwrap(), c["pad"].as_str()))
+        .collect();
+    let mut want_kept = vec![("hot", Some("A")), ("hot", Some("D"))];
+    want_kept.extend(std::iter::repeat_n(("memory", None), 9));
+    assert_eq!(kept, want_kept, "{:#}", back[wav]);
+    let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
+    assert!(
+        marker.contains("state=ready") && marker.contains("cues=26"),
+        "{marker}"
+    );
+
+    // 9. delete.sh: an added track with analysis files and a base track in a
     // playlist and a history session (not one edit.sh edited); then
     // quick-check and readback.
     let gone_added = added
@@ -1650,9 +1776,10 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert!(dat.is_file(), "{}", dat.display());
     assert!(Path::new(removed["tracks"][0]["local_path"].as_str().unwrap()).is_file());
 
-    // 9. readback and diff against the base: the base's tracks and the added
+    // 10. readback and diff against the base: the base's tracks and the added
     // ones, less the two removed; every other table as the base had it, but
-    // for the rows the steps may change; in the share's artwork tree, the
+    // for the rows the steps may change (cues.sh's rows of the WAV, two of
+    // them tombstoned); in the share's artwork tree, the
     // three folders the sets made, the reload track's cover as its add filed
     // it and as its reload filed it again, and nothing else.
     let mut live: Vec<&str> = base_ids.iter().map(String::as_str).collect();
@@ -1706,6 +1833,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
             "djmdAlbum",
             "djmdArtist",
             "djmdContent",
+            "djmdCue",
             "djmdGenre",
             "djmdKey",
             "djmdLabel",
@@ -1772,6 +1900,23 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     key_rows.sort();
     want_keys.sort();
     assert_eq!(key_rows, want_keys, "the key track's reload made one row");
+    // cues.sh's rows: the base has no cue, so each is new, all of the WAV,
+    // the deleted hot cue and memory cue tombstoned.
+    let cue_rows: Vec<(&str, &str)> = tables["djmdCue"]["rows_added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["ContentID"].as_str().unwrap(),
+                r["rb_local_deleted"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(cue_rows.len(), 13, "{cue_rows:?}");
+    assert!(cue_rows.iter().all(|(t, _)| *t == wav), "{cue_rows:?}");
+    assert_eq!(cue_rows.iter().filter(|(_, d)| *d == "1").count(), 2);
+    assert_eq!(tables["djmdCue"]["rows_changed"], serde_json::json!([]));
     // The rows the steps made and took out again: playlist.sh's folder and
     // two playlists with their entries, edit.sh's My Tag rows of the added
     // track; the base track's two My Tags stay. No other row of these
@@ -1867,11 +2012,12 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert_eq!(removed_at, 2, "the removed base track was second");
     assert_eq!(moved, after, "{entries:#?}");
     eprintln!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}",
         fs::read_to_string(work.join("reports/edit-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/playlist-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/artwork-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/reload-report.txt")).unwrap(),
+        fs::read_to_string(work.join("reports/cue-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/delete-report.txt")).unwrap()
     );
 
@@ -1889,7 +2035,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         }
     }
 
-    // 10. discard-work; the base stays as made.
+    // 11. discard-work; the base stays as made.
     let out = w.script("discard-work.sh", &["--work", w_str]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(!work.exists());

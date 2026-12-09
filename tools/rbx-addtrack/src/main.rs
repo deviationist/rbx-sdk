@@ -3,7 +3,8 @@
 //! `add_track`, edits and removes them with `edit_track` and `delete_tracks`
 //! (`edit.rs`), changes a track's My Tags with `edit_my_tags` (`my_tags.rs`)
 //! and the playlist tree and a playlist's tracks with `edit_playlist`
-//! (`playlist.rs`), reloads a track's row from its own file's tags with
+//! (`playlist.rs`), reads and edits a track's cues with `edit_cue` and
+//! surveys every track's cues (`cue.rs`), reloads a track's row from its own file's tags with
 //! `reload_tags` (`reload.rs`), sets and clears a track's artwork through `edit_track`'s
 //! `artwork` field, makes the image and share checks an artwork set makes
 //! (`artwork.rs`), writes and reads the key in a test audio file's tag
@@ -26,6 +27,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod artwork;
+mod cue;
 mod diff;
 mod edit;
 mod fixture;
@@ -66,7 +68,7 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   add          --db <file> [--path-map <from=to;...>] [--row-only] [--preset rekordbox|rbxport]
                [--passphrase-file <file>] <local path>...
   keys         --db <file> [--passphrase-file <file>]
-  readback     --db <file> [--passphrase-file <file>] <id>...
+  readback     --db <file> [--passphrase-file <file>] <id>...   (each track's cues too)
   diff         --db <file> --against <file> [--passphrase-file <file>]
   edit         --db <file> --id <id> --set <field=value>... [--path-map <from=to;...>]
                [--passphrase-file <file>]   (artwork=<absolute image path> sets, artwork= clears)
@@ -85,6 +87,15 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
                  add     --id <playlist id> [--allow-duplicates] <track id>...
                  remove  --id <playlist id> <track id>...
                  reorder --id <playlist id> <track id>...
+  cues         --db <file> --id <track id> [--passphrase-file <file>]
+  cue-survey   --db <file> [--passphrase-file <file>]
+  cue          --db <file> [--passphrase-file <file>] <op> ..., where <op> ... is one of
+                 add         --id <track id> --pad memory|<A-P> --at <milliseconds>
+                 pad         --cue <cue id> --pad <A-P>
+                 color       --cue <cue id> --color <value>|none
+                 comment     --cue <cue id> --comment <text>   (\"\" clears)
+                 active-loop --cue <cue id> --state on|off
+                 delete      --cue <cue id>
   write-key    --work <working copy> --file <audio under its audio/> --key <key>
   read-key     --file <audio>
   fixture      --dir <empty folder> [--shape empty|default]
@@ -117,6 +128,13 @@ struct Args {
     name: Option<String>,
     parent: Option<String>,
     at: Option<usize>,
+    /// `--cue`, `--pad`, `--color`, `--comment` and `--state` of `cue`
+    /// (`--at` is its position, in milliseconds).
+    cue: Option<String>,
+    pad: Option<String>,
+    color: Option<String>,
+    comment: Option<String>,
+    state: Option<String>,
     /// The flags without a value, but `--row-only`: `--list`, `--folder`,
     /// `--allow-duplicates`.
     switches: BTreeSet<String>,
@@ -137,7 +155,19 @@ impl Args {
 fn allowed(command: &str) -> Option<&'static [&'static str]> {
     Some(match command {
         "source-check" => &["--db", "--settle-secs", "--partial-suffixes"],
-        "quick-check" | "keys" | "readback" => &["--db", "--passphrase-file"],
+        "quick-check" | "keys" | "readback" | "cue-survey" => &["--db", "--passphrase-file"],
+        "cues" => &["--db", "--id", "--passphrase-file"],
+        "cue" => &[
+            "--db",
+            "--id",
+            "--cue",
+            "--pad",
+            "--at",
+            "--color",
+            "--comment",
+            "--state",
+            "--passphrase-file",
+        ],
         "artwork-check" => &["--image"],
         "reload-tags" => &["--db", "--id", "--path-map", "--passphrase-file"],
         "share-check" => &["--db"],
@@ -218,12 +248,15 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
             "--op" => args.op = Some(value),
             "--name" => args.name = Some(value),
             "--parent" => args.parent = Some(value),
+            "--cue" => args.cue = Some(value),
+            "--pad" => args.pad = Some(value),
+            "--color" => args.color = Some(value),
+            "--comment" => args.comment = Some(value),
+            "--state" => args.state = Some(value),
             "--at" => {
-                args.at = Some(
-                    value
-                        .parse()
-                        .map_err(|_| format!("--at wants an index from 0, not `{value}`"))?,
-                );
+                args.at = Some(value.parse().map_err(|_| {
+                    format!("--at wants a whole number from 0 (an index, or milliseconds), not `{value}`")
+                })?);
             }
             "--shape" => args.shape = Some(value),
             "--set" => args.edits.push(field_edit(&value)?),
@@ -290,6 +323,7 @@ fn check(command: &str, args: &Args) -> Result<(), String> {
             }
         }
         "playlist" => playlist::check(args)?,
+        "cue" | "cues" | "cue-survey" => cue::check(command, args)?,
         _ => {}
     }
     if matches!(
@@ -464,6 +498,16 @@ fn readback(args: &Args, db: &Path) -> Result<u8, String> {
                     "details",
                     serde_json::to_value(&details).map_err(|e| e.to_string())?,
                 );
+                // The track's cues, as `cues` lists them.
+                match cue::readback(&library, id) {
+                    Ok(cues) => {
+                        entry.insert("cues", cues);
+                    }
+                    Err(e) => {
+                        code = ERROR;
+                        entry.insert("cues_error", json!(e));
+                    }
+                }
             }
             Err(e) => {
                 code = ERROR;
@@ -519,6 +563,9 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
         "my-tags" => my_tags::run(args, &db),
         "reload-tags" => reload::run(args, &db),
         "playlist" => playlist::run(args, &db),
+        "cue" => cue::run(args, &db),
+        "cues" => cue::list(args, &db),
+        "cue-survey" => cue::survey(args, &db),
         "write-key" => Ok(edit::tag_key_write(
             args.work.as_deref().unwrap_or(Path::new("")),
             args.file.as_deref().unwrap_or(Path::new("")),
