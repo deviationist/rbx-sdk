@@ -6,8 +6,9 @@ recorded*), released 2026-12-07 as SDK `0.11.0` and rb-cli `0.13.0`.
 Cycle 2 (artwork, Reload Tag): proposed 2026-12-07, the operator's
 decisions 5 to 11 recorded 2026-12-07 (*Decisions recorded*), released
 2026-12-09 as SDK `0.12.0` and rb-cli `0.14.0`. Cycle 3 (cues): planned
-2026-12-09 (*Cycle 3*), for SDK `0.13.0` and rb-cli `0.15.0`; its
-decisions 12 to 14 are open. Cycle 4 is the USB export, planned in
+2026-12-09 (*Cycle 3*), the operator's decisions 12 to 14 recorded
+2026-12-09 (*Decisions recorded*), for SDK `0.13.0` and rb-cli `0.15.0`.
+Cycle 4 is the USB export, planned in
 `usb-export.md` (the operator's decision, 2026-12-09). Base branch: `main`. Slug:
 `more-edits`. The follow-ups of `edit-delete-tracks.md` (*Follow-ups*, and
 the fields its decision 1 left out), surveyed together and cut into
@@ -1660,10 +1661,10 @@ Planned 2026-12-09, after cycle 2's release (SDK `0.12.0`, rb-cli
 `0.14.0`). The cut: a track's hot cues, memory cues and loops, through the
 seven cue calls upstream's app sends (the eighth, `move_cue`, it never
 sends: decision 13), in one SDK release (`0.13.0`) and one
-rb-cli release (`0.15.0`). Three questions are the operator's, decisions 12
-to 14 (*Open decisions (cycle 3)*); the plan is written with the
-recommendation of each, and every option that departs from rbxport's app is
-marked as such. Upstream is still read at `v1.11.0`; SDK `file:line`s in
+rb-cli release (`0.15.0`). Three questions were the operator's, decisions
+12 to 14, recorded 2026-12-09 (*Decisions recorded*), each as the plan
+recommended and each as rbxport's app does: the plan below is written as
+decided. Upstream is still read at `v1.11.0`; SDK `file:line`s in
 this section are `main` at `18f1d15` (`0.12.0`), rb-cli's are `main` at
 `5485d23` (`0.14.0`).
 
@@ -2217,43 +2218,13 @@ may change any before its slice starts.
 | Quantise | None: rb writes the time given | The app with Q off |
 | Convert Memory Cues to Hot Cues, hot cue banks | Not taken | App orchestration over the adds; a separate table (*Further items*) |
 
-### Open decisions (cycle 3)
+### Decisions (cycle 3)
 
-Numbered on from cycle 2. Each has a recommendation; an option marked
-**departure** departs from rbxport's app and is taken only by the
-operator's explicit choice.
-
-**12. The app's memory rules: the 20 ms match and the ten.** The app
-applies them in its command layer to every memory add (`memory_addition`,
-`cues.rs:197`, `:260-276`), not only in its panel. *Chosen in this plan*
-said "not taken, revisited when cycle 3 is planned"; under the recorded
-principle the plan now proposes them.
-- **(a) Mirror both** (recommended; as the app): a memory cue or loop
-  within 20 ms of one already there is that one, nothing written
-  (`matched: true`); an eleventh memory entry refused, `memory_full`.
-- (b) The ten only, every add within the limit writes a row. **Departure**:
-  the app never writes a second entry within 20 ms.
-- (c) Neither, as the crate. **Departure**: the app never writes a
-  duplicate within 20 ms or an eleventh entry.
-
-**13. Moving a cue (`move_cue`).** The app's backend has the command, but
-no view calls it at `v1.11.0` (`client.ts:693` only), and the crate moves a
-loop's start alone, so it can leave a loop that ends before it starts.
-- **(a) Left out** (recommended; as the app's UI): to move a cue, delete
-  it and add it again, then set its colour and comment.
-- (b) Taken for a cue point (memory or hot, no end); a loop refused,
-  `wrong_kind`. **Departure**: the app's UI never sends a move.
-- (c) Taken for every cue, refused only where a loop's start would reach
-  its end. **Departure**: as (b), and it moves loops the app never moves.
-
-**14. Hot cue colours.** The app's picker offers sixteen `ColorTableIndex`
-values and Reset (`CueColorMenu.tsx:10`); the crate takes 0 to 64; a cue
-a player saves over LINK gets 21.
-- **(a) The picker's sixteen and none** (recommended; as the app): the
-  SDK keeps a copy of the picker's table, naming its source, re-read at
-  each upstream bump; rb takes `1` to `16`, the picker's order.
-- (b) Every index upstream paints (`rbl_anlz::cue_colour_drawn`).
-  **Departure**: wider than the picker; rb would take the stored index.
+Decisions 12 to 14 were the operator's, recorded 2026-12-09 with the
+options they were chosen from in *Decisions recorded*: the app's memory
+rules mirrored, the 20 ms match and the ten (12); `move_cue` left out, as
+the app's UI (13); hot cue colours the app's picker's sixteen and none
+(14). Each as the plan recommended; none departs from rbxport's app.
 
 ### Slices (cycle 3)
 
@@ -2394,7 +2365,7 @@ Upstream crate calls outside this scope, for a later plan if wanted:
   `convert_memory_cues_to_hot`, `src-tauri/src/cues.rs:456`, adds into the
   free pads in position order); the hot cue banks
   (`djmdSongHotCueBanklist`); moving a cue (`move_cue`, `write.rs:3385`),
-  should decision 13 leave it out and the app's UI later send it.
+  left out by decision 13, should the app's UI later send it.
 
 ---
 
@@ -2534,8 +2505,7 @@ S3 and S4 are built.
    them. The SDK refuses each before the call, and a pin test shows the
    crate would write it, so an upstream that adds its own check shows up.
 2. **Calls that always write.** The lock, a reorder, Reload Tag and two
-   cue edits (a colour, a comment; a move too, should decision 13 take
-   it) move the row's USN on no change, so rekordbox takes the row as
+   cue edits (a colour, a comment) move the row's USN on no change, so rekordbox takes the row as
    changed. The SDK says `changed: false` and the docs and rb say the row
    was written again. A rename would too, and so would an artwork clear of
    a track without artwork, but upstream's app does not call either there,
@@ -2592,6 +2562,17 @@ app.
 | 10 | What upstream's artwork call is given (recorded 2026-12-07, after S8's review) | **A private copy of the checked bytes**: the image check keeps the exact bytes it read (a crate-internal variant of `check_artwork_image` that gives them with the `ArtworkImage`); the SDK writes them to a new file, `image.<ext>` with the image's extension in lower case (as upstream lowers it: `UPPER.JPEG` is filed as `artwork.jpeg`), in a mode-0700 folder of its own under the system's temp directory, and gives that file to `set_artwork_with_undo`, so upstream files exactly the bytes that were checked. It closes the gap between the check and upstream's read, and a file swapped for a FIFO after the check cannot hang upstream's `std::fs::read`. The copy is removed when the call returns, in every outcome the process lives through (a process killed outright, `SIGKILL` or an abort, leaves it in the temp directory). **A marked small departure from rbxport, by the operator's choice**: the app gives the call the chosen file itself. Not taken: the image given straight to the call, as the app does (the read-back would then catch a change after the check, but only after the write). `library-edits.md`, *Artwork* |
 | 11 | Reload Tag and a stored path that does not resolve to an absolute path here (recorded after S10's review) | **Refused `file_unreachable`**, before anything is opened for writing, with the message of a file that is not here (the path map's local path named when the map covers it) and a clause saying the path is not absolute here. Upstream would read such a path from the process's working directory, which is not where the library keeps the file. **A marked departure from rbxport, by the operator's choice**: the app passes the resolved path straight to its read. It also fires for every track of a library made on Windows and read on Linux or macOS (`C:/Music/a.mp3` is not absolute there). `library-edits.md`, *Reload Tag* |
 
+### Operator, cycle 3 (2026-12-09)
+
+Each as the plan recommended, and each as rbxport's app does: no
+departure.
+
+| # | Question | Decision |
+|---|---|---|
+| 12 | The app's memory rules: the 20 ms match and the ten (`memory_addition`, `src-tauri/src/cues.rs:197`, applied to every memory add, `:260-276`) | **(a) Mirror both**: a memory cue or loop within 20 ms of one already there is that one, nothing written (`matched: true`); an eleventh memory entry refused, `memory_full`. Not taken: (b) the ten only (a departure); (c) neither, as the crate (a departure). |
+| 13 | Moving a cue (`move_cue`, `write.rs:3385`), which the app's UI never sends at `v1.11.0` and which moves a loop's start alone | **(a) Left out**, as the app's UI: to move a cue, delete it and add it again, then set its colour and comment. Not taken: (b) taken for a cue point, a loop refused (a departure); (c) taken for every cue (a departure). |
+| 14 | Hot cue colours | **(a) The app's picker's sixteen `ColorTableIndex` values and none** (`src/views/player/CueColorMenu.tsx:10`): the SDK keeps a copy of the picker's table, naming its source, re-read at each upstream bump; rb takes `1` to `16`, the picker's order. Not taken: (b) every index upstream paints (`rbl_anlz::cue_colour_drawn`; a departure). |
+
 ## Chosen in this plan
 
 Not operator decisions; each follows from the rules above, and the operator
@@ -2606,7 +2587,7 @@ may change any before its slice starts.
 | Checks where the crate writes what the app never sends | Refused first: a parent that is not a folder, a name the app never sends, a target that is not a playlist, a repeated or doubled track in a reorder; in cycle 3 a taken pad | The crate would write a tree, a numbering or a pad rekordbox never makes; the same footing as `color` 0 to 8 |
 | A track not live in an add | The whole call refused, naming the ids | Upstream refuses the whole call (`write.rs:1810`) |
 | The My Tag comment preference | Not taken | The app's preference; upstream's automation leaves the comment |
-| The cue panel's 20 ms and ten-cue rules (cycle 3) | Revisited in *Cycle 3*: the plan now proposes to mirror them (decision 12, open) | They are in the app's command layer, applied to every memory add (`apply_recorded`, `cues.rs:227`), not only the panel's policy |
+| The cue panel's 20 ms and ten-cue rules (cycle 3) | Revisited in *Cycle 3*: mirrored (decision 12) | They are in the app's command layer, applied to every memory add (`apply_recorded`, `cues.rs:227`), not only the panel's policy |
 
 Cycle 2's choices (artwork's and Reload Tag's homes, the clear, the old
 files, the two checks as reads) are in *Cycle 2*, *Chosen for cycle 2*; the
@@ -2614,18 +2595,12 @@ image checks are decision 7, the tag key decision 9.
 
 ## Open decisions
 
-Decisions 1 to 4 (cycle 1) and 5 to 11 (cycle 2) are taken (*Decisions
-recorded*). Open, for cycle 3, with options and recommendations in
-*Cycle 3*, *Open decisions (cycle 3)*:
-
-- 12: the app's memory rules (the 20 ms match and the ten);
-- 13: moving a cue (`move_cue`), which the app's UI never sends;
-- 14: hot cue colours (the app's picker, or every index upstream paints).
+None: decisions 1 to 4 (cycle 1), 5 to 11 (cycle 2) and 12 to 14 (cycle 3)
+are taken (*Decisions recorded*).
 
 ## Follow-ups
 
-- Cycle 3 (cues), planned in *Cycle 3*; its decisions 12 to 14 before
-  its first slice.
+- Cycle 3 (cues), planned and decided in *Cycle 3*.
 - Cycle 4: the USB export (`usb-export.md`).
 - After cycle 2: packing an artwork-edited or reloaded copy for the
   operator's check on the rekordbox machine (*Risks (cycle 2)*, 9).
