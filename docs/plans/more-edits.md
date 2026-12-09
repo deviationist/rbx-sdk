@@ -2225,6 +2225,9 @@ options they were chosen from in *Decisions recorded*: the app's memory
 rules mirrored, the 20 ms match and the ten (12); `move_cue` left out, as
 the app's UI (13); hot cue colours the app's picker's sixteen and none
 (14). Each as the plan recommended; none departs from rbxport's app.
+Decision 15, recorded 2026-12-09 during S14's review, does, marked: a
+colour on a cue whose `Kind` is an integer outside 0 to 255 is refused,
+where the app would write it.
 
 ### Slices (cycle 3)
 
@@ -2564,14 +2567,16 @@ app.
 
 ### Operator, cycle 3 (2026-12-09)
 
-Each as the plan recommended, and each as rbxport's app does: no
-departure.
+Decisions 12 to 14 each as the plan recommended, and each as rbxport's
+app does: no departure. Decision 15, recorded 2026-12-09 during S14's
+review, is a **marked departure** from the app.
 
 | # | Question | Decision |
 |---|---|---|
 | 12 | The app's memory rules: the 20 ms match and the ten (`memory_addition`, `src-tauri/src/cues.rs:197`, applied to every memory add, `:260-276`) | **(a) Mirror both**: a memory cue or loop within 20 ms of one already there is that one, nothing written (`matched: true`); an eleventh memory entry refused, `memory_full`. Not taken: (b) the ten only (a departure); (c) neither, as the crate (a departure). |
 | 13 | Moving a cue (`move_cue`, `write.rs:3385`), which the app's UI never sends at `v1.11.0` and which moves a loop's start alone | **(a) Left out**, as the app's UI: to move a cue, delete it and add it again, then set its colour and comment. Not taken: (b) taken for a cue point, a loop refused (a departure); (c) taken for every cue (a departure). |
 | 14 | Hot cue colours | **(a) The app's picker's sixteen `ColorTableIndex` values and none** (`src/views/player/CueColorMenu.tsx:10`): the SDK keeps a copy of the picker's table, naming its source, re-read at each upstream bump; rb takes `1` to `16`, the picker's order. Not taken: (b) every index upstream paints (`rbl_anlz::cue_colour_drawn`; a departure). |
+| 15 | A colour on a cue whose `Kind` is stored as an integer outside 0 to 255 (256, -1): the index reads it as 0 and the reads list a memory cue, while upstream's `set_cue_colour` reads the `i64` as a hot cue and puts the value into `ColorTableIndex` | **Refused, `invalid_value`, naming the stored `Kind`: a marked departure from rbxport's app**, which would call `set_cue_colour` and write it. Mirroring the app would make the dry run and the write disagree with what the reads show: a memory colour asked for a cue listed as a memory cue would land in the hot cue column. The same refusal covers a pad move and an Active Loop of such a cue, where upstream refuses anyway; a delete reads no kind and is taken. |
 
 ## Chosen in this plan
 

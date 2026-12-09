@@ -429,6 +429,24 @@ impl LibraryCopy {
         cues::read(self, track)
     }
 
+    /// One cue by its id (`CueInfo::id`, what a cue edit takes), with the
+    /// id of its track: the cue as [`Self::cues`] lists it for that track.
+    /// For a head that takes a cue id and needs its track (a dry run, a
+    /// message), without listing every track's cues.
+    ///
+    /// The track is the one a cue edit finds for the cue, as upstream's
+    /// writer finds it (`Writer::cue_owner`: the live `djmdCue` row with
+    /// that `ID`, its `ContentID`). `None` when no cue the reads list has
+    /// the id: an id the index cannot address (not a number from 1 below
+    /// 2^32 in its own decimal spelling, `0` included), no live row with it,
+    /// or a cue of a track that is not live. A cue edit refuses each of
+    /// those (`not_found`).
+    ///
+    /// Reads only, on this private copy. A read that fails is `Unreadable`.
+    pub fn cue(&self, id: &str) -> Result<Option<(String, CueInfo)>, LibraryError> {
+        cues::read_one(self, id)
+    }
+
     /// What a cue edit would do with `change` on this copy: the checks it
     /// makes before it writes, as a read, the same code, so a dry run and
     /// the edit cannot disagree (`docs/library.md`, *Cues*).

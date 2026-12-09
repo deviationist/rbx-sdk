@@ -362,6 +362,131 @@ fn every_colour_has_its_name() {
     }
 }
 
+/// The picker's colours, public: the sixteen `ColorTableIndex` values of
+/// upstream's app's picker in its order (`CueColorMenu.tsx:10`), each with
+/// the label and the painted colour a hot cue of that colour reads with,
+/// and the sixteen a hot cue's colour check takes.
+#[test]
+fn the_picker_is_public_and_the_reads_agree() {
+    let picker = [49, 56, 60, 62, 1, 3, 9, 15, 18, 22, 26, 30, 32, 38, 41, 46];
+    let colors = rbx_sdk::hot_cue_colors();
+    assert_eq!(
+        colors.iter().map(|c| c.color).collect::<Vec<_>>(),
+        picker,
+        "the picker's values, in its order"
+    );
+    let mut sql = String::new();
+    for (n, color) in colors.iter().enumerate() {
+        assert_eq!(color.color_name, format!("Color {}", n + 1));
+        let kind = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17][n];
+        let id = format!("{}", 9300 + n);
+        sql += &row(
+            &id,
+            "10004",
+            &kind.to_string(),
+            &format!("{}", 1000 * n),
+            "-1",
+        );
+        writeln!(
+            sql,
+            "UPDATE djmdCue SET ColorTableIndex = {} WHERE ID = '{id}';",
+            color.color
+        )
+        .unwrap();
+    }
+    let (_dir, copy) = copy(&sql);
+    let hot = copy.cues("10004").unwrap();
+    for (cue, color) in hot.iter().zip(&colors) {
+        assert_eq!(cue.color, Some(color.color));
+        assert_eq!(cue.color_name.as_ref(), Some(&color.color_name));
+        assert_eq!(cue.color_rgb, color.color_rgb);
+        assert!(color.color_rgb.as_ref().unwrap().starts_with('#'));
+        let change = CueChange::Color {
+            cue: cue.id.clone(),
+            color: Some(color.color),
+        };
+        assert!(
+            matches!(check(&copy, &change), CueCheck::WouldWrite { .. }),
+            "{change:?}"
+        );
+    }
+    let value = serde_json::to_value(&colors[9]).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({ "color": 22, "color_name": "Color 10", "color_rgb": "#28E214" })
+    );
+}
+
+/// One cue by its id, with its track: the cue as the track's list gives it.
+/// `None` for an id no cue the reads list has: one the index cannot address
+/// (not a decimal from 1 below 2^32 in its own spelling, `0`), no row, a
+/// deleted row, a cue of a track that is not live, a cue whose track's id
+/// the reads cannot address.
+#[test]
+fn one_cue_by_its_id_with_its_track() {
+    let mut sql = String::from(
+        "UPDATE djmdCue SET rb_local_deleted = 1 WHERE ID = '9002';\n\
+         UPDATE djmdContent SET rb_local_deleted = 1 WHERE ID = '10002';\n\
+         UPDATE djmdCue SET BeatLoopSize = 262145, Comment = 'Loop' WHERE ID = '9005';\n",
+    );
+    sql += &row("9100", "010003", "1", "1000", "-1");
+    sql += &row("x9101", "10003", "0", "2000", "-1");
+    sql += &row("4294967296", "10003", "0", "3000", "-1");
+    let (_dir, copy) = copy(&sql);
+    for (cue, track) in [
+        ("9001", "10000"),
+        ("9004", "10000"),
+        ("9005", "10001"),
+        ("9006", "10001"),
+    ] {
+        let listed = copy
+            .cues(track)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == cue)
+            .unwrap();
+        assert_eq!(
+            copy.cue(cue).unwrap(),
+            Some((track.to_string(), listed)),
+            "{cue}"
+        );
+    }
+    let (_, loop_cue) = copy.cue("9005").unwrap().unwrap();
+    assert_eq!(
+        (
+            loop_cue.end_ms,
+            loop_cue.beats.as_deref(),
+            loop_cue.comment.as_str()
+        ),
+        (Some(16_000), Some("4"), "Loop")
+    );
+    for cue in [
+        "",
+        "0",
+        "09001",
+        "+9001",
+        "9001 ",
+        "x9101",
+        "4294967296",
+        "-1",
+        "424242",
+        "9002",
+        "9007",
+        "9100",
+    ] {
+        assert_eq!(copy.cue(cue).unwrap(), None, "{cue:?}");
+    }
+    // What the edit says of the same ids: not found.
+    for cue in ["0", "4294967296", "9002", "9007", "9100"] {
+        refuses(
+            &copy,
+            &CueChange::Delete { cue: cue.into() },
+            CueRefusalReason::NotFound,
+            "",
+        );
+    }
+}
+
 // ------------------------------------------------------------- the ids
 
 /// The ids before the library: a track id in its own decimal spelling, a

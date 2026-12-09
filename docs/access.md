@@ -53,10 +53,9 @@ given), for `reload_tags` with its own (`id` as given, no `file`), for
 `delete_tracks` with its own (`ids` as given), for
 `edit_playlist` with its own (`op`, and the node `id` or a create's
 `parent` as given), for `edit_cue` with its own (`op`, and an add's
-`track` or an edit's `cue` as given; a loop add, which is not taken yet,
-too). The key, the track, the value, the ids or the change
-are not looked at either: read-only answers first (a delete with no ids is
-refused too, not `invalid_options`).
+`track` or an edit's `cue` as given). The key, the track, the value, the
+ids or the change are not looked at either: read-only answers first (a
+delete with no ids is refused too, not `invalid_options`).
 
 The edits' `override_write_checks` is not access: it lifts only the write
 checks (`not_at_rest`, `app_running`; `library-edits.md`, *The target and

@@ -310,7 +310,8 @@ are in `library.md`.
 | My Tag category | `schema_version`, `id` (as stored), `name` (as stored; `""` for none), `tags` (My Tags, in their order; `[]` for none). `LibraryCopy::my_tags` gives a list of them, in their order |
 | My Tag | `id` (as stored: what names the tag), `name` (as stored; `""` for none). Two tags can share a name, also in one category |
 | artwork image | `schema_version`, `path` (as given), `format` (`jpeg` \| `png`), `size` (bytes), `mtime_ns` (the file's modification time when read, nanoseconds since the Unix epoch, negative before it), `sha256` (64 lowercase hex digits), `width`, `height` (pixels). `check_artwork_image` gives it for an image it takes |
-| cue | `schema_version`, `id` (`djmdCue.ID`; `""` for one the index cannot read), `kind` (`memory` \| `hot`; the set may grow), `pad` (`"A"` to `"P"`; `null` for a memory cue and a `Kind` with no pad), `position_ms`, `end_ms` (a loop's end; `null` for a cue point), `active_loop` (boolean), `beats` (`"4"`, `"1/2"`, as stored; `null` for none), `color` (as stored: memory 0 to 7, hot `ColorTableIndex`; `null` for none), `color_name` (memory `Pink` … `Purple`, hot `Color 1` … `Color 16`; `null` for none or a hot colour the picker does not offer), `color_rgb` (a hot colour as upstream paints it, `#RRGGBB`; `null` for none and for a memory cue), `comment` (`""` for none). `LibraryCopy::cues` gives a list of them, in upstream's index order (`library.md`, *Cues*) |
+| cue | `schema_version`, `id` (`djmdCue.ID`; `""` for one the index cannot read), `kind` (`memory` \| `hot`; the set may grow), `pad` (`"A"` to `"P"`; `null` for a memory cue and a `Kind` with no pad), `position_ms`, `end_ms` (a loop's end; `null` for a cue point), `active_loop` (boolean), `beats` (`"4"`, `"1/2"`, as stored; `null` for none), `color` (as stored: memory 0 to 7, hot `ColorTableIndex`; `null` for none), `color_name` (memory `Pink` … `Purple`, hot `Color 1` … `Color 16`; `null` for none or a hot colour the picker does not offer), `color_rgb` (a hot colour as upstream paints it, `#RRGGBB`; `null` for none and for a memory cue), `comment` (`""` for none). `LibraryCopy::cues` gives a list of them, in upstream's index order (`library.md`, *Cues*); `LibraryCopy::cue` gives one by its id, with its track's id |
+| hot cue colour | `color` (the `ColorTableIndex` a hot cue's colour edit takes), `color_name` (`Color 1` … `Color 16`, the picker's label), `color_rgb` (as upstream paints it, `#RRGGBB`). `hot_cue_colors` gives the sixteen of upstream's app's picker, in its order (`library.md`, *Cues*) |
 | artwork image refusal | `reason` (`not_absolute` \| `not_jpeg_or_png` \| `not_a_file` \| `too_large` \| `wrong_signature` \| `undecodable` \| `unreadable`; the set may grow), `message`. `check_artwork_image` gives it for an image it refuses (`library.md`, *Artwork*) |
 
 Fields that can be empty (`artist`, `key`, `bpm`, ...) are `null`, never
@@ -319,7 +320,7 @@ absent, with two exceptions: `track_ids` (there only when asked for) and
 `mapped` is absent rather than `null` so that output without a path map
 has the keys SDK `0.2.0` wrote, plus `color_id` and, on the details,
 `my_tags` and `artwork_path` (added since). All are optional fields, so the
-version stays 1. The cue is a new type of the surface, additive too.
+version stays 1. The cue and the hot cue colour are new types of the surface, additive too.
 Smart-playlist members depend on today's date.
 
 ```json
@@ -920,13 +921,13 @@ and `op` is the change: `create`, `rename`, `delete`, `add_tracks`,
 One per `edit_cue` call; `status` is `edited`, `refused` or `failed`, and
 `op` is the change: `add`, `add_loop`, `pad`, `color`, `comment`,
 `active_loop` or `delete` (the set may grow: the Rust enum is
-`#[non_exhaustive]`). `add_loop` is not taken yet: such a call is `failed`.
+`#[non_exhaustive]`).
 
 | `status` | Fields |
 |---|---|
 | `edited` | below |
 | `refused` | `schema_version`, `op`, `track` (an add's, as given) or `cue` (an edit's, as given), `reason`, `message` |
-| `failed` | `schema_version`, `op`, `track` or `cue` (as for `refused`), `error` (`{ kind, message }`; `kind` `unsupported` for a loop add, with `library_changed` false), `library_changed` (true once upstream's call has started: discard the copy; never for a change not called, a match or a pad move to the cue's own pad). Any `failed` stops a run of edits on the copy |
+| `failed` | `schema_version`, `op`, `track` or `cue` (as for `refused`), `error` (`{ kind, message }`), `library_changed` (true once upstream's call has started: discard the copy; never for a change not called, a match or a pad move to the cue's own pad), `partial_cue` (string, absent: a loop add whose start was written and whose end was not, the id of the cue it left with no end, as the same session read it after the failure: a new row shaped as upstream's start, with the update number the edit foresaw; another new row is never named, only listed in the message; the message says so too). Any `failed` stops a run of edits on the copy |
 
 `reason` is one of `read_only_mode`, `not_at_rest`, `target_unsafe`,
 `app_running`, `not_found`, `invalid_value`, `wrong_kind`, `pad_taken`,
@@ -937,12 +938,12 @@ One per `edit_cue` call; `status` is `edited`, `refused` or `failed`, and
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | `1` |
-| `op` | string | `add`, `pad`, `color`, `comment`, `active_loop` or `delete` |
+| `op` | string | `add`, `add_loop`, `pad`, `color`, `comment`, `active_loop` or `delete` |
 | `track` | object | `{ id, title }`: the track whose cues the change touched, as the library reads give it |
-| `cue` | string | the cue: the one an add made, the MEMORY entry a memory add matched, or the one edited (`djmdCue.ID`, as `LibraryCopy::cues` gives it) |
+| `cue` | string | the cue: the one an add (or a loop add) made, the MEMORY entry a memory add matched, or the one edited (`djmdCue.ID`, as `LibraryCopy::cues` gives it) |
 | `changed` | bool | whether the track's cues changed: an add (not a match), a pad move to another pad, an Active Loop turned on or off and a delete do; a colour or a comment the cue holds already does not, though it is written again (`rows` 1), as upstream's app writes it (an empty comment on a NULL `Comment`, or no colour on a NULL one, is a change); a pad move to the cue's own pad and an Active Loop in the state it has write nothing |
-| `matched` | bool, absent | a memory add: `true` when a MEMORY entry within 20 ms was taken for it and nothing was written (`cue` names it), `false` when the cue was added. Absent for every other change |
-| `rows` | integer | the `djmdCue` rows upstream wrote: 1 for an add, a colour, a comment and a delete; the cue and each hot cue shifted for a pad move; the cue and the Active Loop it cleared for an Active Loop turned on; 0 for a match, a pad move to the cue's own pad and an Active Loop in the state it has |
+| `matched` | bool, absent | a memory add, a cue point or a loop: `true` when a MEMORY entry within 20 ms was taken for it (a loop: a memory loop within 20 ms at both ends) and nothing was written (`cue` names it), `false` when the cue was added. Absent for every other change |
+| `rows` | integer | the `djmdCue` rows upstream wrote: 1 for an add (a loop add's one row, written twice: its start, then its end), a colour, a comment and a delete; the cue and each hot cue shifted for a pad move; the cue and the Active Loop it cleared for an Active Loop turned on; 0 for a match, a pad move to the cue's own pad and an Active Loop in the state it has |
 | `before`, `after` | object or `null` | the cue before and after, each a cue as `LibraryCopy::cues` gives it (*Library*, with that surface's `schema_version`); `before` is `null` for an add (a match included), `after` `null` for a delete |
 | `shifted` | array, absent | a pad move: each other hot cue it moved, `{ cue, from, to }` (pads `"A"` to `"P"`), in pad order; `[]` for none and for a move to the cue's own pad. Absent for every other change |
 | `active_loop_cleared` | string or `null`, absent | an Active Loop change: the cue that was the track's Active Loop and went back to a plain memory loop when this one was turned on, or `null` when none did (and for a turn off). Absent for every other change. Rekordbox keeps one Active Loop a track; should a track hold several, upstream clears each and `rows` counts them all, but this names the first by id only |
@@ -970,6 +971,9 @@ One per `edit_cue` call; `status` is `edited`, `refused` or `failed`, and
 { "status": "refused", "schema_version": 1, "op": "add", "track": "123456789",
   "reason": "pad_taken",
   "message": "hot cue B is set (cue 4711): upstream's app adds no cue to a pad that holds one" }
+{ "status": "failed", "schema_version": 1, "op": "add_loop", "track": "123456789",
+  "error": { "kind": "internal", "message": "adding the loop: the end refused; the loop's start was written as cue 4711 on pad C, with no end: the add is partial" },
+  "library_changed": true, "partial_cue": "4711" }
 ```
 
 ### The stored path
