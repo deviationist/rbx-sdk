@@ -1,15 +1,14 @@
 # USB export: a survey, and cycle 4
 
 Status: **cycle 4 planned 2026-12-09 (*Cycle 4: export to a folder (E1)*);
-decision 1 taken, decisions 2 to 10 open** (*Cycle 4*, *Open decisions
-(cycle 4)*). Sections 1 to 5 are the survey, written 2026-12-09 to weigh
-USB export against the cues cycle, and kept as its reference; where the
-deeper reading for cycle 4 found them short or wrong, *Cycle 4*, *What the
-deeper reading changed*, says so. Decision 1 was recorded 2026-12-09
-(*Decisions recorded*): cycle 3 was cues, and export to a folder (E1) is
-cycle 4, for SDK `0.14.0` and rb-cli `0.16.0`. Base branch: `main`. Slug:
-`usb-export`. The plan is written as recommended; each place a decision
-changes is marked with its number.
+decisions 1 to 10 taken** (*Decisions recorded*): 1 on 2026-12-09, 2 to
+10 on 2026-12-09 and 2026-12-10, each as the plan recommended. Sections 1
+to 5 are the survey, written 2026-12-09 to weigh USB export against the
+cues cycle, and kept as its reference; where the deeper reading for cycle
+4 found them short or wrong, *Cycle 4*, *What the deeper reading changed*,
+says so. Cycle 4 is export to a folder (E1), for SDK `0.14.0` and rb-cli
+`0.16.0`. Base branch: `main`. Slug: `usb-export`. The plan is written as
+decided; each place a decision settles is marked with its number.
 
 Upstream is read at the pinned tag, `v1.11.0`; every upstream `file:line`
 below is there. `lib.rs` alone means `crates/rbl-export/src/lib.rs`, and
@@ -438,13 +437,13 @@ opens a second track of work.
 
 ---
 
-## 6. Open decisions
+## 6. Decisions
 
 Decision 1 is taken (*Decisions recorded*). Decisions 2 to 9, as the
-survey first put them, were refreshed when cycle 4 was planned and are in
-*Cycle 4*, *Open decisions (cycle 4)*, with a tenth; that list replaces
-the survey's, which is left out here so the two cannot disagree (the
-survey's text is in this file's history at `56571a7`).
+survey first put them, were refreshed when cycle 4 was planned, a tenth
+added, and all of them taken: *Decisions recorded*, with the options each
+was chosen from. The survey's own text of them is left out here so the
+two cannot disagree (it is in this file's history at `56571a7`).
 
 ### 1. Take export, and when (taken: (a), 2026-12-09)
 
@@ -467,9 +466,12 @@ SDK builds as rbxport's app builds it, to a folder given by path; a read of
 what a folder holds; upstream's preview as the dry run. One SDK release
 (`0.14.0`) and one rb-cli release (`0.16.0`). The operator's rule for this
 cycle: **follow rbxport's app as closely as possible; any departure is the
-operator's explicit choice, marked.** Every open decision below marks each
-option that departs from the app, and recommends the mirror unless safety
-clearly needs otherwise.
+operator's explicit choice, marked.** Decisions 2 to 10 were put with
+each option that departs from the app marked, each recommending the
+mirror; the operator took every one as recommended (*Decisions recorded*,
+*Operator, cycle 4*). Two marked departures stand: decision 11 of
+`more-edits.md` carried into decision 6, and the per-call preparation
+cache of decision 8.
 
 What is new: the first SDK write whose target is not a copy of a
 `master.db` but a folder that may be, or become, a stick a player reads,
@@ -1019,10 +1021,8 @@ rb usb show options: --db <PATH> (to say whether the export is this library's), 
   to date, nothing written`; then each skipped, failed or warned track on
   stderr. `cancelled: nothing published; the folder keeps its previous
   export`. JSON: one line, the SDK's `ExportOutcome`.
-- **No `--force`, no question** (decision 9 (b)): the one program check is
-  rekordbox, which nothing lifts, as in the app; with decision 9 (a) or
-  (c), `--force` and `--no-interaction` as for `rb library edit`. The
-  preflight's question is `--skip-missing` instead, so rb still asks
+- **No `--force`, no question** (decision 9): the one program check is
+  rekordbox, which nothing lifts, as in the app. The preflight's question is `--skip-missing` instead, so rb still asks
   nothing without `-i` or `--force` (README, *Interactive use*).
 - **Read-only mode**: `rb usb export` without `--dry-run` is exit 2 before
   anything is opened, naming every lock, as every write. rb's write-surface
@@ -1177,178 +1177,19 @@ operator may change any before its slice starts.
 | A new JSON surface | `USB_SCHEMA_VERSION` 1 | An export is not a library edit |
 | rb's `usb` group, ids only | `rb usb show`, `rb usb export` | `rb library ...` reads and writes the library; this writes a folder |
 
-### Open decisions (cycle 4)
+### Decisions (cycle 4)
 
-Decisions 2 to 9 of the survey, refreshed, and a tenth. **Departure**
-marks an option that departs from rbxport's app. Each recommendation is
-the mirror; none rests on a safety case strong enough to depart. Changes
-from the survey's recommendations: 4, 5, 6 and 9 now recommend the mirror
-(the survey recommended the departures 5 (b), 6 (b) and 9 (a), and a
-folder-only target, now 4 (b)); 7 and 8 found the app gives more than the
-crate alone.
-The survey's 5 (c) and 7 (b) are dropped (a marker upstream does not
-write; a refusal the app has no reason for).
-
-#### 2. How much of the app's selection the SDK mirrors
-
-- **(a) All of it for the commands taken**: `ExportSelection`,
-  `held_on_stick`, `for_stick`, `track_export_selection` and the missing
-  preflight, with their sources named and re-read at each bump.
-- (b) Only `from_playlists_and_tracks`: the folder's held playlists are not
-  asked again, so they stay as the folder has them rather than re-exported
-  from the library. **Departure**: the app's Export Playlist refreshes them.
-- (c) None: upstream's types made public and the caller builds them (rb
-  would then hold the mirror and depend on upstream's crates itself). Not
-  a departure in what is written, but against rb using the SDK alone.
-
-Recommendation: **(a)**. Mirror.
-
-#### 3. Which of the app's export commands
-
-- **(a) Export Playlist, Export Folder and Export Track** (additive,
-  `keep_unlisted`): playlists not from this library stay as the folder has
-  them; held ones are re-exported, so their removed tracks leave.
-- (b) (a) and SYNC (`ExportMode::Sync`, `rb usb sync`): the folder holds
-  exactly the asked playlists, and the "Delete music not in any playlist"
-  preference with it.
-- (c) SYNC only.
-
-Recommendation: **(a)** for this cycle, (b) later. None departs: each is
-the app's. SYNC is the one that takes whole playlists off a stick; the
-first cycle that writes sticks should only add and refresh.
-
-#### 4. Where rb writes
-
-- **(a) Any folder, a mounted stick included**, with the app's guards: the
-  volume's identity captured and checked through the run, the root
-  spelling from the volume's file system as the app picks it
-  (`rbl_devices::list`, `ExportRoot::for_file_system`); no eject (the
-  app's is an opt-in of its Sync Manager). A plain folder, which the app's
-  UI does not offer, is decision 1's target and the crate writes it the
-  same way.
-- (b) A folder only: rb refuses a folder that is the mount point of a
-  volume `rbl_devices::list` offers; a stick is filled by copying the
-  folder onto it. **Departure** (stricter): the app writes sticks.
-- (c) A volume only, picked from `rbl_devices::list`, with eject after a
-  clean run. Mirror of the Sync Manager; plain folders refused, so tests
-  need upstream's fake volumes.
-
-Recommendation: **(a)**. Mirror. Safety does not need (b): copying a folder
-onto a stick by hand passes by upstream's reconciliation, journal and
-volume checks, and can overwrite the stick's own export without a word,
-which is less safe than the crate writing the stick. The untested part is
-FAT from Linux (*Risks (cycle 4)*, 4), and (b) would leave it to a file
-copy instead.
-
-#### 5. A folder that holds another writer's export
-
-- **(a) As the crate**: another library's rbxport export refused
-  (upstream's conflict); a rekordbox export, or this library's from
-  elsewhere, reconciled: its playlists kept, its byte-equal tracks adopted,
-  disagreeing libraries refused. The dry run names the kind of folder and
-  what it keeps; the read-back checks the kept playlists.
-- (b) Refuse any folder holding a library without this library's rbxport
-  manifest (a rekordbox export, an export with no manifest, another
-  library's) before anything is written; an empty folder and this
-  library's own export taken. **Departure** (stricter).
-
-Recommendation: **(a)**. Mirror. Upstream refuses the cases it cannot
-reconcile and tests the rest (`rekordbox_stick.rs`,
-`stick_only_playlists.rs`); the residual risk (*Risks (cycle 4)*, 3) is
-the stick's own export, not the library or its audio, and (b) would send
-the user to rekordbox or a hand copy instead.
-
-#### 6. Where each track's audio is read from
-
-- **(a) As the app** (`source_audio`, `commands.rs:2711`): the stored
-  `FolderPath`, else the first alternate that is a file; a track whose
-  file is not there is missing (listed by the dry run, refused or skipped
-  by the write per `skip_missing`; a usable copy already on the folder is
-  kept, as the crate keeps it). The path map only names the local path in
-  the missing list. With **decision 11 of `more-edits.md`** carried over: a
-  stored path that is not absolute here is missing, never read from the
-  working directory (a **departure** the operator already took for Reload
-  Tag; without it, (a) would read such a path relative to the working
-  directory, as the app would).
-- (b) The path map's local path when the map covers the stored path, so a
-  library read on another machine exports where its music is.
-  **Departure**: the app reads the stored path.
-- (c) As (a), and the whole call refused when any track is missing.
-  **Departure**: the app's preflight offers to go on.
-
-Recommendation: **(a)**. Mirror, as decision 5 of `more-edits.md` did for
-Reload Tag. The cost is said plainly: where the library's paths do not
-resolve, nothing is exported; (b) is the departure that would change that.
-
-#### 7. What a folder gets besides the library
-
-- **(a) As the app with its default preferences**: on a folder with no
-  `DEVSETTING.DAT`, one built as `device_settings::dev_defaults` builds it
-  from the DJ System defaults (3Band, Center, Half, Classic;
-  `rbl_devices::settings::DevSetting`); the `exportLibrary.db` menu rows
-  the reference ones (the default, the same as none); My Settings as the
-  crate copies them (this machine's rekordbox settings folder, when there
-  is one); nothing from Import's settings (no Import here). No option to
-  change them in this cycle.
-- (b) (a), with the four DJ System choices as options (and rb flags), as
-  the app's preferences pane offers them.
-- (c) The crate alone: no `DEVSETTING.DAT`. **Departure**: the app gives a
-  fresh stick one.
-
-Recommendation: **(a)**. Mirror of what the app writes when its
-preferences are left alone; (b) is a later addition, not a departure.
-
-#### 8. Formats, and upstream's preparation cache
-
-- **(a) The app's defaults**: both libraries, analysis, artwork; audio
-  copied as it is; no Maximum CDJ compatibility, no XDJ-R1, no Verify all
-  files (the app's Export Playlist never passes it). A preparation cache
-  in the call's private temp folder, removed when the call returns: the
-  app's code path, cold each time. **Small departure**: the app keeps its
-  cache between runs in its own folder, up to 8 GiB; without conversion
-  it holds only source hashes and probes, so a run here hashes and probes
-  again where the app would look up, and the stick gets the same bytes.
-- (b) (a) and Maximum CDJ compatibility (WAV, AIFF or MP3), converted in
-  the stage, the cache still per call (every changed track converted
-  again).
-- (c) (b) and XDJ-R1 support.
-
-Recommendation: **(a)**. Conversion and XDJ-R1 are the app's options, off
-by default, not departures; the per-call cache is the one marked
-difference. No cache at all would be a larger departure: the crate's
-preparation pass (`lib.rs:1355`) runs only with one.
-
-#### 9. Which programs refuse a write to the folder
-
-- (a) The SDK's tier 2 as it is: rekordbox, its agent and rbxport refuse,
-  `override_write_checks` lifts it. **Departure** (stricter checks, and an
-  override the app does not have).
-- **(b) As the app**: only the rekordbox app refuses, "Quit rekordbox
-  before syncing this USB.", checked at the start and again before the
-  call (`commands.rs:2211`, `:2572`), and nothing lifts it. Its agent
-  changes no file on a stick (`usb-export-pipeline.md`, *rekordbox-running
-  checks*); a second rbxport writer meets the folder's lock
-  (`folder_busy`).
-- (c) As (b), with the override (`--force`). **Departure**: an override the
-  app does not have.
-
-Recommendation: **(b)**. Mirror. The source is a private copy, so no
-program can change what is read; what rekordbox would rewrite is the
-folder, which (b) refuses as the app does.
-
-#### 10. Recovering an interrupted export
-
-- **(a) As the app**: only an export recovers (`rbl_export::recover`
-  before the selection, as `for_stick` does, and the crate's own first
-  step); the reads, the dry run and read-only mode report a pending
-  journal and stop, as the app's "This USB needs recovery. Sync it before
-  browsing or ejecting it."
-- (b) (a) and a call of its own, `recover_folder`, with `rb usb recover`.
-  **Departure**: the app has no recovery without an export.
-
-Recommendation: **(a)**. Mirror. An export with the same request settles
-the folder and reads it back; a separate recovery would add a write the
-app does not have.
+Decisions 2 to 10 were the operator's, recorded 2026-12-09 and 2026-12-10
+with the options they were chosen from in *Decisions recorded*
+(*Operator, cycle 4*), each as the plan recommended and each the mirror
+of rbxport's app: the app's whole selection (2); Export Playlist, Folder
+and Track, SYNC later (3); any folder, a mounted stick included, no eject
+(4); another writer's export as the crate takes it (5); the stored path
+(6); the app's default stick settings (7); the app's default formats (8);
+only the rekordbox app refuses, nothing lifts it (9); recovery only
+through an export (10). Two **marked departures** stand: decision 11 of
+`more-edits.md` carried into 6 (a stored path not absolute here is
+missing), and the per-call preparation cache of 8.
 
 ### Slices (cycle 4)
 
@@ -1461,11 +1302,30 @@ R9 can start on S17's merge commit while S18 is built.
 
 ## Decisions recorded
 
-### Operator (2026-12-09)
+### Operator, the survey (2026-12-09)
 
 | # | Question | Decision |
 |---|---|---|
 | 1 | Take export, and when | **(a) After cues**: cycle 3 is cues as planned (`more-edits.md`, *Cycle 3 (planned): cues*); USB export to a folder (E1) becomes cycle 4. Not taken: (b) before cues; (c) not now. Decisions 2 to 9 stay open until cycle 4 is planned; 5(b) and 6(b), as recommended, are marked departures from rbxport's app and go to the operator as such. |
+
+### Operator, cycle 4 (2026-12-09 and 2026-12-10)
+
+Decisions 2 to 10, each as the plan recommended and each the mirror of
+rbxport's app. Two parts are **marked departures**, by the operator's
+choice: decision 11 of `more-edits.md` carried into 6, and the per-call
+cache of 8.
+
+| # | Question | Decision |
+|---|---|---|
+| 2 | How much of the app's selection the SDK mirrors | **(a) All of it for the commands taken**: `ExportSelection`, `held_on_stick`, `for_stick`, `track_export_selection` and the missing preflight (`src-tauri/src/commands.rs`), their sources named and re-read at each upstream bump. Not taken: (b) only `from_playlists_and_tracks`, the held playlists left as the folder has them (a departure: the app's Export Playlist refreshes them); (c) upstream's types public and the caller building them (rb holding the mirror). |
+| 3 | Which of the app's export commands | **(a) Export Playlist, Export Folder and Export Track** (additive, `keep_unlisted`); SYNC in a later cycle. Not taken: (b) these and SYNC (`rb usb sync`) now; (c) SYNC only. None departs. |
+| 4 | Where rb writes | **(a) Any folder, a mounted stick included**, with the app's guards: the volume's identity captured and checked through the run, the root spelling from the volume's file system as the app picks it; no eject. Not taken: (b) a folder only, a volume's mount point refused (a departure, stricter); (c) a listed volume only, with eject. |
+| 5 | A folder that holds another writer's export | **(a) As the crate**: another library's rbxport export refused (upstream's conflict); a rekordbox export, or this library's from elsewhere, reconciled (its playlists kept, its byte-equal tracks adopted, disagreeing libraries refused); the dry run names the kind of folder, the read-back checks the kept playlists. Not taken: (b) any folder without this library's rbxport manifest refused before anything is written (a departure, stricter). |
+| 6 | Where each track's audio is read from | **(a) As the app** (`source_audio`): the stored `FolderPath`, else the first alternate that is a file; a missing track listed by the dry run and refused or skipped per `skip_missing`; the path map only names the local path. With **decision 11 of `more-edits.md` carried over, a marked departure already taken for Reload Tag**: a stored path that is not absolute here is missing, never read from the working directory. Not taken: (b) the path map's local path (a departure); (c) the whole call refused when any track is missing (a departure). |
+| 7 | What a folder gets besides the library | **(a) As the app with its default preferences**: a `DEVSETTING.DAT` from the DJ System defaults (3Band, Center, Half, Classic) on a folder with none; the reference menu rows; My Settings as the crate copies them; no options this cycle. Not taken: (b) the four DJ System choices as options (an addition, not a departure); (c) the crate alone, no `DEVSETTING.DAT` (a departure). |
+| 8 | Formats, and upstream's preparation cache | **(a) The app's defaults**: both libraries, analysis, artwork; audio copied as it is; no Maximum CDJ compatibility, no XDJ-R1, no Verify all files. A preparation cache in the call's private temp folder, removed when the call returns: **a marked small departure**, since the app keeps its cache between runs (up to 8 GiB); the stick gets the same bytes. Not taken: (b) with Maximum CDJ compatibility; (c) with XDJ-R1 as well. |
+| 9 | Which programs refuse a write to the folder | **(b) As the app**: only the rekordbox app refuses ("Quit rekordbox before syncing this USB."), checked at the start and again before the call, and nothing lifts it; rb's `usb export` takes no `--force`. Not taken: (a) the SDK's tier 2 with its override (a departure: stricter, and an override the app lacks); (c) (b) with an override (a departure). |
+| 10 | Recovering an interrupted export | **(a) As the app**: only an export recovers; the reads, the dry run and read-only mode report a pending journal and stop. Not taken: (b) a call of its own and `rb usb recover` (a departure). |
 
 ## Not covered
 
