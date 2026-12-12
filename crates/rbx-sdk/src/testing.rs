@@ -24,6 +24,8 @@ mod images;
 mod library;
 #[cfg(feature = "rekordbox")]
 mod tagged;
+#[cfg(feature = "rekordbox")]
+mod usb;
 
 #[cfg(feature = "rekordbox")]
 pub use images::{jpeg_image, png_image};
@@ -34,6 +36,8 @@ pub use library::{
 };
 #[cfg(feature = "rekordbox")]
 pub use tagged::{tag_with_lofty, tiny_jpeg, tiny_png};
+#[cfg(feature = "rekordbox")]
+pub use usb::{usb_export_inputs, with_free_space, UsbExportInputs};
 
 /// Runs `f` with the SDK's process check (the write checks' second tier)
 /// answering `apps` on this thread, instead of reading the process list:

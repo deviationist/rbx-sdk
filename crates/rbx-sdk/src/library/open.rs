@@ -26,7 +26,7 @@ pub(super) struct Opened {
 }
 
 /// Runs an upstream call; a panic in it becomes [`LibraryError::Internal`].
-pub(super) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, LibraryError> {
+pub(crate) fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, LibraryError> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
         let detail = payload
             .downcast_ref::<&str>()

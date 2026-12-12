@@ -28,7 +28,7 @@ use crate::error::LibraryError;
 const SIDECAR_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// The folder a `master.db` sits in: its parent, or `.` for a bare name.
-pub(super) fn folder_of(master_db: &Path) -> PathBuf {
+pub(crate) fn folder_of(master_db: &Path) -> PathBuf {
     match master_db.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),

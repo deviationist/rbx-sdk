@@ -22,6 +22,12 @@ rekordbox = [
     "dep:sysinfo",
     "dep:image",
     "dep:libc",
+    "dep:rbl-core",
+    "dep:rbl-export",
+    "dep:rbl-pdb",
+    "dep:rbl-onelibrary",
+    "dep:rbl-devices",
+    "dep:fs2",
 ]
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
@@ -41,6 +47,16 @@ rbl-db = { workspace = true, optional = true }
 rbl-index = { workspace = true, optional = true }
 # The analysis files an add writes (already in the tree through rbl-db).
 rbl-anlz = { workspace = true, optional = true }
+# USB export to a folder (`docs/usb-export.md`): upstream's export pipeline
+# and its preview, the two libraries it writes (`export.pdb`,
+# `exportLibrary.db`) and their readers, and the stick settings
+# (`DEVSETTING.DAT`) the app gives a folder with none. `rbl-core` (already
+# in the tree through rbl-db) for the folder's non-waiting lease.
+rbl-core = { workspace = true, optional = true }
+rbl-export = { workspace = true, optional = true }
+rbl-pdb = { workspace = true, optional = true }
+rbl-onelibrary = { workspace = true, optional = true }
+rbl-devices = { workspace = true, optional = true }
 # NFC for the duplicate and spelling checks of an add (already in the tree).
 unicode-normalization = { workspace = true, optional = true }
 lofty = { workspace = true, optional = true }
@@ -55,6 +71,10 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"], o
 # gains no package; the version follows `rbl-db`'s (a bump that moves
 # upstream's shows two in `cargo tree -d`).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+# The folder's free space for the export preview (`fs2::available_space`, as
+# upstream's export checks it): upstream's own line in `rbl-core`'s
+# manifest, so the tree gains no package.
+fs2 = { version = "0.4", optional = true }
 
 # The artwork image check opens the image without blocking (`O_NONBLOCK`),
 # so a FIFO in its place never blocks it. Already in the tree through

@@ -67,8 +67,10 @@ mod lookup;
 mod model;
 mod my_tags;
 mod open;
+pub(crate) use in_use::folder_of;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use open::{detect_installed, refuse_installed};
+pub(crate) use open::refuse_installed;
+pub(crate) use open::{detect_installed, guard};
 mod paths;
 mod playlists;
 mod query;

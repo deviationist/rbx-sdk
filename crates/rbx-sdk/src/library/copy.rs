@@ -33,11 +33,14 @@ use crate::version::LIBRARY_SCHEMA_VERSION;
 /// removed. `Debug` is written by hand: upstream's derived one prints the
 /// database passphrase.
 pub struct LibraryCopy {
-    pub(super) db: rbl_db::Library,
-    pub(super) index: rbl_index::Library,
-    pub(super) options: LibraryOptions,
+    pub(crate) db: rbl_db::Library,
+    pub(crate) index: rbl_index::Library,
+    pub(crate) options: LibraryOptions,
     /// The path given.
     pub(super) source: String,
+    /// The path given, as given: the USB export's share folder and folder
+    /// guard are beside it (`usb`).
+    pub(crate) source_path: PathBuf,
     /// `djmdContent.Analysed` as stored, by track id: the index keeps only
     /// whether it is non-zero, and the analysis lock is a bit in it.
     pub(super) analysed_raw: HashMap<u64, i64>,
@@ -103,6 +106,7 @@ impl LibraryCopy {
             index,
             options: options.clone(),
             source: source.display().to_string(),
+            source_path: source.to_path_buf(),
             analysed_raw,
             unaddressable,
             playlist_tree: OnceLock::new(),

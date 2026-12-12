@@ -1,0 +1,425 @@
+{
+  "usb": {
+    "preview": {
+      "up_to_date": {
+        "counts": {
+          "tracks_adopted": 0,
+          "tracks_changed": 0,
+          "tracks_kept": 4,
+          "tracks_missing": 0,
+          "tracks_new": 0,
+          "tracks_removed": 0
+        },
+        "folder": {
+          "path": "/work/usb",
+          "state": "export",
+          "this_library": true,
+          "writer": "rbxport"
+        },
+        "missing": [],
+        "refusal": null,
+        "schema_version": 1,
+        "selection": {
+          "loose": [],
+          "playlists": [
+            {
+              "entries": 4,
+              "folder": false,
+              "id": "900005",
+              "name": "Peak",
+              "origin": "asked",
+              "path": "Peak"
+            }
+          ],
+          "tracks": 4
+        },
+        "space": {
+          "approximate": false,
+          "available_bytes": 58000000000,
+          "copy_bytes": 0,
+          "enough_space": true,
+          "freed_bytes": 0,
+          "net_additional_bytes": 0,
+          "peak_bytes": 0,
+          "reuse_bytes": 30500000,
+          "unknown_size": false
+        },
+        "verdict": "up_to_date"
+      },
+      "would_export": {
+        "counts": {
+          "tracks_adopted": 1,
+          "tracks_changed": 1,
+          "tracks_kept": 3,
+          "tracks_missing": 1,
+          "tracks_new": 4,
+          "tracks_removed": 2
+        },
+        "folder": {
+          "path": "/work/usb",
+          "state": "export",
+          "this_library": true,
+          "writer": "rbxport"
+        },
+        "missing": [
+          {
+            "id": "10011",
+            "local_path": "/srv/music/Juliet/windows-track.wav",
+            "path": "C:\\Music\\Juliet\\windows-track.wav",
+            "playlists": [
+              {
+                "id": "900002",
+                "path": "Sets / Warm-up"
+              }
+            ],
+            "title": "Windows Track"
+          }
+        ],
+        "refusal": null,
+        "schema_version": 1,
+        "selection": {
+          "loose": [
+            {
+              "id": "10008",
+              "origin": "held",
+              "title": "Slow Burn"
+            },
+            {
+              "id": "10009",
+              "origin": "asked",
+              "title": "Mid Tempo"
+            }
+          ],
+          "playlists": [
+            {
+              "entries": 0,
+              "folder": true,
+              "id": "900001",
+              "name": "Sets",
+              "origin": "asked",
+              "path": "Sets"
+            },
+            {
+              "entries": 3,
+              "folder": false,
+              "id": "900002",
+              "name": "Warm-up",
+              "origin": "asked",
+              "path": "Sets / Warm-up"
+            },
+            {
+              "entries": 4,
+              "folder": false,
+              "id": "900005",
+              "name": "Peak",
+              "origin": "held",
+              "path": "Peak"
+            },
+            {
+              "entries": 2,
+              "folder": false,
+              "id": null,
+              "name": "Player set",
+              "origin": "kept",
+              "path": "Player set"
+            }
+          ],
+          "tracks": 9
+        },
+        "space": {
+          "approximate": true,
+          "available_bytes": 58000000000,
+          "copy_bytes": 41000000,
+          "enough_space": true,
+          "freed_bytes": 12000000,
+          "net_additional_bytes": 29700000,
+          "peak_bytes": 44200000,
+          "reuse_bytes": 30500000,
+          "unknown_size": false
+        },
+        "verdict": "would_export"
+      },
+      "would_recover_first": {
+        "counts": null,
+        "folder": {
+          "path": "/work/usb",
+          "state": "recovery_pending",
+          "this_library": true,
+          "writer": "rbxport"
+        },
+        "missing": [
+          {
+            "id": "10011",
+            "local_path": "/srv/music/Juliet/windows-track.wav",
+            "path": "C:\\Music\\Juliet\\windows-track.wav",
+            "playlists": [
+              {
+                "id": "900002",
+                "path": "Sets / Warm-up"
+              }
+            ],
+            "title": "Windows Track"
+          }
+        ],
+        "refusal": null,
+        "schema_version": 1,
+        "selection": {
+          "loose": [
+            {
+              "id": "10008",
+              "origin": "held",
+              "title": "Slow Burn"
+            },
+            {
+              "id": "10009",
+              "origin": "asked",
+              "title": "Mid Tempo"
+            }
+          ],
+          "playlists": [
+            {
+              "entries": 0,
+              "folder": true,
+              "id": "900001",
+              "name": "Sets",
+              "origin": "asked",
+              "path": "Sets"
+            },
+            {
+              "entries": 3,
+              "folder": false,
+              "id": "900002",
+              "name": "Warm-up",
+              "origin": "asked",
+              "path": "Sets / Warm-up"
+            },
+            {
+              "entries": 4,
+              "folder": false,
+              "id": "900005",
+              "name": "Peak",
+              "origin": "held",
+              "path": "Peak"
+            },
+            {
+              "entries": 2,
+              "folder": false,
+              "id": null,
+              "name": "Player set",
+              "origin": "kept",
+              "path": "Player set"
+            }
+          ],
+          "tracks": 9
+        },
+        "space": null,
+        "verdict": "would_recover_first"
+      },
+      "would_refuse_conflict": {
+        "counts": null,
+        "folder": {
+          "path": "/work/usb",
+          "state": "export",
+          "this_library": false,
+          "writer": "rbxport"
+        },
+        "missing": [],
+        "refusal": {
+          "message": "This USB belongs to a different or older unverified master library. Import its contents in rekordbox before changing its ownership.",
+          "reason": "conflict"
+        },
+        "schema_version": 1,
+        "selection": {
+          "loose": [],
+          "playlists": [],
+          "tracks": 0
+        },
+        "space": null,
+        "verdict": "would_refuse"
+      },
+      "would_refuse_folder_busy": {
+        "counts": null,
+        "folder": {
+          "path": "/work/usb",
+          "state": "busy",
+          "this_library": null,
+          "writer": null
+        },
+        "missing": [],
+        "refusal": {
+          "message": "/work/usb is being written by another program (it holds the folder's write lock): try again when it is done",
+          "reason": "folder_busy"
+        },
+        "schema_version": 1,
+        "selection": {
+          "loose": [],
+          "playlists": [],
+          "tracks": 0
+        },
+        "space": null,
+        "verdict": "would_refuse"
+      },
+      "would_refuse_no_space": {
+        "counts": {
+          "tracks_adopted": 1,
+          "tracks_changed": 1,
+          "tracks_kept": 3,
+          "tracks_missing": 1,
+          "tracks_new": 4,
+          "tracks_removed": 2
+        },
+        "folder": {
+          "path": "/work/usb",
+          "state": "export",
+          "this_library": true,
+          "writer": "rbxport"
+        },
+        "missing": [
+          {
+            "id": "10011",
+            "local_path": "/srv/music/Juliet/windows-track.wav",
+            "path": "C:\\Music\\Juliet\\windows-track.wav",
+            "playlists": [
+              {
+                "id": "900002",
+                "path": "Sets / Warm-up"
+              }
+            ],
+            "title": "Windows Track"
+          }
+        ],
+        "refusal": {
+          "message": "Not enough temporary space to sync safely: approximately 44200000 bytes required while the previous library is retained",
+          "reason": "no_space"
+        },
+        "schema_version": 1,
+        "selection": {
+          "loose": [
+            {
+              "id": "10008",
+              "origin": "held",
+              "title": "Slow Burn"
+            },
+            {
+              "id": "10009",
+              "origin": "asked",
+              "title": "Mid Tempo"
+            }
+          ],
+          "playlists": [
+            {
+              "entries": 0,
+              "folder": true,
+              "id": "900001",
+              "name": "Sets",
+              "origin": "asked",
+              "path": "Sets"
+            },
+            {
+              "entries": 3,
+              "folder": false,
+              "id": "900002",
+              "name": "Warm-up",
+              "origin": "asked",
+              "path": "Sets / Warm-up"
+            },
+            {
+              "entries": 4,
+              "folder": false,
+              "id": "900005",
+              "name": "Peak",
+              "origin": "held",
+              "path": "Peak"
+            },
+            {
+              "entries": 2,
+              "folder": false,
+              "id": null,
+              "name": "Player set",
+              "origin": "kept",
+              "path": "Player set"
+            }
+          ],
+          "tracks": 9
+        },
+        "space": {
+          "approximate": true,
+          "available_bytes": 1000,
+          "copy_bytes": 41000000,
+          "enough_space": false,
+          "freed_bytes": 12000000,
+          "net_additional_bytes": 29700000,
+          "peak_bytes": 44200000,
+          "reuse_bytes": 30500000,
+          "unknown_size": false
+        },
+        "verdict": "would_refuse"
+      },
+      "would_refuse_not_found": {
+        "counts": null,
+        "folder": {
+          "path": "/work/usb",
+          "state": null,
+          "this_library": null,
+          "writer": null
+        },
+        "missing": [],
+        "refusal": {
+          "message": "/work/usb does not exist: there is no folder to export to",
+          "reason": "not_found"
+        },
+        "schema_version": 1,
+        "selection": {
+          "loose": [],
+          "playlists": [],
+          "tracks": 0
+        },
+        "space": null,
+        "verdict": "would_refuse"
+      },
+      "would_refuse_unknown_playlist": {
+        "counts": null,
+        "folder": {
+          "path": "/work/usb",
+          "state": "empty",
+          "this_library": null,
+          "writer": null
+        },
+        "missing": [],
+        "refusal": {
+          "message": "That playlist is not in the library: no playlist or folder has the id 424242.",
+          "reason": "not_found"
+        },
+        "schema_version": 1,
+        "selection": {
+          "loose": [],
+          "playlists": [],
+          "tracks": 0
+        },
+        "space": null,
+        "verdict": "would_refuse"
+      }
+    },
+    "refusal_reasons": [
+      "read_only_mode",
+      "app_running",
+      "not_found",
+      "target_unsafe",
+      "folder_busy",
+      "missing_audio",
+      "nothing_to_export",
+      "no_space",
+      "conflict"
+    ],
+    "request": {
+      "mode": "add",
+      "playlists": [
+        "900002",
+        "900001"
+      ],
+      "tracks": [
+        "10009"
+      ]
+    }
+  }
+}
