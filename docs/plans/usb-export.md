@@ -9,6 +9,9 @@ cues cycle, and kept as its reference; where the deeper reading for cycle
 says so. Cycle 4 is export to a folder (E1), for SDK `0.14.0` and rb-cli
 `0.16.0`. Base branch: `main`. Slug: `usb-export`. The plan is written as
 decided; each place a decision settles is marked with its number.
+Decision 6 was corrected on 2026-12-12 (*Decisions recorded*): missing
+audio is skipped and reported, as the app's Export Playlist and Track do,
+with no refusal and no `skip_missing` option.
 
 Upstream is read at the pinned tag, `v1.11.0`; every upstream `file:line`
 below is there. `lib.rs` alone means `crates/rbl-export/src/lib.rs`, and
@@ -577,7 +580,7 @@ these files):
 | `held_on_stick` `:1339`, `playlist_export_selection` `:1360` | Export Playlist and Export Folder: the playlists the stick's manifest holds from this library (a manifest with this `DBID`, or an older one with none whose rekordbox record names this library) and still in it, then the chosen one; `keep_unlisted`; the record's `automatic` carried | mirrored, with several playlists in one call (*Chosen for cycle 4*) |
 | `track_export_selection` `:1698` | Export Track: the held playlists, the manifest's loose tracks and the new ones, in no playlist; `keep_unlisted` | mirrored |
 | `for_stick` `:2064` | adds the manifest's loose tracks to a playlist export unless "Delete music not in any playlist" is on (off by default, `src/lib/preferences.ts:434`); recovers first (decision 10) | mirrored, with that preference at its default (*Chosen for cycle 4*) |
-| `missing_export_files` `:1482` | the preflight: each selected track whose audio is not a file, with the selected playlists that hold it (folder breadcrumbs) | mirrored as the preview's `missing` |
+| `missing_export_files` `:1482` | the Sync Manager's preflight only (`validate_export_files` `:1465`, on the ticked playlists): each selected track whose audio is not a file, with the selected playlists that hold it (folder breadcrumbs). Export Playlist and Export Track run no check: the crate skips missing audio and reports it as skipped | mirrored as the preview's `missing`, over the whole built selection: information the dry run shows beforehand, never a refusal (decision 6, corrected 2026-12-12). The write skips and reports, as the app's Export Playlist and Track do |
 | `reserve_export` `:2210`, `write_export` `:2555` | rekordbox (the app) running refuses, twice; not a directory refuses; the volume's identity captured and passed as `expected_volume`; the root spelling from the volume's file system (`rbl_devices::list`, `ExportRoot::for_file_system`); the settings files; the options (`sync: Some`, `keep_unlisted`, the cache, no overrides); `report.verified` false is an error | mirrored (decisions 4, 7, 8, 9) |
 | `sync_error` `:2455`, `disconnected_during_export` `:2344`, `MEDIA_FAILED` `:2496` | a full stick, a drive error and a pulled stick in the app's words | the same words in the SDK's `failed` messages |
 
@@ -640,7 +643,6 @@ pub struct ExportToFolderOptions {
     pub access: AccessMode,       // default ReadOnly
     pub passphrase: Option<String>,
     pub path_map: Option<PathMap>, // names each missing track's local path; never read from (decision 6)
-    pub skip_missing: bool,       // the preflight's "Keep available copies and sync"; default false
 }
 ```
 
@@ -710,15 +712,14 @@ playlists that hold it).
 
 | `status` | Fields |
 |---|---|
-| `exported` | `schema_version`, `folder`, `mode`, `recovered` (a pending journal was finished or rolled back first), `up_to_date` (nothing written: the crate's own check), `tracks`, `playlists`, `tracks_added`, `tracks_updated`, `reused`, `in_place` (library files already on the folder, pointed at), `removed`, `playlists_added`, `playlists_removed`, `bytes_copied`, `analysis_files`, `artwork_files`, `skipped` (missing audio, with `skip_missing`), `failed_tracks` (audio that could not be read or copied: the crate's `failed`), `warnings` (upstream's `ExportWarning`s: `source-unavailable` and the rest), `read_back` (what the read-back checked), `elapsed_ms` |
-| `refused` | `schema_version`, `folder`, `reason`, `message`, `recovered`, `missing` (with `missing_audio`) |
+| `exported` | `schema_version`, `folder`, `mode`, `recovered` (a pending journal was finished or rolled back first), `up_to_date` (nothing written: the crate's own check), `tracks`, `playlists`, `tracks_added`, `tracks_updated`, `reused`, `in_place` (library files already on the folder, pointed at), `removed`, `playlists_added`, `playlists_removed`, `bytes_copied`, `analysis_files`, `artwork_files`, `skipped` (missing audio, skipped and reported as the app's Export Playlist and Track do: decision 6, corrected 2026-12-12), `failed_tracks` (audio that could not be read or copied: the crate's `failed`), `warnings` (upstream's `ExportWarning`s: `source-unavailable` and the rest), `read_back` (what the read-back checked), `elapsed_ms` |
+| `refused` | `schema_version`, `folder`, `reason`, `message`, `recovered` |
 | `cancelled` | `schema_version`, `folder`, `recovered`, `recovery_pending` (false unless the crate's mapping hid a failed publication, *What the deeper reading changed*, 5), `folder_changed` (what is new on the folder: the crate's empty folders and its lock file on a folder that had none) |
 | `failed` | `schema_version`, `folder`, `error` (`kind`, `message` in the app's words where it has some), `folder_changed`, `recovery_pending`, `previous_restored` (upstream's `PreviousLibraryRestored`: the new generation failed its check and the old one is back), `read_back` (when the failure is the SDK's read-back) |
 
 `reason`: `read_only_mode`, `app_running`, `not_found` (the folder, a
 playlist, a track), `target_unsafe` (*What the SDK refuses first*),
-`folder_busy`, `missing_audio` (missing tracks without `skip_missing`:
-the preflight answered Cancel), `nothing_to_export`, `no_space`
+`folder_busy`, `nothing_to_export`, `no_space`
 (upstream's "Not enough temporary space to sync safely", `lib.rs:1333`),
 `conflict` (every other `ExportError::Conflict` the crate gives before it
 writes, with upstream's message: another library's export, `snapshot.rs:301`;
@@ -794,9 +795,14 @@ follows*, for a folder:
    10), then the selection is built (*The app's export*), with the
    folder's manifest for the held playlists and loose tracks. What must
    exist: each playlist and track id in the library (`not_found`, as the
-   app's "That playlist is not in the library."). Each selected track's
-   audio is checked (decision 6): missing ones and no `skip_missing`:
-   `missing_audio`, listing them, nothing written beyond step 5's recovery.
+   app's "That playlist is not in the library."). Missing audio refuses
+   nothing (decision 6, corrected 2026-12-12): the crate skips each such
+   track and the outcome lists it, as the app's Export Playlist and Track
+   do. **Firm requirement:** a track whose stored path is not absolute here
+   (decision 11 carried over) never reaches `export_cancellable` with that
+   path, which upstream would read from the working directory; how the
+   write keeps it from upstream (left out and reported skipped, or handed
+   over unreadable) is S17's to choose and to pin with a test.
 6. **The preview**: `plan::preview` with the write's own options. Its
    conflicts are `refused` with upstream's message, before the crate has
    made a folder or a lock file; its space against the folder's free space
@@ -950,7 +956,7 @@ with the selection, not that a player takes them (*Risks (cycle 4)*, 1).
 | The input | The app | The SDK | The crate would |
 |---|---|---|---|
 | A folder that does not exist | refuses ("That device is no longer connected.") | `not_found` | make it (`create_dir_all`) |
-| A folder that is a link, or whose path has one | sends mount points only | `target_unsafe` | follow it |
+| A folder that is a link (a link higher up the path is resolved for the library checks) | sends mount points only | `target_unsafe` | follow it |
 | A folder inside the library's folder or the installed library's, or holding either | sends mount points only | `target_unsafe` | write beside the library |
 | A track id that is not a live track | sends tracks it shows | `not_found` | — (the app's selection leaves it off without a word) |
 | A history playlist's id | not in the tree it exports from | `not_found` | — |
@@ -970,7 +976,6 @@ rb usb show   [OPTIONS] <FOLDER>                                 what the folder
 rb usb export [OPTIONS] <FOLDER> (--playlist <ID>... | --track <ID>...)
       --playlist <ID>    a playlist or folder (rb library playlists lists the ids); repeat for more
       --track <ID>       a track in no playlist (the app's Export Track); repeat for more
-      --skip-missing     export the rest when tracks are missing (the app's "Keep available copies and sync")
       --db <PATH>, --path-map <FROM=TO>, --json
       --dry-run, --read-only
 rb usb show options: --db <PATH> (to say whether the export is this library's), --verify, --json
@@ -994,7 +999,7 @@ rb usb show options: --db <PATH> (to say whether the export is this library's), 
     playlists: Warm-up (asked), Peak (held: re-exported from the library), Player set (kept: not from this library)
     tracks: 14 new, 2 changed, 30 kept, 3 removed, 2 missing
     space: 1.4 GB to copy, 210 MB freed; needs up to 1.7 GB free, 58 GB free
-    missing (skipped with --skip-missing; without it nothing is written):
+    missing (skipped and listed after the export, as the app's Export Playlist does):
       10023  Night Drive  /Music/Sets/night.flac  (here: /srv/music/Sets/night.flac)  in Sets / Warm-up
   ```
 
@@ -1018,19 +1023,23 @@ rb usb show options: --db <PATH> (to say whether the export is this library's), 
   `rb usb show` says so meanwhile.
 - **Text after**: `/work/usb: exported 3 playlists, 37 tracks (12 copied,
   25 already there, 2 removed), 1.2 GB in 2:41; read back`; `/work/usb: up
-  to date, nothing written`; then each skipped, failed or warned track on
-  stderr. `cancelled: nothing published; the folder keeps its previous
-  export`. JSON: one line, the SDK's `ExportOutcome`.
+  to date, nothing written`; then each skipped (missing audio), failed or
+  warned track on stderr, the skipped ones as a list with each track's id,
+  title and path (decision 6, corrected 2026-12-12). `cancelled: nothing
+  published; the folder keeps its previous export`. JSON: one line, the
+  SDK's `ExportOutcome`.
 - **No `--force`, no question** (decision 9): the one program check is
-  rekordbox, which nothing lifts, as in the app. The preflight's question is `--skip-missing` instead, so rb still asks
-  nothing without `-i` or `--force` (README, *Interactive use*).
+  rekordbox, which nothing lifts, as in the app. Missing audio asks
+  nothing either: it is skipped and listed, as the app's Export Playlist
+  and Track do (decision 6, corrected 2026-12-12), so rb asks nothing
+  without `-i` or `--force` (README, *Interactive use*).
 - **Read-only mode**: `rb usb export` without `--dry-run` is exit 2 before
   anything is opened, naming every lock, as every write. rb's write-surface
   allowlist gains `export_to_folder`, run only with a `WriteGrant`.
 
 | Exit | `usb show` | `usb export` | `usb export --dry-run` |
 |---|---|---|---|
-| 0 | read, with an export or empty | exported, or up to date; every selected track on the folder but those `--skip-missing` let go | would export, or up to date |
+| 0 | read, with an export or empty | exported, or up to date; every selected track on the folder but the skipped ones (missing audio, listed) | would export, or up to date |
 | 1 | busy, needs recovery, unreadable; `--verify` not `ok` | refused (any reason), cancelled, failed; exported with a track failed (the rest exported, listed) | would refuse; needs recovery first |
 | 2 | usage | usage: no `--playlist` and no `--track`, a path-like id, a malformed `--path-map`, no library given; a config error; read-only mode | usage |
 
@@ -1056,7 +1065,7 @@ before it exports.
 | Fixtures | a fixture library from upstream's builder (`testing`), with tracks added by `add_track` from generated audio (real analysis files), a playlist tree with a folder, a nested empty folder and an intelligent playlist, My Tags, hot and memory cues (`edit_cue`), and a track whose `FolderPath` is gone but whose `OrgFolderPath` is a file; a second library with another `DBID` |
 | The selection | the app's cases (`src-tauri/tests/commands.rs` and `commands.rs`'s own tests): a folder brings every playlist under it, its empty folders and its ancestors; the tree's order; an intelligent playlist as its rule admits; a track in two playlists built once; Export Track's loose tracks; `held_on_stick`'s older-record case (`:5821`); each `SourceTrack` field against the index and `track_extras` |
 | The preview | an empty folder, the same request again after an export (`up_to_date`), a held playlist with a track taken out (`tracks_removed`), a missing source, a pending journal (`would_recover_first`), another library's export (`would_refuse`, upstream's message); no inotify event in the folder or the library |
-| The write | a first export read back; the same again (`up_to_date`, nothing written); a second playlist (the first re-exported); Export Track; a track taken out of a held playlist (its audio removed); `skip_missing` off and on; a folder holding a library file (pointed at, not copied) |
+| The write | a first export read back; the same again (`up_to_date`, nothing written); a second playlist (the first re-exported); Export Track; a track taken out of a held playlist (its audio removed); missing audio skipped and reported, and a track whose stored path is not absolute here never handed to upstream with it; a folder holding a library file (pointed at, not copied) |
 | Refusals | each row of *What the SDK refuses first*, each with the folder's listing and the library's SHA-256 unchanged and no folder or lock file made; `folder_busy` with a lease held by the test; `app_running` through the process stand-in; `no_space` with a stand-in for free space; every `conflict` reached through the preview, with nothing made |
 | Another writer | a "rekordbox stick" made as upstream makes one (`rekordbox_stick.rs`: an export, its manifest removed): adopted tracks, its playlists kept, the read-back's kept-playlist check; another library's rbxport export refused; two libraries that disagree refused |
 | Cancel | `cancelled` returning true after the first `copying` event: `cancelled`, no stage left, the folder as before (on a fresh folder, the crate's empty folders and lock file only) |
@@ -1065,7 +1074,7 @@ before it exports.
 | Upstream pins | the crate takes `cues: None`, `sync: None`, the overrides; it makes folders before its first refusal; it maps a failure to `Cancelled` once the flag is set; `plan::preview` refuses a pending journal with its message; each pinned `Conflict` message. The nightly canary runs them with `write` |
 | JSON | `tests/schema_usb.rs`: `FolderInfo`, `FolderVerify`, `ExportPreview`, every `ExportOutcome` status |
 | macOS | on the on-demand macOS run only (skipped elsewhere): a FAT32 disk image the test makes and attaches (`hdiutil`, as upstream's `removable_media.rs`), exported to and read back, and the root spelling on an HFS+ image (`.PIONEER`) |
-| rb | `usb_show_cli.rs` and `usb_export_cli.rs` (every exit code, the dry runs, `--skip-missing`, `--json`, the progress lines when stderr is not a terminal, SIGINT to the child during `copying`: `cancelled`, exit 1, the folder as before); read-only refusal before anything is opened (`read_only_cli.rs`, `read_only_no_write_events.rs`) |
+| rb | `usb_show_cli.rs` and `usb_export_cli.rs` (every exit code, the dry runs, the skipped list, `--json`, the progress lines when stderr is not a terminal, SIGINT to the child during `copying`: `cancelled`, exit 1, the folder as before); read-only refusal before anything is opened (`read_only_cli.rs`, `read_only_no_write_events.rs`) |
 
 What cannot be tested here: **a player** (no stick written by upstream's
 pipeline has been loaded on a physical player; the operator's check is in
@@ -1083,7 +1092,7 @@ library or a mounted device. What the flow gains (S19):
 - **The dev tool** (`tools/rbx-addtrack`): `usb-show --folder <dir> [--db
   <file>]`, `usb-verify --folder <dir>`, `usb-preview --db <file> --folder
   <dir> [--playlist <id>]... [--track <id>]...`, `usb-export` (the same,
-  with `--skip-missing`, `--cancel-after <events>` and `--abort-at
+  with `--cancel-after <events>` and `--abort-at
   <stage>`, which aborts the process in its progress callback), and
   `usb-list --folder <dir>` (every entry with its type, size, time and
   SHA-256, for the flow's diffs). Every input a flag; JSON on stdout; exit
@@ -1105,8 +1114,9 @@ library or a mounted device. What the flow gains (S19):
   7. **Interrupted**: `--abort-at publishing`; `usb-show` says it needs
      recovery; the next export recovers and reads back.
   8. **Refusals** that change nothing: a folder that is a link, the copy's
-     own `library/` as the folder, a playlist id not in the library,
-     missing audio without `--skip-missing`.
+     own `library/` as the folder, a playlist id not in the library.
+  9. **Missing audio**: a track whose file is moved away, then an export:
+     skipped and listed, the rest exported.
 
   Writes `reports/usb-report.json` and `.txt`. Exit 1 on any mismatch.
 - **A copy of a real stick**: `take-stick.sh --from <folder> --name
@@ -1153,8 +1163,9 @@ library or a mounted device. What the flow gains (S19):
    SIGKILL or a power cut mid-publication leaves a mixed generation until
    the next export.
 7. **The stored paths** (decision 6 (a)): on a machine where the library's
-   paths do not resolve, every track is missing and nothing is exported;
-   the dry run says so, naming each track's local path.
+   paths do not resolve, every track is missing: each is skipped, left out
+   of its playlists and reported (decision 6, corrected 2026-12-12); the dry
+   run says so first, naming each track's local path.
 
 ### Chosen for cycle 4
 
@@ -1171,7 +1182,7 @@ operator may change any before its slice starts.
 | The preview before the call | Always (step 6) | Refusals before the crate makes a folder or a lock file; the app's Sync Manager estimates first too |
 | A folder another writer holds | `folder_busy`, through upstream's non-waiting lease | The app's own refusal of a second export to a device, across processes; the crate would wait |
 | `cancelled` and `can_cancel` | Upstream's closure; the app's `can_cancel` rule in the progress | As the crate and the app |
-| Missing audio | Refused `missing_audio` unless `skip_missing`; rb's `--skip-missing` | The app's preflight asks, with Cancel first; the SDK never asks, and rb asks nothing without `-i` or `--force` |
+| Missing audio | Skipped and reported (the outcome's `skipped`; rb lists them); the preview lists them first (`missing`) | Decision 6, corrected 2026-12-12: the app's Export Playlist and Track run no preflight and the crate skips and reports; the Sync Manager's preflight (`validate_export_files`) is not one of the commands taken |
 | The error words | The app's, for a full folder, a drive error, a folder gone | Mirror |
 | Eject, keep-awake, several sticks at once | Not taken | App code around the call; a command-line user ejects and keeps the machine awake with the system's tools |
 | A new JSON surface | `USB_SCHEMA_VERSION` 1 | An export is not a library edit |
@@ -1254,7 +1265,7 @@ Checks: `cargo clippy --locked --all-targets -p rbx-addtrack -- -D warnings`;
 #### R9: `rb usb export` (rb-cli)
 
 After S16 and S17 (the pin moved past them). Review: full. The `usb` group,
-`export` with its dry run, `--skip-missing`, the progress line, the signal
+`export` with its dry run, the skipped list, the progress line, the signal
 flags around the call, the outcome text and JSON, the exit codes, README
 (*Usage: `rb usb export`*), the allowlist entry.
 
@@ -1321,7 +1332,7 @@ cache of 8.
 | 3 | Which of the app's export commands | **(a) Export Playlist, Export Folder and Export Track** (additive, `keep_unlisted`); SYNC in a later cycle. Not taken: (b) these and SYNC (`rb usb sync`) now; (c) SYNC only. None departs. |
 | 4 | Where rb writes | **(a) Any folder, a mounted stick included**, with the app's guards: the volume's identity captured and checked through the run, the root spelling from the volume's file system as the app picks it; no eject. Not taken: (b) a folder only, a volume's mount point refused (a departure, stricter); (c) a listed volume only, with eject. |
 | 5 | A folder that holds another writer's export | **(a) As the crate**: another library's rbxport export refused (upstream's conflict); a rekordbox export, or this library's from elsewhere, reconciled (its playlists kept, its byte-equal tracks adopted, disagreeing libraries refused); the dry run names the kind of folder, the read-back checks the kept playlists. Not taken: (b) any folder without this library's rbxport manifest refused before anything is written (a departure, stricter). |
-| 6 | Where each track's audio is read from | **(a) As the app** (`source_audio`): the stored `FolderPath`, else the first alternate that is a file; a missing track listed by the dry run and refused or skipped per `skip_missing`; the path map only names the local path. With **decision 11 of `more-edits.md` carried over, a marked departure already taken for Reload Tag**: a stored path that is not absolute here is missing, never read from the working directory. Not taken: (b) the path map's local path (a departure); (c) the whole call refused when any track is missing (a departure). |
+| 6 | Where each track's audio is read from | **(a) As the app** (`source_audio`): the stored `FolderPath`, else the first alternate that is a file; a missing track listed by the dry run and refused or skipped per `skip_missing`; the path map only names the local path. With **decision 11 of `more-edits.md` carried over, a marked departure already taken for Reload Tag**: a stored path that is not absolute here is missing, never read from the working directory. Not taken: (b) the path map's local path (a departure); (c) the whole call refused when any track is missing (a departure). **Corrected 2026-12-12**: this was put to the operator on a wrong premise, that the app's Export Playlist and Track check for missing audio first and ask (the "Keep available copies and sync" question belongs to the Sync Manager's preflight, `validate_export_files`, `commands.rs:1465`, only). The operator then chose skip-and-report, as the app's Export Playlist and Track do: no `missing_audio` refusal and no `skip_missing` option; the write goes ahead and reports the skipped tracks; the preview's `missing` stays, as information the dry run shows beforehand. |
 | 7 | What a folder gets besides the library | **(a) As the app with its default preferences**: a `DEVSETTING.DAT` from the DJ System defaults (3Band, Center, Half, Classic) on a folder with none; the reference menu rows; My Settings as the crate copies them; no options this cycle. Not taken: (b) the four DJ System choices as options (an addition, not a departure); (c) the crate alone, no `DEVSETTING.DAT` (a departure). |
 | 8 | Formats, and upstream's preparation cache | **(a) The app's defaults**: both libraries, analysis, artwork; audio copied as it is; no Maximum CDJ compatibility, no XDJ-R1, no Verify all files. A preparation cache in the call's private temp folder, removed when the call returns: **a marked small departure**, since the app keeps its cache between runs (up to 8 GiB); the stick gets the same bytes. Not taken: (b) with Maximum CDJ compatibility; (c) with XDJ-R1 as well. |
 | 9 | Which programs refuse a write to the folder | **(b) As the app**: only the rekordbox app refuses ("Quit rekordbox before syncing this USB."), checked at the start and again before the call, and nothing lifts it; rb's `usb export` takes no `--force`. Not taken: (a) the SDK's tier 2 with its override (a departure: stricter, and an override the app lacks); (c) (b) with an override (a departure). |
