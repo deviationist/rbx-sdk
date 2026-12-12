@@ -67,6 +67,9 @@ fn row(id: &str, name: &str, folder: bool, parent: &str) -> (String, String, boo
 /// (`src-tauri/tests/commands.rs:3708`).
 #[test]
 fn a_folder_brings_its_playlists_and_its_empty_folders_in_tree_order() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -102,6 +105,9 @@ fn a_folder_brings_its_playlists_and_its_empty_folders_in_tree_order() {
 /// `folders_and_playlists_reach_the_stick_in_tree_order` (`commands.rs:5723`).
 #[test]
 fn ancestors_come_with_a_playlist_and_the_tree_orders_them() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -129,6 +135,9 @@ fn ancestors_come_with_a_playlist_and_the_tree_orders_them() {
 /// (`src-tauri/tests/commands.rs:4018`).
 #[test]
 fn an_intelligent_playlist_is_what_its_rule_admits() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -174,6 +183,9 @@ fn an_intelligent_playlist_is_what_its_rule_admits() {
 /// paths, the audio path; and the fields reconciliation fills left empty.
 #[test]
 fn each_built_track_holds_the_librarys_fields() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -259,6 +271,9 @@ fn each_built_track_holds_the_librarys_fields() {
 /// their entries last changed.
 #[test]
 fn the_selection_names_the_library_its_tree_and_its_my_tags() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -317,6 +332,9 @@ fn the_selection_names_the_library_its_tree_and_its_my_tags() {
 /// leaves the stored path.
 #[test]
 fn the_audio_is_the_stored_path_else_the_first_alternate_that_is_a_file() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -357,6 +375,9 @@ fn the_audio_is_the_stored_path_else_the_first_alternate_that_is_a_file() {
 /// (`src-tauri/tests/commands.rs:3466`).
 #[test]
 fn export_track_adds_loose_tracks_to_what_the_folder_holds() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -410,6 +431,9 @@ fn export_track_adds_loose_tracks_to_what_the_folder_holds() {
 /// (`commands.rs:5630`).
 #[test]
 fn export_playlist_re_exports_what_the_folder_holds_then_the_asked() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -450,6 +474,9 @@ fn export_playlist_re_exports_what_the_folder_holds_then_the_asked() {
 /// (`commands.rs:5821`).
 #[test]
 fn an_older_record_this_library_synced_is_held() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -481,6 +508,9 @@ fn an_older_record_this_library_synced_is_held() {
 /// in the tree, or a history's, is not found.
 #[test]
 fn a_deleted_playlist_is_not_held_and_an_unknown_one_is_not_found() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -506,6 +536,9 @@ fn a_deleted_playlist_is_not_held_and_an_unknown_one_is_not_found() {
 /// every selection above (checked once more on its own).
 #[test]
 fn building_a_selection_writes_nothing() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib: UsbLib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");

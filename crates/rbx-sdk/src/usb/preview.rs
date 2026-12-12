@@ -1,8 +1,11 @@
 //! `LibraryCopy::preview_export`: the app's selection for a request on a
 //! folder, and upstream's preview of it (`rbl_export::plan::preview`,
 //! `crates/rbl-export/src/plan.rs:24`), as a read. The write (with
-//! `write`) runs the same code before it calls upstream's export, so the
-//! dry run and the write can never disagree.
+//! `write`) runs the same code before it calls upstream's export. The two
+//! can still differ: the write recovers a pending journal first and gives
+//! upstream the root spelling, a preparation cache and the volume's
+//! identity, which the preview does not (`docs/usb-export.md`, *Preview*,
+//! *Known limits*).
 //!
 //! Nothing here writes, to the folder or anywhere else, and nothing
 //! recovers. Upstream's export makes `Contents/`, its root's `USBANLZ/` and
@@ -13,7 +16,12 @@
 //! refuses a pending journal, and applies the export's baseline checks
 //! (`Snapshot::check_baseline_except`) and its reconciliation
 //! (`reconcile::prepare`) to estimate the tracks and the space. The preview
-//! takes upstream's non-waiting lease first, so it never waits on a writer.
+//! takes upstream's non-waiting lease first, so it does not wait on a
+//! writer that holds the folder's lock when it starts. It can still wait:
+//! on a folder that had no lock file, a writer that starts before
+//! `plan::preview` takes its own (blocking) `read_lease` makes it wait; and
+//! a FIFO named `.rbxport-write.lock` or `PIONEER/rbxport/manifest.json`
+//! blocks the read that opens it.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -146,8 +154,11 @@ impl LibraryCopy {
     /// the library as it is now, then the ones asked; the tracks the
     /// folder's record put there in no playlist, then the ones asked. The
     /// audio is read from the stored path, else the first of the row's
-    /// other paths that is a file here; a path that is not absolute here is
-    /// never read (`missing`). The analysis and artwork files are the share
+    /// other paths that is a file here. A path that is not absolute here is
+    /// never chosen as the source (`missing`), but upstream's estimate still
+    /// stats it relative to the working directory, which can change
+    /// `tracks_new`, the byte counts and the `no_space` check when a file of
+    /// that name is there. The analysis and artwork files are the share
     /// folder's beside the `master.db` given.
     ///
     /// `Err` only when the library cannot be read, the folder's lease or

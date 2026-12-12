@@ -19,7 +19,9 @@ temp folders, to make the folders the preview reads; the Makefile's line
 for them sets `HOME` and `XDG_CONFIG_HOME` to an empty folder, because
 upstream's export copies the DJ's settings from this machine's rekordbox
 settings folder (`rbl_core::paths::rekordbox_settings_dir`), and each test
-checks there is none before it exports.
+checks there is none before it exports. The `usb_*` tests run only with
+`RBX_SDK_USB_TESTS=1`, which only `make test-usb` sets; every other test
+line skips them, so they never run with the real `HOME`.
 
 ## The rule: rbxport's app, as closely as possible
 
@@ -43,9 +45,12 @@ upstream's export on it.
 
 The departures from the app are the operator's, and marked:
 
-- **A stored path that is not absolute here is never read** (decision 6,
-  with decision 11 of `plans/more-edits.md` carried over, as for Reload
-  Tag). The app would read it from the working directory.
+- **A stored path that is not absolute here is never chosen as the
+  source** (decision 6, with decision 11 of `plans/more-edits.md` carried
+  over, as for Reload Tag): the app would take it, and read it from the
+  working directory. Upstream's preview still stats such a path, relative
+  to the working directory (*Known limits*); the write must never hand it
+  to upstream's export (S17).
 - The app's locks around the reads (`edit_gate`, `analysis_write`) are not
   taken: the SDK reads a private copy no edit can change.
 
@@ -123,15 +128,22 @@ left empty.
 stored `FolderPath` when it is a file here; else the first of the row's
 other paths, `rb_LocalFolderPath` then `OrgFolderPath`, that is; none of
 them leaves the stored path, and the track is missing. A path that is not
-absolute here is never looked at (decision 11 carried over): a library
+absolute here is never chosen (decision 11 carried over): a library
 made on Windows and read on Linux or macOS has every `C:/...` path
 missing. The path map is not used to read (decision 6): it only names a
 missing track's local path.
 
-**Missing audio** (the app's preflight, `missing_export_files` `:1482`):
-each selected track whose audio is not a file here, once, with the
-selected playlists that hold it (each once, with its folder breadcrumb,
-`Sets / Warm-up`), and `Untitled track` for one with no title.
+**Missing audio** (`missing`, built with the app's `missing_export_files`
+`:1482`): each track of the whole built selection whose audio is not a
+file here, once, with the selected playlists that hold it (each once, with
+its folder breadcrumb, `Sets / Warm-up`), and `Untitled track` for one
+with no title. It is the SDK's preview information, never a refusal
+(decision 6, corrected 2026-12-12). The app runs that function only as the
+Sync Manager's preflight (`validate_export_files`, `:1465`, on the ticked
+playlists); its Export Playlist and Export Track have no such list, and
+upstream's export skips missing audio and reports it as skipped after the
+write. The SDK's write does the same: it goes ahead and reports the
+skipped tracks.
 
 What the SDK refuses that the app never sends, before the selection is
 built: an id not in its own decimal spelling (`007`, `+7`), a playlist id
@@ -148,7 +160,10 @@ an export would copy, keep, remove and miss, the space it needs, and
 whether it would refuse. A read: it writes nothing, to the folder, the
 library or anywhere else, and never recovers an interrupted export
 (decision 10). rb's dry run asks it, and the write runs the same code
-before it writes.
+before it writes. The write does more than the preview, so the two can
+differ: it recovers a pending journal first, and it gives upstream the
+root spelling for a blank volume, its preparation cache and the volume's
+identity, which the preview does not.
 
 **Why not upstream's export.** Upstream's export makes `Contents/`, its
 root's `USBANLZ/` and `rekordbox/` and the folder's lock file before its
@@ -172,7 +187,9 @@ The steps, in the order the write will take them:
 3. **The folder's lock, without waiting** (upstream's
    `try_read_lease`): another program holds it: `folder_busy`, and the
    folder is not read further. The shared lease is held to the end, so no
-   export can start meanwhile; a folder without a lock file gets none.
+   export that takes the lock can start meanwhile. A folder without a lock
+   file gets none, and then a writer that starts between this step and
+   upstream's preview makes the preview's own `read_lease` wait for it.
 4. **What the folder holds** (`folder`): its `state` (`recovery_pending`
    when an interrupted export's journal is there, else `export` with an
    export library or an rbxport manifest, else `empty`), its `writer`
@@ -193,9 +210,12 @@ The steps, in the order the write will take them:
    Half, Classic) when the folder's export root has none (decision 7, the
    app's `write_export`, `commands.rs:2579`). No conversion (decision 8),
    no XDJ-R1, no Verify all files, no overrides. The preparation cache is
-   not given: upstream reads it only for a conversion, which is off. Each
-   of these is in upstream's request digest, so the preview says
-   `up_to_date` exactly when the write would find nothing to do. A
+   not given: upstream reads it only for a conversion, which is off.
+   `defaults`, `sync` and `keep_unlisted` are in upstream's request
+   digest, and a non-empty `settings_files` rules the up-to-date shortcut
+   out on its own (`plan.rs:37`), so the preview's `up_to_date` is the
+   export's own shortcut (`lib.rs:1284` to `:1300`) on the same inputs,
+   bar the differences above and *Known limits*. A
    conflict is `would_refuse`, `conflict`, with upstream's message;
    libraries under both `PIONEER` and `.PIONEER` are upstream's conflict
    too.
@@ -209,8 +229,8 @@ The steps, in the order the write will take them:
 upstream's preview takes the same shortcut as the export, `plan.rs:32` to
 `:45`, the only estimate it gives that is not approximate);
 `would_recover_first`; `would_refuse`, with `refusal` (`reason`,
-`message`). Missing tracks do not change the verdict: the write refuses
-them (`missing_audio`) unless told to skip them.
+`message`). Missing tracks do not change the verdict: the write skips
+them and reports them (decision 6, corrected 2026-12-12).
 
 **The selection as shown.** Each playlist and folder with its breadcrumb,
 its entries, and its `origin`: `asked` (asked for, under an asked folder,
@@ -240,14 +260,23 @@ the entries upstream's reconciliation stats.
 
 - A selected track whose stored path is not absolute here is listed
   missing by the SDK, but upstream's preview is handed the path as stored
-  (its key on the folder, as the app's), and stats it from the working
-  directory: in the unlikely case that a file of that relative name is
-  there, `tracks_missing` can be one lower than `missing` is long. The
-  write must keep upstream from reading such a path (S17).
-- Upstream's export also skips the up-to-date shortcut when a library
-  file already on the folder moves (`requested_audio_migration`), which
-  its preview does not ask: such a folder can preview `up_to_date` and
-  still be written.
+  (its key on the folder, as the app's), and stats it relative to the
+  working directory. When a file of that relative name is there, upstream
+  counts the track as present: `tracks_missing`, `tracks_new`, the byte
+  counts and the `no_space` check can then differ from what the write
+  will do. The write must never hand such a path to upstream's export
+  (S17).
+- On Windows only, upstream's export also skips the up-to-date shortcut
+  when a library file already on the folder must move to its newer
+  spelling (`requested_audio_migration`, `lib.rs:738`, `cfg!(windows)` at
+  `:739`), which its preview does not ask: there, such a folder can
+  preview `up_to_date` and still be written.
+- The preview never waits on a writer that holds the folder's lock when
+  it starts; it can wait in two cases: a writer that starts after the
+  non-waiting check on a folder that had no lock file (step 3), and a
+  FIFO or another special file named `.rbxport-write.lock` or
+  `PIONEER/rbxport/manifest.json`, which upstream's readers open and read
+  as files.
 - `Err` is for what is not a verdict: the library cannot be read, the
   folder's lock or an entry cannot be read for an I/O reason, or a call
   panicked.

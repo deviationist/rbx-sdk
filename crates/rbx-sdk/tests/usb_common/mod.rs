@@ -24,7 +24,9 @@
 //! hand it (`testing::usb_export_inputs`): the preview's own selection and
 //! options. It reads this machine's rekordbox settings folder, so every
 //! test that exports first checks there is none (`HOME` and
-//! `XDG_CONFIG_HOME` point at empty folders: the Makefile's line).
+//! `XDG_CONFIG_HOME` point at empty folders: the Makefile's `test-usb`).
+//! Each test runs only when `RBX_SDK_USB_TESTS=1`, which only that target
+//! sets ([`enabled`]); the other test lines skip them.
 #![allow(
     dead_code,
     clippy::unwrap_used,
@@ -43,6 +45,26 @@ use rbx_sdk::testing::{
     LibrarySpec, FIXTURE_PASSPHRASE,
 };
 use rbx_sdk::{ExportPreview, ExportRequest, LibraryCopy, LibraryOptions, PathMap};
+
+/// The variable only `make test-usb` sets. These tests run upstream's
+/// export, which copies the DJ's settings from this machine's rekordbox
+/// settings folder, so they run only where `HOME` and `XDG_CONFIG_HOME` are
+/// an empty folder: under that target, and never with the real `HOME`.
+pub const GATE: &str = "RBX_SDK_USB_TESTS";
+
+/// Whether the USB tests run here (`GATE` is `1`). Otherwise the test is
+/// skipped, saying so on stderr.
+#[must_use]
+pub fn enabled() -> bool {
+    if std::env::var_os(GATE).is_some_and(|v| v == "1") {
+        return true;
+    }
+    eprintln!(
+        "skipped: the USB export tests run only under `make test-usb` ({GATE}=1, with HOME \
+         and XDG_CONFIG_HOME an empty folder)"
+    );
+    false
+}
 
 pub const STAMP: &str = "'2026-01-01 00:00:00.000 +00:00'";
 /// The nested empty folder under `Sets`.

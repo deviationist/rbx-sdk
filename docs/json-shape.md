@@ -1027,7 +1027,7 @@ One per `LibraryCopy::preview_export` call.
 | `refusal` | object or `null` | with `would_refuse` only: `{ reason, message }` |
 | `counts` | object or `null` | upstream's estimate: `{ tracks_new, tracks_changed, tracks_kept, tracks_removed, tracks_missing, tracks_adopted }` (integers; `tracks_adopted` is part of `tracks_kept`). Given with `would_export`, `up_to_date` and a `no_space` refusal; `null` otherwise |
 | `space` | object or `null` | with `counts`: `{ copy_bytes, reuse_bytes, freed_bytes, peak_bytes, net_additional_bytes, available_bytes, enough_space, approximate, unknown_size }`. Bytes as integers (`net_additional_bytes` may be negative); `available_bytes` and `enough_space` `null` when unknown |
-| `missing` | array | each selected track whose audio is not a file here, in selection order: `{ id, title, path, local_path, playlists }`. `path` is the path the export would read (the stored one); `local_path` the path map's for it, `null` when no pair covers it; `playlists` the selected playlists that hold it, each `{ id, path }` with its breadcrumb (`Sets / Warm-up`), `[]` for a track in no playlist |
+| `missing` | array | each track of the whole built selection whose audio is not a file here, in selection order (information: never a refusal; the export skips such tracks and reports them): `{ id, title, path, local_path, playlists }`. `path` is the path the export would read (the stored one); `local_path` the path map's for it, `null` when no pair covers it; `playlists` the selected playlists that hold it, each `{ id, path }` with its breadcrumb (`Sets / Warm-up`), `[]` for a track in no playlist |
 
 `selection.playlists`: each `{ id, name, path, folder, entries, origin }`
 in the selection's order (the library tree's), then the folder's own that
@@ -1039,7 +1039,7 @@ each `{ id, title, origin }` (`asked` or `held`). `selection.tracks`: the
 selection's tracks, each counted once.
 
 `refusal.reason` is one of `read_only_mode`, `app_running`, `not_found`,
-`target_unsafe`, `folder_busy`, `missing_audio`, `nothing_to_export`,
+`target_unsafe`, `folder_busy`, `nothing_to_export`,
 `no_space`, `conflict`; the preview gives `not_found`, `target_unsafe`,
 `nothing_to_export`, `folder_busy`, `no_space` and `conflict`. The set may
 grow (the Rust enum is `#[non_exhaustive]`). A `conflict`'s message is

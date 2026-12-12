@@ -96,6 +96,9 @@ fn watch_tree(fd: &rustix::fd::OwnedFd, dir: &Path, out: &mut Vec<(i32, PathBuf)
 
 #[test]
 fn a_preview_writes_nothing_to_the_folder_or_the_library() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let other = usb_library(OTHER_DB_ID);
     let copy = lib.copy();

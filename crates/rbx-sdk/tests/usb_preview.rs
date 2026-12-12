@@ -30,13 +30,13 @@ use usb_common::{
     WINDOWS_PATH,
 };
 
-/// The preview of `r`, with the folder and the library checked unchanged
-/// around it.
+/// The preview of `r`, with the folder, the library (its `master.db` and
+/// share folder) and the audio checked unchanged around it, byte for byte.
 fn look(lib: &UsbLib, copy: &LibraryCopy, stick: &Path, r: &ExportRequest) -> ExportPreview {
-    let before = (tree(stick), tree(&lib.folder()));
+    let before = (tree(stick), tree(&lib.folder()), tree(&lib.music));
     let preview = copy.preview_export(stick, r).unwrap();
     assert_eq!(
-        (tree(stick), tree(&lib.folder())),
+        (tree(stick), tree(&lib.folder()), tree(&lib.music)),
         before,
         "the preview changed nothing"
     );
@@ -63,6 +63,9 @@ fn origins(preview: &ExportPreview) -> Vec<(Option<&str>, &str, SelectionOrigin)
 /// asked; then the same request after an export is up to date.
 #[test]
 fn an_empty_folder_then_the_same_request_again() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -144,6 +147,9 @@ fn an_empty_folder_then_the_same_request_again() {
 /// on the next export: `tracks_removed`.
 #[test]
 fn a_track_taken_out_of_a_held_playlist_is_removed() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -168,6 +174,9 @@ fn a_track_taken_out_of_a_held_playlist_is_removed() {
 /// verdict stays `would_export` (the write refuses unless told to skip).
 #[test]
 fn a_missing_source_is_listed_with_its_playlists() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let map = PathMap::parse("C:/Music=/srv/music").unwrap();
     let copy = LibraryCopy::open(&lib.master, &UsbLib::options(Some(map))).unwrap();
@@ -200,6 +209,9 @@ fn a_missing_source_is_listed_with_its_playlists() {
 /// the selection and the missing tracks are given.
 #[test]
 fn a_pending_journal_gets_no_estimate() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -240,6 +252,9 @@ fn a_pending_journal_gets_no_estimate() {
 /// Another library's rbxport export: upstream refuses it, with its words.
 #[test]
 fn another_librarys_export_would_be_refused() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let other = usb_library(OTHER_DB_ID);
     let stick = lib.stick("usb");
@@ -271,6 +286,9 @@ fn another_librarys_export_would_be_refused() {
 /// size is adopted rather than copied again.
 #[test]
 fn a_rekordbox_stick_keeps_its_playlists_and_adopts_its_tracks() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -309,6 +327,9 @@ fn a_rekordbox_stick_keeps_its_playlists_and_adopts_its_tracks() {
 /// Export Track's loose tracks, asked and held.
 #[test]
 fn loose_tracks_are_asked_or_held() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -338,6 +359,9 @@ fn loose_tracks_are_asked_or_held() {
 /// little space; libraries under both roots.
 #[test]
 fn each_refusal_changes_nothing() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");
@@ -429,6 +453,9 @@ fn each_refusal_changes_nothing() {
 /// keeps an up-to-date folder from reading as up to date until it has it.
 #[test]
 fn a_folder_without_devsetting_is_given_one() {
+    if !usb_common::enabled() {
+        return;
+    }
     let lib = usb_library(DB_ID);
     let copy = lib.copy();
     let stick = lib.stick("usb");

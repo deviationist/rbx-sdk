@@ -255,7 +255,14 @@ call. Upstream's crate side is pinned by the tests: `plan::preview`'s
 signature, its refusal of a pending journal, its up-to-date shortcut
 (the one estimate it gives that is not approximate), the conflicts the
 preview passes on, and `reconcile::DEVICE_PLAYLIST_ID_BASE` (copied in
-`usb/preview.rs`, crate-private upstream).
+`usb/preview.rs`, crate-private upstream). Re-read the two up-to-date
+shortcuts side by side, since the preview's `up_to_date` stands for the
+export's: `plan::preview`'s (`crates/rbl-export/src/plan.rs`, about lines
+32 to 45 at `v1.11.0`) and `export_cancellable`'s own
+(`crates/rbl-export/src/lib.rs`, about lines 1284 to 1300, with
+`requested_audio_migration`, Windows-only at `:739`). A condition added to
+one and not the other is a difference `docs/usb-export.md` (*Known
+limits*) must name.
 
 ### The toolchain file
 

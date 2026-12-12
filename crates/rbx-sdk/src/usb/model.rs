@@ -73,9 +73,11 @@ pub struct ExportPreview {
     pub counts: Option<PreviewCounts>,
     /// The space the export needs, with the counts.
     pub space: Option<PreviewSpace>,
-    /// Each selected track whose audio is not a file here (the app's
-    /// missing-files preflight), in selection order. An export refuses
-    /// while it is not empty, unless it is told to skip them.
+    /// Each track of the whole built selection whose audio is not a file
+    /// here, in selection order: the SDK's preview information, built with
+    /// the app's missing-files function (which the app runs only as the
+    /// Sync Manager's preflight). Never a refusal: the export skips these
+    /// tracks and reports them, as the app's Export Playlist and Track do.
     pub missing: Vec<MissingAudio>,
 }
 
@@ -306,9 +308,6 @@ pub enum ExportRefusalReason {
     TargetUnsafe,
     /// Another program holds the folder's write lock.
     FolderBusy,
-    /// Tracks whose audio is not a file here, and the caller did not ask to
-    /// skip them.
-    MissingAudio,
     /// Neither a playlist nor a track was asked for.
     NothingToExport,
     /// The folder's free space is short of the most the export needs at once
@@ -331,7 +330,6 @@ impl ExportRefusalReason {
             Self::NotFound => "not_found",
             Self::TargetUnsafe => "target_unsafe",
             Self::FolderBusy => "folder_busy",
-            Self::MissingAudio => "missing_audio",
             Self::NothingToExport => "nothing_to_export",
             Self::NoSpace => "no_space",
             Self::Conflict => "conflict",

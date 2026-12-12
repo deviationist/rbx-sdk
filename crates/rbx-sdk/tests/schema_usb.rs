@@ -255,7 +255,6 @@ fn built() -> Value {
         ExportRefusalReason::NotFound,
         ExportRefusalReason::TargetUnsafe,
         ExportRefusalReason::FolderBusy,
-        ExportRefusalReason::MissingAudio,
         ExportRefusalReason::NothingToExport,
         ExportRefusalReason::NoSpace,
         ExportRefusalReason::Conflict,
