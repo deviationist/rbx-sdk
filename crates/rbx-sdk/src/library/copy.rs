@@ -118,6 +118,12 @@ impl LibraryCopy {
         })
     }
 
+    /// The copy's private temp folder (mode 0700, removed with the copy).
+    #[cfg_attr(not(feature = "rekordbox"), allow(dead_code))]
+    pub(crate) fn private_dir(&self) -> &Path {
+        self.dir.path()
+    }
+
     /// How many live tracks have an id that is not a number. Normally 0.
     ///
     /// Upstream's index reads such an id as 0, so the reads cannot address

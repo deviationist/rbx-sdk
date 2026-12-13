@@ -16,11 +16,17 @@
 //! (`docs/plans/usb-export.md`, *Decisions recorded*): a stored path that is
 //! not absolute here never reaches upstream's export as it is (decision 6,
 //! with decision 11 of `more-edits.md`); the preparation cache is the
-//! call's own, removed when it returns (decision 8); `/`, the home folder
-//! and the top-level system folders are refused (decision 11 of cycle 4).
+//! call's own, removed when it returns (decision 8); `/`, the folders
+//! directly under it and the home folder and those above it are refused
+//! (decision 11 of cycle 4), and so is a folder holding a symlink
+//! (decision 12); a failure after publication starts is never reported as
+//! a cancel (decision 13). Not mirrored: the app's in-process guard
+//! against a second export to the same device (the folder's lock, asked
+//! without waiting, stands for it) and its `KeepAwake`.
 
+use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::folder;
 use super::model::{
@@ -30,6 +36,7 @@ use super::model::{
 };
 use super::preview::{self, check_request, Prepared};
 use super::readback::{self, Before, Expected, Listing};
+use super::selection;
 use crate::access::AccessMode;
 use crate::error::{ErrorInfo, ErrorKind, LibraryError};
 use crate::library::{apps_running, LibraryCopy, LibraryOptions, RunningApp};
@@ -64,15 +71,6 @@ const MEDIA_FAILED: &str = "An error occurred while exporting: the USB drive cou
 const DISCONNECTED: &str = "The USB was disconnected during the sync. Plug it back in and sync \
     again; the sync picks up from there.";
 
-/// Where a track whose stored path is not absolute here is pointed for
-/// upstream's export: a folder at the file system's root that does not
-/// exist (checked before each call), so upstream finds no file, skips the
-/// track (or keeps the folder's copy, as for any missing source) and
-/// never reads the working directory. The same path every call, so an
-/// unchanged selection stays up to date.
-#[cfg(unix)]
-const NOT_HERE: &str = "/.rbx-sdk-path-not-absolute-here";
-
 /// Exports `request` from the library at `master_db` to `folder`, as
 /// rbxport's app does (Export Playlist, Export Folder, Export Track), and
 /// reads the result back (`docs/usb-export.md`, *The write*).
@@ -83,19 +81,26 @@ const NOT_HERE: &str = "/.rbx-sdk-path-not-absolute-here";
 /// events and the SDK's own stages, on the calling thread; `cancelled` is
 /// asked between files, inside each copy and before publication, and must
 /// be cheap (an `AtomicBool` load). A cancel before publication leaves the
-/// folder's previous export; publication cannot be cancelled.
+/// folder's previous export. Publication cannot be cancelled: from
+/// upstream's `publishing` event on, `cancelled` is no longer asked, so a
+/// failure during or after publication is reported as `failed` with its
+/// own error, never hidden as a cancel (decision 13 of cycle 4; upstream
+/// turns any error into `Cancelled` while the flag is set).
 ///
 /// The steps, in order: read-only mode refuses before anything is looked
-/// at; the source (its SHA-256, the private copy; the installed library is
-/// refused), the folder's checks and rekordbox (the app) running; the ids;
-/// the folder's lock, without waiting; recovery of an interrupted export
-/// (as the app's `for_stick`); the selection and upstream's preview
+/// at; rekordbox (the app) running, as the app checks it first; the source
+/// (its SHA-256, the private copy; the installed library is refused); the
+/// folder's checks (a symlink anywhere under it included); the ids; the
+/// folder's lock, without waiting; recovery of an interrupted export (as
+/// the app's `for_stick`); the selection and upstream's preview
 /// (`LibraryCopy::preview_export`'s code), whose refusals come before
-/// upstream's export has made anything; the state before; rekordbox again;
-/// the call; the read-back.
+/// upstream's export has made anything; the state before (no symlink
+/// again); rekordbox again; the call; the read-back.
 ///
-/// Never panics: a panic anywhere, the callbacks' included, is `failed`,
-/// `internal`.
+/// Never panics: a panic anywhere is `failed`, `internal`. A panic in
+/// `progress` or `cancelled` while upstream's export runs is caught where
+/// it happens, stops the export as a cancel would (before publication),
+/// and is reported as `failed` when upstream returns.
 pub fn export_to_folder(
     master_db: &Path,
     folder: &Path,
@@ -123,20 +128,22 @@ pub fn export_to_folder(
     }));
     match outcome {
         Ok(outcome) => outcome,
-        Err(payload) => {
-            let detail = payload
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_owned())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "no message".to_owned());
-            run.failed(
-                ErrorKind::Internal,
-                format!("the export panicked: {detail}"),
-                false,
-                None,
-            )
-        }
+        Err(payload) => run.failed(
+            ErrorKind::Internal,
+            format!("the export panicked: {}", panic_text(&*payload)),
+            false,
+            None,
+        ),
     }
+}
+
+/// A panic's message, as given to `panic!`.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_owned())
 }
 
 /// One call's state, for the outcome whatever step it ends at.
@@ -223,21 +230,21 @@ impl Run<'_> {
 
     /// The folder's changes since the call found it; `None` when it cannot
     /// be listed now (gone, or unreadable).
-    fn changes(&self, before: Option<&Listing>) -> Option<FolderChanges> {
+    fn changes(&self) -> Option<FolderChanges> {
         let now = readback::listing(self.folder).ok()?;
-        Some(match before.or(self.baseline.as_ref()) {
+        Some(match self.baseline.as_ref() {
             Some(before) => readback::changes(before, &now),
             None => FolderChanges::default(),
         })
     }
 
-    fn cancelled(&self, before: Option<&Listing>) -> ExportOutcome {
+    fn cancelled(&self) -> ExportOutcome {
         ExportOutcome::Cancelled(ExportCancelled {
             schema_version: USB_SCHEMA_VERSION,
             folder: self.shown.clone(),
             recovered: self.recovered,
             recovery_pending: rbl_export::recovery_pending(self.folder),
-            folder_changed: self.changes(before).unwrap_or_default(),
+            folder_changed: self.changes().unwrap_or_default(),
         })
     }
 
@@ -250,7 +257,7 @@ impl Run<'_> {
     ) -> ExportOutcome {
         let folder_changed = self.published
             || read_back.is_some()
-            || (self.baseline.is_some() && self.changes(None).is_none_or(|c| !c.is_empty()));
+            || (self.baseline.is_some() && self.changes().is_none_or(|c| !c.is_empty()));
         ExportOutcome::Failed(ExportFailed {
             schema_version: USB_SCHEMA_VERSION,
             folder: self.shown.clone(),
@@ -277,6 +284,11 @@ impl Run<'_> {
         cancelled: &dyn Fn() -> bool,
     ) -> ExportOutcome {
         let folder = self.folder;
+        // The program check first, as the app's `reserve_export` makes it:
+        // rekordbox (the app), and nothing lifts it.
+        if rekordbox_running() {
+            return self.refused(app_running(QUIT_REKORDBOX));
+        }
         // Step 2: the source, read as bytes (its SHA-256 for the read-back)
         // into the SDK's private copy; the installed library refused.
         let master_sha256 = match readback::master_sha256(master_db) {
@@ -302,10 +314,6 @@ impl Run<'_> {
             Ok(Ok(())) => {}
             Ok(Err(refusal)) => return self.refused(refusal),
             Err(e) => return self.failed_library(&e),
-        }
-        // The program check: rekordbox (the app), and nothing lifts it.
-        if rekordbox_running() {
-            return self.refused(app_running(QUIT_REKORDBOX));
         }
         // Step 3: the arguments that need no library.
         if let Err(refusal) = check_request(request) {
@@ -344,7 +352,7 @@ impl Run<'_> {
             self.recovered = true;
         }
         if cancelled() {
-            return self.cancelled(None);
+            return self.cancelled();
         }
         // Steps 5 and 6: the selection and upstream's preview, with the
         // folder's checks, the ids and the lease again (a writer may have
@@ -375,7 +383,7 @@ impl Run<'_> {
             };
         };
         if cancelled() {
-            return self.cancelled(None);
+            return self.cancelled();
         }
         // Step 7: before, under the lease: the folder's listing, its
         // manifest and libraries, the sources' stats. The rekordbox check
@@ -394,6 +402,10 @@ impl Run<'_> {
         if self.baseline.is_none() {
             self.baseline = Some(before.listing.clone());
         }
+        // No symlink under the folder, again under the lease (decision 12).
+        if let Some(refusal) = folder::link_refusal(folder, &before.listing) {
+            return self.refused(refusal);
+        }
         if rekordbox_running() {
             return self.refused(app_running(QUIT_REKORDBOX_AGAIN));
         }
@@ -401,7 +413,7 @@ impl Run<'_> {
             return self.failed(ErrorKind::NotFound, e.to_string(), false, None);
         }
         if cancelled() {
-            return self.cancelled(Some(&before.listing));
+            return self.cancelled();
         }
         // Step 8: the call, with the app's options. The lease goes first:
         // upstream's export takes the folder's lock itself.
@@ -424,29 +436,72 @@ impl Run<'_> {
                 )
             }
         };
-        keep_from_upstream(&mut tracks, private.path());
+        selection::keep_from_upstream(&mut tracks, private.path());
         let cache = rbl_export::cache::PreparationCache::new(private.path().join("cache"));
         let mut export_options = settings.options(&inputs.selection);
         export_options.root = root;
         export_options.cache = Some(&cache);
         export_options.expected_volume = Some(&identity);
         let selection = &inputs.selection;
+        // Decision 13: from upstream's `publishing` event on, the cancel is
+        // no longer asked, so upstream's mapping of any error to
+        // `Cancelled` while the flag is set (`lib.rs:1219`) cannot hide a
+        // failure of the publication or after it. A panic in either
+        // callback is caught here, stops the export as a cancel would, and
+        // is reported after upstream returns.
+        let publishing = Cell::new(false);
+        let callback_panic: RefCell<Option<String>> = RefCell::new(None);
+        let caught = |payload: Box<dyn std::any::Any + Send>, which: &str| {
+            let mut slot = callback_panic.borrow_mut();
+            if slot.is_none() {
+                *slot = Some(format!("the {which} panicked: {}", panic_text(&*payload)));
+            }
+        };
+        let mut on_progress = |p: &rbl_export::ExportProgress| {
+            if p.stage == "publishing" {
+                publishing.set(true);
+            }
+            if callback_panic.borrow().is_some() {
+                return;
+            }
+            let event = from_upstream(p);
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| progress(&event))) {
+                caught(payload, "progress callback");
+            }
+        };
+        let ask_cancel = || {
+            if publishing.get() {
+                return false;
+            }
+            if callback_panic.borrow().is_some() {
+                return true;
+            }
+            match catch_unwind(AssertUnwindSafe(cancelled)) {
+                Ok(stop) => stop,
+                Err(payload) => {
+                    caught(payload, "cancel callback");
+                    true
+                }
+            }
+        };
         let result = rbl_export::export_cancellable(
             folder,
             &tracks,
             &selection.playlists,
             &selection.my_tags,
             &export_options,
-            &mut |p| progress(&from_upstream(p)),
-            cancelled,
+            &mut on_progress,
+            &ask_cancel,
         );
         drop(cache);
         drop(private);
+        if let Some(message) = callback_panic.into_inner() {
+            self.published = result.as_ref().is_ok_and(|r| !r.up_to_date);
+            return self.failed(ErrorKind::Internal, message, false, None);
+        }
         let report = match result {
             Ok(report) => report,
-            Err(rbl_export::ExportError::Cancelled) => {
-                return self.cancelled(Some(&before.listing))
-            }
+            Err(rbl_export::ExportError::Cancelled) => return self.cancelled(),
             Err(e) => return self.export_failed(&e),
         };
         self.published = !report.up_to_date;
@@ -480,6 +535,11 @@ impl Run<'_> {
         } else {
             skipped(&report.skipped, &preview.missing)
         };
+        // Upstream names a skipped or failed track by its title only. A
+        // skipped one is matched to the selection's missing list by id
+        // (`skipped`); one it did not list, and a failed one (`title:
+        // reason`), to the selected tracks whose title is exactly that
+        // title: for a failed one, the longest title the text starts with.
         let titled = |titles: &[&str]| -> std::collections::BTreeSet<u64> {
             selection
                 .tracks
@@ -488,6 +548,18 @@ impl Run<'_> {
                 .map(|t| t.id)
                 .collect()
         };
+        let failed_titles: Vec<&str> = report
+            .failed
+            .iter()
+            .filter_map(|text| {
+                selection
+                    .tracks
+                    .iter()
+                    .map(|t| t.title.as_str())
+                    .filter(|title| text.starts_with(&format!("{title}: ")))
+                    .max_by_key(|title| title.len())
+            })
+            .collect();
         let mut may_be_absent: std::collections::BTreeSet<u64> = skipped
             .iter()
             .filter_map(|s| s.id.as_ref())
@@ -500,18 +572,7 @@ impl Run<'_> {
             .map(|s| s.title.as_str())
             .collect();
         may_be_absent.extend(titled(&unmatched));
-        may_be_absent.extend(
-            selection
-                .tracks
-                .iter()
-                .filter(|t| {
-                    report
-                        .failed
-                        .iter()
-                        .any(|f| f.starts_with(&format!("{}: ", t.title)))
-                })
-                .map(|t| t.id),
-        );
+        may_be_absent.extend(titled(&failed_titles));
         let kept_as_on_folder = report.warnings.iter().map(|w| w.track_id).collect();
         let read_back = readback::read_back(&Expected {
             folder,
@@ -718,38 +779,6 @@ fn private_folder() -> std::io::Result<tempfile::TempDir> {
     Ok(dir)
 }
 
-/// Where a path that is not absolute here goes: under [`NOT_HERE`] when
-/// nothing is there, else under the call's private folder (a new path
-/// each call, so such a selection is never up to date, but still never
-/// read from the working directory).
-fn not_here_base(private: &Path) -> PathBuf {
-    #[cfg(unix)]
-    if std::fs::symlink_metadata(NOT_HERE).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    {
-        return PathBuf::from(NOT_HERE);
-    }
-    private.join("not-absolute-here")
-}
-
-/// Decision 11 carried into decision 6, the firm requirement of
-/// `docs/plans/usb-export.md` (*The write*, step 5): a track whose stored
-/// path is not absolute here (the only path the selection leaves as it is
-/// when none of a row's paths is a file) never reaches upstream's export
-/// with that path, which upstream would read from the working directory.
-/// It is handed over as a path that names no file (in a folder that does
-/// not exist, by the path's SHA-256), so upstream treats it as any missing
-/// source: skipped and reported, or the folder's copy kept with a
-/// `source-unavailable` warning, as the app does for a missing file.
-pub(crate) fn keep_from_upstream(tracks: &mut [rbl_export::SourceTrack], private: &Path) {
-    let base = not_here_base(private);
-    for track in tracks.iter_mut() {
-        if !track.source_path.is_absolute() {
-            let name = crate::sha256::sha256_hex(track.source_path.to_string_lossy().as_bytes());
-            track.source_path = base.join(name);
-        }
-    }
-}
-
 /// Upstream's skipped titles, each matched to the first unmatched track of
 /// the selection's missing list with that title (in selection order); a
 /// title that matches none keeps no id or path.
@@ -822,6 +851,8 @@ mod tests {
     /// an absolute path is left as it is.
     #[test]
     fn a_path_not_absolute_here_never_reaches_upstream() {
+        use crate::usb::selection::keep_from_upstream;
+        use std::path::PathBuf;
         let private = tempfile::tempdir().unwrap();
         let track = |path: &str| rbl_export::SourceTrack {
             source_path: PathBuf::from(path),

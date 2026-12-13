@@ -1141,6 +1141,7 @@ dependencies = [
 name = "rbx-sdk"
 version = "0.13.0"
 dependencies = [
+ "dirs",
  "fs2",
  "image",
  "libc",

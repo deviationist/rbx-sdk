@@ -58,16 +58,35 @@ The departures from the app are the operator's, and marked:
 - **A stored path that is not absolute here is never chosen as the
   source** (decision 6, with decision 11 of `plans/more-edits.md` carried
   over, as for Reload Tag): the app would take it, and read it from the
-  working directory. Upstream's preview still stats such a path, relative
-  to the working directory (*Known limits*); the write never hands it to
-  upstream's export (*The write*, *A path that is not absolute here*).
+  working directory. Neither the preview nor the write hands it to
+  upstream as it is (*The write*, *A path that is not absolute here*).
 - **The preparation cache is the call's own** (decision 8): the app keeps
   one between runs (up to 8 GiB); the SDK gives upstream one in the call's
   private temp folder, removed when it returns. Nothing is converted
   (decision 8), so nothing is cached; the folder gets the same bytes.
-- **`/`, the user's home folder and the top-level system folders are
-  refused** (`target_unsafe`; decision 11 of cycle 4, stricter than the
-  app, which is given only the mount points it lists).
+- **`/`, every folder directly under it, and the user's home folder and
+  every folder above it are refused** (`target_unsafe`; decision 11 of
+  cycle 4, stricter than the app, which is given only the mount points it
+  lists). A device mounted directly under `/` is refused too: give a folder
+  on it.
+- **A folder holding a symlink anywhere under it is refused**
+  (`target_unsafe`, the link named; decision 12 of cycle 4, stricter than
+  the app). Upstream's export follows links under its destination (the
+  folders it makes, its publication's renames, the removal of audio its
+  manifest owns), so a link such as `Contents` pointing at a music folder
+  would let it write there, and a later export delete from it.
+- **A failure after publication starts is never reported as a cancel**
+  (decision 13 of cycle 4, more honest than the app): upstream turns any
+  error into `Cancelled` while the cancel flag is set (`lib.rs:1219`), and
+  its last cancel check is before publication (`lib.rs:2287`), so the SDK
+  stops asking the caller's cancel from upstream's `publishing` event on
+  (*Progress and cancel*).
+- **The program check comes first, as the app's**, but the app's in-process
+  guard against a second export to the same device ("An export to this
+  device is already running.") is not mirrored: the folder's lock, asked
+  without waiting (`folder_busy`), stands for it across processes. The
+  app's `KeepAwake` (no idle sleep during an export) is not taken either:
+  a caller keeps the machine awake with the system's tools.
 - The app's locks around the reads (`edit_gate`, `analysis_write`) are not
   taken: the SDK reads a private copy no edit can change.
 
@@ -196,12 +215,20 @@ would, and estimates the tracks and the space.
 The steps, in the order the write will take them:
 
 1. **The folder** (*What the SDK refuses first*): not there, or not a
-   folder: `not_found`; a symlink, `/`, the user's home folder or a
-   top-level system folder (`/usr`, `/etc`, `/var`, `/tmp` itself,
-   `/home`, `/Users`, `/Volumes` itself, `/media` itself,
-   `/System`, `/Library` and the like; any folder below one is fine), or
-   inside the library's folder or the installed library's, or holding
-   either (compared with links resolved): `target_unsafe`.
+   folder: `not_found`; `target_unsafe` for a symlink; for `/`, any folder
+   directly under it (the resolved folder has one component, or is where
+   one of `/`'s symlink entries resolves to: `/bin` to `/usr/bin`, macOS's
+   `/tmp`, `/var` and `/etc` to `/private/...`), macOS's
+   `/System/Volumes/Data`, and the user's home folder (`HOME`, else the
+   user database; with neither, every folder is refused) or any folder
+   above it, all resolved (a device mounted directly under `/` is refused
+   too: give a folder on it; a folder below any of them, such as a stick's
+   mount point under `/media/...` or `/Volumes/<name>`, is fine); inside
+   the library's folder or the installed library's, or holding either
+   (compared with links resolved); and, last, a folder holding a symlink
+   anywhere under it, the link named (the folder is listed for it: entries
+   stat'ed, nothing followed; a folder in it that cannot be read is not
+   entered).
 2. **The request**: no id: `nothing_to_export`; an id not in its own
    decimal spelling: `not_found`.
 3. **The folder's lock, without waiting** (upstream's
@@ -279,12 +306,12 @@ the entries upstream's reconciliation stats.
 **Known limits.**
 
 - A selected track whose stored path is not absolute here is listed
-  missing by the SDK, but upstream's preview is handed the path as stored
-  (its key on the folder, as the app's), and stats it relative to the
-  working directory. When a file of that relative name is there, upstream
-  counts the track as present: `tracks_missing`, `tracks_new`, the byte
-  counts and the `no_space` check can then differ from what the write
-  will do. The write never hands such a path to upstream's export.
+  missing by the SDK, and upstream's preview is handed the write's own
+  stand-in path for it (*The write*, *A path that is not absolute here*),
+  so the estimate never stats the working directory and agrees with the
+  write. The stand-in under the library copy's private folder (used only
+  when the one at the root of the file system is taken) is a new path each
+  call.
 - On Windows only, upstream's export also skips the up-to-date shortcut
   when a library file already on the folder must move to its newer
   spelling (`requested_audio_migration`, `lib.rs:738`, `cfg!(windows)` at
@@ -323,12 +350,13 @@ the options, `write_export_registered` (`:2358`) for the progress and its
 1. **Read-only mode**: `refused`, `read_only_mode`, before anything is
    looked at: the library, the folder, the ids, the options; the progress
    callback and the cancel are not called.
-2. **The source and the target.** The `master.db` given is read as bytes
-   for its SHA-256 (the read-back's), then into the SDK's private copy; the
-   installed library is refused (`target_unsafe`). The folder's checks
-   (*Preview*, step 1: `not_found`, `target_unsafe`). rekordbox (the app,
-   not its agent) running: `app_running`, "Quit rekordbox before syncing
-   this USB." (the app's `reserve_export`).
+2. **rekordbox** (the app, not its agent) running: `app_running`, "Quit
+   rekordbox before syncing this USB.", first, as the app's
+   `reserve_export` checks it. **The source and the target.** The
+   `master.db` given is read as bytes for its SHA-256 (the read-back's),
+   then into the SDK's private copy; the installed library is refused
+   (`target_unsafe`). The folder's checks (*Preview*, step 1: `not_found`,
+   `target_unsafe`, a symlink under the folder included).
 3. **The ids** that need no library: `nothing_to_export`, `not_found`.
 4. **The folder's lock, without waiting** (`try_read_lease`): another
    program holds it: `folder_busy`. The volume's identity is captured
@@ -350,7 +378,8 @@ the options, `write_export_registered` (`:2358`) for the progress and its
 7. **Before**: the folder's listing (each entry's path, type, size and
    time; nothing followed), its manifest, both libraries read with
    upstream's reader (`Snapshot::read`), and the size and time of every
-   selected track's audio and of the share files the selection names.
+   selected track's audio and of the share files the selection names. A
+   symlink in that listing is refused again (`target_unsafe`).
    rekordbox again, as the app's `write_export` checks it again: "Quit
    rekordbox before syncing this USB so only one application writes its
    libraries." The volume's identity again.
@@ -376,8 +405,7 @@ the options, `write_export_registered` (`:2358`) for the progress and its
 10. The outcome: `exported`.
 
 After any outcome but `exported`, the SDK asks `recovery_pending` itself
-and reports it: upstream turns every failure into `Cancelled` once the
-cancel flag is set (`lib.rs:1219`), a failed publication's included.
+and reports it.
 
 ### Progress and cancel
 
@@ -395,12 +423,22 @@ cheap. A cancel before publication drops the stage and leaves the folder's
 previous export: `cancelled`, with `folder_changed` naming what differs
 from how the call found the folder (on a folder that had no export,
 upstream's empty `Contents/`, `USBANLZ/` and `rekordbox/` and its lock
-file; nothing when the cancel came before upstream's export). Once
-publication starts it runs to its end, and the outcome is `exported`.
+file; nothing when the cancel came before upstream's export; after a
+recovery, what the recovery changed too). Publication cannot be stopped:
+from upstream's `publishing` event on the SDK no longer asks `cancelled`
+(decision 13 of cycle 4). Upstream turns any error into `Cancelled` while
+the flag is set (`lib.rs:1219`), and its last cancel check is just before
+that event (`lib.rs:2287`), so without this a failure of the publication,
+of its check or of the clean-up after it would read as a cancel. A cancel
+that comes after it changes nothing: the outcome is `exported`, or
+`failed` with the real error.
 
-A panic anywhere in the call, the caller's callbacks included, is
-`failed`, `internal`: a panic during the copy drops the stage as it
-unwinds, and nothing is published.
+A panic anywhere in the call is `failed`, `internal`. A panic in
+`progress` or `cancelled` while upstream's export runs is caught where it
+happens: before publication it stops the export as a cancel does (the
+stage dropped, nothing published), after it the export runs to its end;
+either way the outcome is `failed`, `internal`, "the progress callback
+panicked: ..." (or "the cancel callback").
 
 ### Missing audio, and a path that is not absolute here
 
@@ -411,8 +449,11 @@ from an earlier export, upstream keeps that copy instead and warns
 (`source-unavailable`). The outcome's `skipped` lists each skipped track
 with its id, title, stored path and the path map's local path (upstream
 reports titles; the SDK matches each to the selection's missing list, in
-order; an up-to-date export lists the missing tracks the last one skipped,
-which upstream's shortcut does not report).
+order, and takes the ids from there; an up-to-date export lists the
+missing tracks the last one skipped, which upstream's shortcut does not
+report). The read-back lets a track be absent by those ids, and for a
+failed track (`title: reason`) by the selected tracks whose title is
+exactly the longest title the text starts with.
 
 **A path that is not absolute here** (a library made on Windows read here)
 is the one path the selection leaves as it is when none of a row's paths
@@ -423,10 +464,12 @@ folder at the file system's root that the SDK checks is not there before
 each call (if it is, a folder in the call's private temp folder that is
 not there instead). Upstream then treats the track as any missing source:
 skipped, or the folder's copy kept. The path is the same every call, so an
-unchanged selection stays up to date. Pinned by `usb_export.rs` (a stored
-path `Cargo.toml`, a file in the tests' working directory: skipped, not
-copied, and no path upstream recorded is relative) and by the unit test
-in `usb/export.rs`.
+unchanged selection stays up to date. Upstream records it: it is a key of
+the folder manifest's `generation.inputs` (with no revision, as for any
+missing source). The preview hands upstream's estimate the same path.
+Pinned by `usb_export.rs` (a stored path `Cargo.toml`, a file in the
+tests' working directory: skipped, not copied, and no path upstream
+recorded is relative) and by the unit test in `usb/export.rs`.
 
 ### The read-back
 
@@ -444,7 +487,8 @@ Each a read, every check run, each mismatch named in `read_back.problems`:
    as the selection built them (a track kept as the folder had it, with a
    warning, is not compared); its audio a file of the source's size; its
    analysis files parsing (`rbl-anlz`) and the extended file holding the
-   library's cues (each slot and position).
+   library's cues (each slot and position); a track with cues in the
+   library and no extended file is a mismatch.
 3. **Kept playlists**: every playlist the folder held before (in each
    library) that the selection does not name (another writer's, a
    player's, one the library has since deleted) still there, in its place,
@@ -458,7 +502,11 @@ Each a read, every check run, each mismatch named in `read_back.problems`:
    the folder, not another writer's track it carried). A folder may go only
    from under `Contents/` or a place an export writes. `DEVSETTING.DAT` and
    the My Settings files are written only where there were none, so one
-   that was there must stay as it was.
+   that was there must stay as it was. The folders an operating system
+   keeps at the top of a volume for its own use (`.Spotlight-V100`,
+   `.fseventsd`, `.Trashes`, `.TemporaryItems`, `System Volume
+   Information`) change on their own and are not compared; a folder that
+   cannot be read is listed, not entered.
 5. **Leftovers**: no `.rbxport-staging-*`, `.rbxport-retired-*` or
    `.rbxport-publication` on the folder.
 6. **Source**: the `master.db` given has the SHA-256 it had at step 2; the
@@ -482,6 +530,9 @@ when it returns.
 
 ### Known limits (the write)
 
+- The symlink check lists the folder; a link made between the last
+  listing (under the lease, just before the call) and upstream's own
+  writes is not seen.
 - The lease is let go before recovery and again just before upstream's
   export: a writer that starts in between makes upstream's export (or its
   recovery) wait on the folder's lock, which upstream takes waiting.

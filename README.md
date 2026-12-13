@@ -180,9 +180,10 @@ edit's own answer (`docs/library-edits.md`, *Cues*).
    and what is asked added). `LibraryCopy::preview_export` is the dry run, a
    read: the selection, what would be copied, kept, removed and missing,
    the space, and whether it would refuse. `export_to_folder` (feature
-   `write`) is the export: read-only mode, the folder's checks (not a link,
-   not `/`, the home folder or a top-level system folder, not beside the
-   library), rekordbox not running (nothing lifts it), the folder's lock
+   `write`) is the export: read-only mode, rekordbox not running (nothing
+   lifts it), the folder's checks (not a link and holding none, not `/` or
+   a folder directly under it, not the home folder or above it, not beside
+   the library), the folder's lock
    not held, an interrupted export recovered first, then upstream's preview
    (its refusals before anything is made), upstream's export with the app's
    options, with progress and a cancel, and a read-back of the databases,

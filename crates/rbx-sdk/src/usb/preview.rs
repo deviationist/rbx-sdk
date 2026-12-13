@@ -270,10 +270,13 @@ pub(crate) fn preview(
         Ok(name) => name,
         Err(e) => return Ok((with_refusal(out, export_refusal(e)?), None)),
     };
-    let inputs = Inputs {
+    let mut inputs = Inputs {
         settings: Settings::for_folder(folder, root_name),
         selection: built,
     };
+    // As the write hands it: a path that is not absolute here never
+    // reaches upstream, so its estimate never stats the working directory.
+    selection::keep_from_upstream(&mut inputs.selection.tracks, copy.private_dir());
     let options = inputs.settings.options(&inputs.selection);
     let plan = match rbl_export::plan::preview(
         folder,

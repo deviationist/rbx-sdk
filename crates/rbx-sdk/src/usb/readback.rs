@@ -5,7 +5,7 @@
 //! with upstream's readers, and the `master.db` given is read as bytes for
 //! its SHA-256.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -13,89 +13,13 @@ use std::path::{Path, PathBuf};
 
 use rbl_export::snapshot::Snapshot;
 
+pub(crate) use super::folder::{listing, Listing};
+use super::folder::{nanos, Entry, Kind};
 use super::model::{
     ChangeState, CheckState, FolderChanges, LeftoverState, ReadBack, ReadBackCheck, ReadBackProblem,
 };
 use super::selection::{self, ExportSelection};
 use crate::sha256::sha256_hex_reader;
-
-/// What an entry is, as `symlink_metadata` gives it (links not followed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Dir,
-    File,
-    Link,
-    Other,
-}
-
-/// One entry of a listing: its kind, size and modification time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Entry {
-    pub kind: Kind,
-    pub size: u64,
-    pub modified_ns: i128,
-}
-
-/// Every entry under a folder, by its path relative to the folder
-/// (`/`-separated), links not followed.
-pub(crate) type Listing = BTreeMap<String, Entry>;
-
-fn nanos(time: io::Result<std::time::SystemTime>) -> i128 {
-    match time.map(|t| t.duration_since(std::time::UNIX_EPOCH)) {
-        Ok(Ok(after)) => i128::try_from(after.as_nanos()).unwrap_or(i128::MAX),
-        Ok(Err(before)) => -i128::try_from(before.duration().as_nanos()).unwrap_or(i128::MAX),
-        Err(_) => 0,
-    }
-}
-
-fn entry(meta: &fs::Metadata) -> Entry {
-    let kind = if meta.file_type().is_symlink() {
-        Kind::Link
-    } else if meta.is_dir() {
-        Kind::Dir
-    } else if meta.is_file() {
-        Kind::File
-    } else {
-        Kind::Other
-    };
-    Entry {
-        kind,
-        size: if kind == Kind::Dir { 0 } else { meta.len() },
-        modified_ns: nanos(meta.modified()),
-    }
-}
-
-/// The folder's listing: every entry under it, its kind, size and time.
-/// Folders are entered, links never followed. An entry that goes while
-/// the folder is listed is left out.
-pub(crate) fn listing(folder: &Path) -> io::Result<Listing> {
-    fn walk(dir: &Path, prefix: &str, out: &mut Listing) -> io::Result<()> {
-        for item in fs::read_dir(dir)? {
-            let item = item?;
-            let path = item.path();
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
-            };
-            let name = item.file_name().to_string_lossy().into_owned();
-            let relative = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let found = entry(&meta);
-            out.insert(relative.clone(), found);
-            if found.kind == Kind::Dir {
-                walk(&path, &relative, out)?;
-            }
-        }
-        Ok(())
-    }
-    let mut out = Listing::new();
-    walk(folder, "", &mut out)?;
-    Ok(out)
-}
 
 /// What differs between two listings. A folder counts as changed only when
 /// it is no longer a folder: what is added to it changes its own size and
@@ -582,8 +506,19 @@ fn files_of(
         );
         return;
     }
+    let has_cues = track.cues.as_ref().is_some_and(|cues| !cues.is_empty());
     let ext = dat.with_extension("EXT");
     if !ext.is_file() {
+        if has_cues {
+            problems.add(
+                ReadBackCheck::Selection,
+                format!(
+                    "the track {} has cues in the library but no extended analysis file on \
+                     the folder to hold them",
+                    track.id
+                ),
+            );
+        }
         return;
     }
     let cues = match rbl_anlz::Anlz::read(&ext) {
@@ -739,6 +674,23 @@ fn export_writes(path: &str, root: &str) -> bool {
         .contains(&inside)
 }
 
+/// The folders an operating system keeps at the top of a volume for its
+/// own use (macOS's search index, event log and trash, Windows' system
+/// folder): they change on their own, whatever an export does.
+const VOLUME_OWN: &[&str] = &[
+    ".Spotlight-V100",
+    ".fseventsd",
+    ".Trashes",
+    ".TemporaryItems",
+    "System Volume Information",
+];
+
+/// Whether `path` (relative to the folder) is in or is one of
+/// [`VOLUME_OWN`].
+fn volume_own(path: &str) -> bool {
+    VOLUME_OWN.contains(&path.split('/').next().unwrap_or_default())
+}
+
 /// A path as upstream compares paths on a folder: NFC, lowercased.
 fn path_key(path: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
@@ -781,7 +733,7 @@ fn other_files(expected: &Expected<'_>, problems: &mut Problems) {
         if !gone && !differs {
             continue;
         }
-        if export_writes(path, root) {
+        if export_writes(path, root) || volume_own(path) {
             continue;
         }
         let in_contents = path == "Contents" || path.starts_with("Contents/");
@@ -929,6 +881,14 @@ mod tests {
         ] {
             assert!(export_writes(path, "PIONEER"), "{path}");
         }
+        for path in [
+            ".Trashes",
+            ".Spotlight-V100/Store",
+            "System Volume Information/x",
+        ] {
+            assert!(volume_own(path), "{path}");
+        }
+        assert!(!volume_own("Contents/.Trashes"));
         for path in [
             "Contents/a/b/c.mp3",
             "PIONEER/DEVSETTING.DAT",

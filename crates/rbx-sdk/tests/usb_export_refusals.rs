@@ -1,15 +1,15 @@
 //! `export_to_folder`'s refusals, each before upstream's export has made
 //! anything: the folder not there or not a folder (`not_found`); a
-//! symlink, the home folder, inside the library's folder or holding it
-//! (`target_unsafe`); no id, an id in another spelling, a playlist,
+//! symlink, a folder holding a symlink anywhere under it, the home
+//! folder, inside the library's folder or holding it (`target_unsafe`); no id, an id in another spelling, a playlist,
 //! history or track not in the library (`nothing_to_export`, `not_found`);
 //! a folder another program is writing (`folder_busy`); rekordbox running
 //! (`app_running`, the app only); too little space (`no_space`); and
 //! upstream's conflicts (another library's export, libraries under both
 //! roots, two libraries that disagree). Each checks the folder's listing
 //! and the library are byte for byte as they were, and that no folder or
-//! lock file was made. `/` and the top-level system folders are refused by
-//! the same check as the home folder, tested on their paths alone
+//! lock file was made. `/` and the folders directly under it are refused
+//! by the same check as the home folder, tested on their paths alone
 //! (`src/usb/folder.rs`): no test points an export at them. Read-only mode
 //! is `write_access.rs`. Feature `write`; run only by `make test-usb`
 //! (`usb_common`).
@@ -113,6 +113,50 @@ fn the_folder_checks() {
         let refusal = refused(&lib, folder, &r);
         assert_eq!(refusal.reason, ExportRefusalReason::TargetUnsafe);
         assert!(refusal.message.contains(words), "{}", refusal.message);
+    }
+}
+
+/// Decision 12 of cycle 4: a folder holding a symlink anywhere under it
+/// is refused, the link named, before anything is written; the link's
+/// target is not touched. Upstream would follow it: `Contents` linked to a
+/// music folder would put the export's audio there, and a later export
+/// would delete from it.
+#[test]
+fn a_symlink_under_the_folder_is_refused() {
+    if !usb_common::enabled() {
+        return;
+    }
+    let lib = usb_library(DB_ID);
+    let r = request(&[ids::PEAK], &[]);
+    let music = lib.root.path().join("elsewhere");
+    fs::create_dir(&music).unwrap();
+    fs::write(music.join("mine.mp3"), b"not the export's").unwrap();
+    let outside = tree(&music);
+    for (name, link) in [
+        ("contents", "Contents"),
+        ("analysis", "PIONEER/USBANLZ"),
+        ("deep", "PIONEER/rekordbox/export.pdb"),
+    ] {
+        let stick = lib.stick(name);
+        let at = stick.join(link);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&music, &at).unwrap();
+        let refusal = refused(&lib, &stick, &r);
+        assert_eq!(refusal.reason, ExportRefusalReason::TargetUnsafe, "{link}");
+        assert!(
+            refusal
+                .message
+                .contains(&format!("holds a symlink, {link}")),
+            "{}",
+            refusal.message
+        );
+        assert_eq!(tree(&music), outside, "the link's target is untouched");
+        // The preview, the same check, says so too.
+        let preview = lib.copy().preview_export(&stick, &r).unwrap();
+        assert_eq!(
+            preview.refusal.map(|r| r.reason),
+            Some(ExportRefusalReason::TargetUnsafe)
+        );
     }
 }
 

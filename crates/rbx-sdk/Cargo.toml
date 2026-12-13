@@ -28,6 +28,7 @@ rekordbox = [
     "dep:rbl-onelibrary",
     "dep:rbl-devices",
     "dep:fs2",
+    "dep:dirs",
 ]
 # Exposes the `testing` module (generated audio, fixtures); its tag and
 # library helpers also need `rekordbox`.
@@ -75,6 +76,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 # upstream's export checks it): upstream's own line in `rbl-core`'s
 # manifest, so the tree gains no package.
 fs2 = { version = "0.4", optional = true }
+# The user's home folder for the export's folder check (`HOME`, else the
+# user database): upstream's own line in `rbl-core`'s manifest, so the tree
+# gains no package.
+dirs = { version = "5", optional = true }
 
 # The artwork image check opens the image without blocking (`O_NONBLOCK`),
 # so a FIFO in its place never blocks it. Already in the tree through

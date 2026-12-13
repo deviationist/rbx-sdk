@@ -714,6 +714,87 @@ fn a_panicking_callback_is_a_failure() {
         .file_name()
         .to_string_lossy()
         .starts_with(".rbxport-staging-")));
+    // A panic in the cancel callback, once upstream's export runs.
+    let stick = lib.stick("usb2");
+    let asked = std::cell::Cell::new(0_u32);
+    let outcome = with_volume_file_system(None, || {
+        rbx_sdk::export_to_folder(
+            &lib.master,
+            &stick,
+            &request(&[ids::WARM_UP], &[]),
+            &write_options(None),
+            &mut |_| {},
+            &|| {
+                asked.set(asked.get() + 1);
+                assert!(asked.get() < 5, "the caller's cancel panicked");
+                false
+            },
+        )
+    });
+    let ExportOutcome::Failed(f) = outcome else {
+        panic!("{outcome:#?}");
+    };
+    assert!(
+        f.error.message.starts_with("the cancel callback panicked"),
+        "{}",
+        f.error.message
+    );
+    assert!(!stick.join("PIONEER/rekordbox/export.pdb").exists());
+}
+
+/// Decision 13 of cycle 4: a cancel asked from `publishing` on does not
+/// hide a failure of the publication. The caller's flag is set at the
+/// `publishing` event and the export's `rekordbox/` folder made read-only
+/// there, so publishing its databases fails: the outcome is `failed`, with
+/// that error, not `cancelled` (upstream alone would say `Cancelled`).
+#[test]
+fn a_cancel_after_publishing_starts_does_not_hide_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    /// Gives the folder its mode back, so the test's folder can go.
+    struct Writable(PathBuf);
+    impl Drop for Writable {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+    if !usb_common::enabled() {
+        return;
+    }
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: a read-only folder does not stop root");
+        return;
+    }
+    let lib = usb_library(DB_ID);
+    let stick = lib.stick("usb");
+    let databases = stick.join("PIONEER/rekordbox");
+    let _writable = Writable(databases.clone());
+    let flag = std::cell::Cell::new(false);
+    usb_common::no_rekordbox_settings();
+    let outcome = with_volume_file_system(None, || {
+        rbx_sdk::export_to_folder(
+            &lib.master,
+            &stick,
+            &request(&[ids::WARM_UP], &[]),
+            &write_options(None),
+            &mut |p| {
+                if p.stage == "publishing" {
+                    flag.set(true);
+                    fs::set_permissions(&databases, fs::Permissions::from_mode(0o555)).unwrap();
+                }
+            },
+            &|| flag.get(),
+        )
+    });
+    assert!(flag.get(), "the export reached publishing");
+    let ExportOutcome::Failed(f) = &outcome else {
+        panic!("the failure was hidden: {outcome:#?}");
+    };
+    assert!(f.folder_changed);
+    assert!(
+        f.error.message.to_lowercase().contains("permission denied"),
+        "{}",
+        f.error.message
+    );
 }
 
 /// On macOS only (the on-demand macOS run): disk images the test makes and

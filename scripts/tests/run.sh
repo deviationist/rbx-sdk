@@ -1761,6 +1761,18 @@ rbl_devices::eject::eject(p)
 rbl_devices::format::format(p, l)
 rbl_devices::settings::write(p, &s)
 rbl_devices::settings::edit(p, f)
+rbl_export::sync_record::write(d, &r)
+manifest.save(d)
+rbl_export::Manifest::save_at(d, p)
+cache.prune(8)
+cache.invalidate(p)
+cache.with_converted(p, f, &mut g, &c)
+rbl_export::cache::PreparationCache::original(&c, p)
+rbl_export::device_library::grid_write_lease(d)
+rbl_core::durable::read_lock(d)
+rbl_core::durable::Publication::new(d, n)
+rbl_core::durable::persist_new(a, b)
+rbl_core::durable::remove_tree(p)
 EOF
 
   # Aliases and re-exports of flagged items.
@@ -1799,6 +1811,9 @@ use rbl_export::*;
 use rbl_export as e;
 use rbl_devices::settings::{write, DevSetting};
 use rbl_devices::*;
+use rbl_core::durable::{Publication, VolumeIdentity};
+use rbl_core::durable::*;
+use rbl_core::durable as d;
 EOF
 
   # OpenMode::ReadOnly and an ordinary alias are fine.
@@ -1807,7 +1822,7 @@ EOF
   eq "$rc" 0 "ReadOnly, harmless aliases and Vec::truncate pass"
 
   # Upstream's export reads are not writes.
-  lib 'use rbl_export::{Manifest, ExportRoot}; use rbl_devices::settings::{DevSetting, KeyDisplay}; pub fn r(d: &std::path::Path) { let _ = rbl_export::verify_databases(d); let _ = rbl_export::recovery_pending(d); let _ = rbl_export::export_root_name_with(d, None); let _ = rbl_export::plan::preview; let _ = rbl_export::verification_failure; let _ = rbl_devices::list(); }'
+  lib 'use rbl_export::{Manifest, ExportRoot}; use rbl_devices::settings::{DevSetting, KeyDisplay}; pub fn r(d: &std::path::Path) { let _ = rbl_export::verify_databases(d); let _ = rbl_export::recovery_pending(d); let _ = rbl_export::export_root_name_with(d, None); let _ = rbl_export::plan::preview; let _ = rbl_export::verification_failure; let _ = rbl_devices::list(); let _ = rbl_core::durable::try_read_lease(d); let _ = rbl_core::durable::VolumeIdentity::capture(d); let _ = rbl_export::sync_record::read(d); }'
   ws >/dev/null; rc=$?
   eq "$rc" 0 "upstream's export reads pass"
 

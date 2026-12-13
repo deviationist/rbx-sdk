@@ -667,6 +667,53 @@ pub(crate) fn source_audio(folder_path: &str, alternates: &[String]) -> PathBuf 
         .unwrap_or(first)
 }
 
+/// Where a track whose stored path is not absolute here is pointed for
+/// upstream's export: a folder at the file system's root that does not
+/// exist (checked before each call), so upstream finds no file, skips the
+/// track (or keeps the folder's copy, as for any missing source) and
+/// never reads the working directory. The same path every call, so an
+/// unchanged selection stays up to date.
+#[cfg(unix)]
+const NOT_HERE: &str = "/.rbx-sdk-path-not-absolute-here";
+
+/// Where a path that is not absolute here goes: under [`NOT_HERE`] when
+/// nothing is there, else under `private`, a private folder of the call
+/// (the library copy's for the preview, the export's own for the write): a
+/// new path each call, so such a selection is never up to date, but still
+/// never read from the working directory.
+fn not_here_base(private: &Path) -> PathBuf {
+    #[cfg(unix)]
+    if std::fs::symlink_metadata(NOT_HERE).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return PathBuf::from(NOT_HERE);
+    }
+    private.join("not-absolute-here")
+}
+
+/// Decision 11 carried into decision 6, the firm requirement of
+/// `docs/plans/usb-export.md` (*The write*, step 5): a track whose stored
+/// path is not absolute here (the only path the selection leaves as it is
+/// when none of a row's paths is a file) never reaches upstream's export
+/// with that path, which upstream would read from the working directory.
+/// It is handed over as a path that names no file (in a folder that does
+/// not exist, by the path's SHA-256), so upstream treats it as any missing
+/// source: skipped and reported, or the folder's copy kept with a
+/// `source-unavailable` warning, as the app does for a missing file. The
+/// preview hands upstream's estimate the same path, so the two agree.
+///
+/// The path is what upstream records: it is a key of the manifest's
+/// `generation.inputs` on the folder (with no revision, as for any missing
+/// source).
+pub(crate) fn keep_from_upstream(tracks: &mut [rbl_export::SourceTrack], private: &Path) {
+    let base = not_here_base(private);
+    for track in tracks.iter_mut() {
+        if !track.source_path.is_absolute() {
+            let name = crate::sha256::sha256_hex(track.source_path.to_string_lossy().as_bytes());
+            track.source_path = base.join(name);
+        }
+    }
+}
+
 /// One selected track whose audio is not there to read, with the selected
 /// playlists that hold it.
 pub(crate) struct MissingFile {
