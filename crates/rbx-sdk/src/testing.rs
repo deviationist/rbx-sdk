@@ -36,8 +36,10 @@ pub use library::{
 };
 #[cfg(feature = "rekordbox")]
 pub use tagged::{tag_with_lofty, tiny_jpeg, tiny_png};
+#[cfg(feature = "write")]
+pub use usb::with_before_read_back;
 #[cfg(feature = "rekordbox")]
-pub use usb::{usb_export_inputs, with_free_space, UsbExportInputs};
+pub use usb::{usb_export_inputs, with_free_space, with_volume_file_system, UsbExportInputs};
 
 /// Runs `f` with the SDK's process check (the write checks' second tier)
 /// answering `apps` on this thread, instead of reading the process list:

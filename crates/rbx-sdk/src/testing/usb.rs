@@ -85,3 +85,43 @@ pub fn with_free_space<T>(bytes: u64, f: impl FnOnce() -> T) -> T {
     let _restore = Restore(stand_in::replace(Some(bytes)));
     f()
 }
+
+/// Runs `f` with the export's device list (`rbl_devices::list`, which the
+/// write asks for the file system of the volume mounted at the folder, to
+/// pick the root spelling as the app does) answering `file_system` for
+/// every folder on this thread: `None` for a folder that is no listed
+/// device's mount point (`PIONEER`), `Some("hfs")` for an HFS+ volume
+/// (`.PIONEER`). So no test lists this machine's volumes. The thread's own
+/// list comes back when `f` returns or panics. For tests.
+pub fn with_volume_file_system<T>(file_system: Option<&str>, f: impl FnOnce() -> T) -> T {
+    use crate::usb::folder::volume_stand_in::{self as stand_in, Volume};
+    /// Puts back the stand-in that was there, on return or unwind.
+    struct Restore(Option<Volume>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            stand_in::replace(self.0.take());
+        }
+    }
+    let _restore = Restore(stand_in::replace(Some(Volume(
+        file_system.map(str::to_owned),
+    ))));
+    f()
+}
+
+/// Runs `f` with `hook` called on this thread just before the export's
+/// read-back (feature `write`), with the folder: a test changes a file
+/// there, or a source, to see the read-back name it. The thread's own hook
+/// (none) comes back when `f` returns or panics. For tests.
+#[cfg(feature = "write")]
+pub fn with_before_read_back<T>(hook: impl Fn(&Path) + 'static, f: impl FnOnce() -> T) -> T {
+    use crate::usb::readback::hook::{self, Hook};
+    /// Puts back the hook that was there, on return or unwind.
+    struct Restore(Option<Hook>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            hook::replace(self.0.take());
+        }
+    }
+    let _restore = Restore(hook::replace(Some(std::rc::Rc::new(hook))));
+    f()
+}

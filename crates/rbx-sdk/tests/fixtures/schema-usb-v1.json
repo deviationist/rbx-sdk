@@ -1,5 +1,214 @@
 {
   "usb": {
+    "export": {
+      "cancelled": {
+        "folder": "/work/usb",
+        "folder_changed": {
+          "added": [
+            ".rbxport-write.lock",
+            "Contents",
+            "PIONEER",
+            "PIONEER/USBANLZ",
+            "PIONEER/rekordbox"
+          ],
+          "changed": [],
+          "removed": []
+        },
+        "recovered": false,
+        "recovery_pending": false,
+        "schema_version": 1,
+        "status": "cancelled"
+      },
+      "exported": {
+        "analysis_files": 36,
+        "artwork_files": 8,
+        "bytes_copied": 1203391744,
+        "elapsed_ms": 161250,
+        "failed_tracks": [
+          "Broken: could not read the audio"
+        ],
+        "folder": "/work/usb",
+        "in_place": 0,
+        "mode": "add",
+        "playlists": 3,
+        "playlists_added": 1,
+        "playlists_removed": 0,
+        "read_back": {
+          "databases": "ok",
+          "kept_playlists": 1,
+          "leftovers": "none",
+          "other_files": "unchanged",
+          "problems": [],
+          "selection": "ok",
+          "source": "unchanged"
+        },
+        "recovered": false,
+        "removed": 2,
+        "reused": 25,
+        "schema_version": 1,
+        "skipped": [
+          {
+            "id": "10011",
+            "local_path": "/srv/music/Juliet/windows-track.wav",
+            "path": "C:\\Music\\Juliet\\windows-track.wav",
+            "title": "Windows Track"
+          },
+          {
+            "id": null,
+            "local_path": null,
+            "path": null,
+            "title": "Gone Meanwhile"
+          }
+        ],
+        "status": "exported",
+        "tracks": 37,
+        "tracks_added": 12,
+        "tracks_updated": 0,
+        "up_to_date": false,
+        "warnings": [
+          {
+            "detail": null,
+            "reason": "source-unavailable",
+            "title": "Cold Water",
+            "track_id": "10005"
+          }
+        ]
+      },
+      "exported_up_to_date": {
+        "analysis_files": 36,
+        "artwork_files": 8,
+        "bytes_copied": 0,
+        "elapsed_ms": 161250,
+        "failed_tracks": [],
+        "folder": "/work/usb",
+        "in_place": 0,
+        "mode": "add",
+        "playlists": 3,
+        "playlists_added": 0,
+        "playlists_removed": 0,
+        "read_back": {
+          "databases": "ok",
+          "kept_playlists": 1,
+          "leftovers": "none",
+          "other_files": "unchanged",
+          "problems": [],
+          "selection": "ok",
+          "source": "unchanged"
+        },
+        "recovered": true,
+        "removed": 0,
+        "reused": 37,
+        "schema_version": 1,
+        "skipped": [
+          {
+            "id": "10011",
+            "local_path": "/srv/music/Juliet/windows-track.wav",
+            "path": "C:\\Music\\Juliet\\windows-track.wav",
+            "title": "Windows Track"
+          },
+          {
+            "id": null,
+            "local_path": null,
+            "path": null,
+            "title": "Gone Meanwhile"
+          }
+        ],
+        "status": "exported",
+        "tracks": 37,
+        "tracks_added": 0,
+        "tracks_updated": 0,
+        "up_to_date": true,
+        "warnings": []
+      },
+      "failed_disconnected": {
+        "error": {
+          "kind": "not_found",
+          "message": "The USB was disconnected during the sync. Plug it back in and sync again; the sync picks up from there. (No such file or directory (os error 2))"
+        },
+        "folder": "/work/usb",
+        "folder_changed": true,
+        "previous_restored": false,
+        "read_back": null,
+        "recovery_pending": true,
+        "schema_version": 1,
+        "status": "failed"
+      },
+      "failed_previous_restored": {
+        "error": {
+          "kind": "internal",
+          "message": "USB sync conflict: USB sync conflict: Published generation did not verify: the databases could not be read back; the previous library was restored"
+        },
+        "folder": "/work/usb",
+        "folder_changed": false,
+        "previous_restored": true,
+        "read_back": null,
+        "recovery_pending": false,
+        "schema_version": 1,
+        "status": "failed"
+      },
+      "failed_read_back": {
+        "error": {
+          "kind": "internal",
+          "message": "/work/usb holds an export that did not read back as expected: do not take it to a player; export again, or recreate the folder. export.pdb: the playlist \"Sets / Warm-up\" is not there; entries an export does not write changed: notes.txt changed"
+        },
+        "folder": "/work/usb",
+        "folder_changed": true,
+        "previous_restored": false,
+        "read_back": {
+          "databases": "ok",
+          "kept_playlists": 1,
+          "leftovers": "none",
+          "other_files": "changed",
+          "problems": [
+            {
+              "check": "selection",
+              "detail": "export.pdb: the playlist \"Sets / Warm-up\" is not there"
+            },
+            {
+              "check": "other_files",
+              "detail": "entries an export does not write changed: notes.txt changed"
+            }
+          ],
+          "selection": "mismatch",
+          "source": "unchanged"
+        },
+        "recovery_pending": false,
+        "schema_version": 1,
+        "status": "failed"
+      },
+      "refused_app_running": {
+        "folder": "/work/usb",
+        "message": "Quit rekordbox before syncing this USB.",
+        "reason": "app_running",
+        "recovered": false,
+        "schema_version": 1,
+        "status": "refused"
+      },
+      "refused_conflict": {
+        "folder": "/work/usb",
+        "message": "This USB belongs to a different or older unverified master library. Import its contents in rekordbox before changing its ownership.",
+        "reason": "conflict",
+        "recovered": true,
+        "schema_version": 1,
+        "status": "refused"
+      },
+      "refused_read_only_mode": {
+        "folder": "/work/usb",
+        "message": "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)",
+        "reason": "read_only_mode",
+        "recovered": false,
+        "schema_version": 1,
+        "status": "refused"
+      },
+      "refused_target_unsafe": {
+        "folder": "/work/usb",
+        "message": "/ is the root of the file system: an export writes Contents/ and PIONEER/ at the top of the folder it is given; give a folder of its own (a stick's mount point, or a folder below one)",
+        "reason": "target_unsafe",
+        "recovered": false,
+        "schema_version": 1,
+        "status": "refused"
+      }
+    },
     "preview": {
       "up_to_date": {
         "counts": {
@@ -400,6 +609,50 @@
         "verdict": "would_refuse"
       }
     },
+    "progress": [
+      {
+        "bytes_done": 0,
+        "bytes_total": 0,
+        "can_cancel": true,
+        "copied": 0,
+        "done": 0,
+        "reused": 0,
+        "stage": "selecting",
+        "title": "",
+        "total": 0,
+        "tracks_done": 0,
+        "tracks_total": 0,
+        "unit": ""
+      },
+      {
+        "bytes_done": 4194304,
+        "bytes_total": 9437184,
+        "can_cancel": true,
+        "copied": 11,
+        "done": 0,
+        "reused": 25,
+        "stage": "copying",
+        "title": "Night Drive",
+        "total": 0,
+        "tracks_done": 11,
+        "tracks_total": 37,
+        "unit": "bytes"
+      },
+      {
+        "bytes_done": 0,
+        "bytes_total": 0,
+        "can_cancel": false,
+        "copied": 12,
+        "done": 0,
+        "reused": 25,
+        "stage": "publishing",
+        "title": "",
+        "total": 0,
+        "tracks_done": 0,
+        "tracks_total": 0,
+        "unit": ""
+      }
+    ],
     "refusal_reasons": [
       "read_only_mode",
       "app_running",

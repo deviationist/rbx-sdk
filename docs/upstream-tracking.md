@@ -247,15 +247,26 @@ in `src-tauri/src/commands.rs`: `ExportSelection` (the struct,
 `missing_export_files` and `validate_export_files` (the selection and the
 preflight); `estimate_sync` (how the app calls `plan::preview` and words
 its estimate); `write_export` and `reserve_export` (the options, the
-settings files, the refusals). In `src-tauri/src/device_settings.rs`:
+settings files, the refusals and their words); for the write
+(`crates/rbx-sdk/src/usb/export.rs`), `write_export_registered` (the
+`can_cancel` rule), `sync_error`, `export_media_failed`,
+`media_failure_source`, `media_failed`, `MEDIA_FAILED` and
+`MEDIA_FAILURE_CODES` (a failure's words) and `disconnected_during_export`.
+The words themselves are pinned against the source by
+`usb::export::tests::the_words_are_the_apps`; the rules are not. In `src-tauri/src/device_settings.rs`:
 `library_defaults` and `dev_defaults`. In `src/lib/preferences.ts`: the
 `djSystem` and `usbExport` defaults (the stick defaults, "Delete music not
 in any playlist"), and in `src/app/App.tsx` how they reach every export
-call. Upstream's crate side is pinned by the tests: `plan::preview`'s
+call. Upstream's crate side is pinned by the tests (`tests/usb_upstream_pins.rs`
+for the write): `plan::preview`'s
 signature, its refusal of a pending journal, its up-to-date shortcut
 (the one estimate it gives that is not approximate), the conflicts the
 preview passes on, and `reconcile::DEVICE_PLAYLIST_ID_BASE` (copied in
-`usb/preview.rs`, crate-private upstream). Re-read the two up-to-date
+`usb/preview.rs`, crate-private upstream); what `export_cancellable` takes
+that the app never sends, the folders and lock file it makes before its
+first refusal, its mapping of any failure to `Cancelled` once the flag is
+set, its journal from `finalizing` on, and the conflict messages the SDK
+passes on. Re-read the two up-to-date
 shortcuts side by side, since the preview's `up_to_date` stands for the
 export's: `plan::preview`'s (`crates/rbl-export/src/plan.rs`, about lines
 32 to 45 at `v1.11.0`) and `export_cancellable`'s own

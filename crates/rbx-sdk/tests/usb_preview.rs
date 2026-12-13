@@ -171,7 +171,7 @@ fn a_track_taken_out_of_a_held_playlist_is_removed() {
 
 /// A track whose audio is not a file here is listed, with the selected
 /// playlists that hold it and the local path the copy's map gives; the
-/// verdict stays `would_export` (the write refuses unless told to skip).
+/// verdict stays `would_export` (the write skips it and reports it).
 #[test]
 fn a_missing_source_is_listed_with_its_playlists() {
     if !usb_common::enabled() {

@@ -21,6 +21,9 @@ fn refusal(reason: ExportRefusalReason, message: String) -> ExportRefusal {
 /// - not there, or not a folder: `not_found` (the app's own refusal,
 ///   "That device is no longer connected.", `commands.rs:2212`);
 /// - a symlink: `target_unsafe` (upstream's export would follow it);
+/// - `/`, the user's home folder or a top-level system folder, resolved:
+///   `target_unsafe` ([`system_folder`]; the SDK's own, stricter than the
+///   app, decision 11 of cycle 4);
 /// - inside the library's folder (the one holding the `master.db` given)
 ///   or the installed library's, or holding either: `target_unsafe`
 ///   (upstream's export would write beside the library). Compared after
@@ -66,6 +69,16 @@ pub(crate) fn check(
             format!("{shown} cannot be resolved"),
         )));
     };
+    if let Some(what) = system_folder(&target) {
+        return Ok(Err(refusal(
+            ExportRefusalReason::TargetUnsafe,
+            format!(
+                "{shown} is {what}: an export writes Contents/ and PIONEER/ at the top of the \
+                 folder it is given; give a folder of its own (a stick's mount point, or a \
+                 folder below one)"
+            ),
+        )));
+    }
     let mut libraries: Vec<(PathBuf, &str)> = vec![(folder_of(library), "the library's folder")];
     for installed in detect_installed()? {
         libraries.push((folder_of(&installed), "the installed library's folder"));
@@ -95,6 +108,82 @@ pub(crate) fn check(
     }
     Ok(Ok(()))
 }
+
+/// The top-level folders of Linux and macOS that an export must never be
+/// given as its folder: an export writes `Contents/` and `PIONEER/` (and its
+/// lock file) at the top of the folder it is given. Compared after
+/// resolving links, each entry resolved too, so `/tmp` on macOS (a link to
+/// `/private/tmp`) is caught either way. A folder below one of them (a
+/// stick's mount point under `/media/...` or `/Volumes/<name>`, a test
+/// folder under `/tmp/...`) is fine.
+const SYSTEM_FOLDERS: &[&str] = &[
+    "/Applications",
+    "/Library",
+    "/Network",
+    "/System",
+    "/Users",
+    "/Volumes",
+    "/bin",
+    "/boot",
+    "/cores",
+    "/dev",
+    "/etc",
+    "/home",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/media",
+    "/opt",
+    "/private",
+    "/private/etc",
+    "/private/tmp",
+    "/private/var",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/snap",
+    "/srv",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/var",
+];
+
+/// What `target` (resolved) is, when it is `/`, the user's home folder or a
+/// top-level system folder ([`SYSTEM_FOLDERS`]); `None` for any other
+/// folder.
+///
+/// The SDK's own refusal, stricter than rbxport's app, which is given only
+/// the mount points it lists: decision 11 of cycle 4
+/// (`docs/plans/usb-export.md`, *Decisions recorded*), a marked departure.
+/// Only paths are compared (each resolved): nothing in those folders is
+/// read.
+pub(crate) fn system_folder(target: &Path) -> Option<&'static str> {
+    if target.parent().is_none() {
+        return Some("the root of the file system");
+    }
+    let resolved = |path: &Path| fs::canonicalize(path).ok();
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        if resolved(Path::new(&home)).is_some_and(|home| home == target) {
+            return Some("the user's home folder");
+        }
+    }
+    SYSTEM_FOLDERS
+        .iter()
+        .any(|folder| {
+            let folder = Path::new(folder);
+            folder == target
+                || (!MOUNT_PARENTS.contains(&folder.to_str().unwrap_or_default())
+                    && resolved(folder).is_some_and(|f| f == target))
+        })
+        .then_some("a top-level system folder")
+}
+
+/// The folders volumes are mounted under: compared as spelled, never
+/// resolved, so the check does not even stat them.
+const MOUNT_PARENTS: &[&str] = &["/media", "/run", "/Volumes"];
 
 /// The folder's lock, taken shared without waiting, as upstream's own
 /// non-waiting lease (`rbl_core::durable::try_read_lease`): `Ok(None)`
@@ -177,6 +266,58 @@ pub(crate) fn available_space(folder: &Path) -> Option<u64> {
     fs2::available_space(folder).ok()
 }
 
+/// The root spelling the app picks for a volume with no export library yet:
+/// the file system of the listed device mounted at `folder`
+/// (`rbl_devices::list`, `ExportRoot::for_file_system`), `.PIONEER` on
+/// HFS+, else `None` (upstream's `PIONEER`). A folder that is not a listed
+/// device's mount point is `None`, as in the app.
+///
+/// `write_export`, `commands.rs:2575` to `:2578`. The device list asks the
+/// OS for its volumes and the space on each; it reads nothing on them. A
+/// test's stand-in answers instead when one is set on this thread
+/// (`testing::with_volume_file_system`), so no test lists this machine's
+/// volumes.
+#[cfg(feature = "write")]
+pub(crate) fn preferred_root(folder: &Path) -> Option<rbl_export::ExportRoot> {
+    let file_system = match volume_stand_in::current() {
+        Some(volume_stand_in::Volume(file_system)) => file_system,
+        None => rbl_devices::list()
+            .into_iter()
+            .find(|device| device.mount_point == folder)
+            .map(|device| device.file_system),
+    };
+    file_system.and_then(|fs| rbl_export::ExportRoot::for_file_system(&fs))
+}
+
+/// The test stand-in for [`preferred_root`]'s device list: the file system
+/// the folder's volume reports, `None` for a folder that is no listed
+/// device's mount point.
+pub(crate) mod volume_stand_in {
+    use std::cell::RefCell;
+
+    /// What the stand-in answers for every folder.
+    #[derive(Clone)]
+    #[cfg_attr(not(feature = "write"), allow(dead_code))]
+    pub(crate) struct Volume(pub Option<String>);
+
+    thread_local! {
+        static VOLUME: RefCell<Option<Volume>> = const { RefCell::new(None) };
+    }
+
+    /// What this thread's stand-in answers, if one is set.
+    #[cfg_attr(not(feature = "write"), allow(dead_code))]
+    pub(crate) fn current() -> Option<Volume> {
+        VOLUME.with(|v| v.borrow().clone())
+    }
+
+    /// Sets (or with `None` clears) this thread's stand-in; gives the one
+    /// it replaces.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    pub(crate) fn replace(volume: Option<Volume>) -> Option<Volume> {
+        VOLUME.with(|v| v.replace(volume))
+    }
+}
+
 /// The test stand-in for [`available_space`] (`testing::with_free_space`).
 pub(crate) mod stand_in {
     use std::cell::Cell;
@@ -195,5 +336,54 @@ pub(crate) mod stand_in {
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub(crate) fn replace(bytes: Option<u64>) -> Option<u64> {
         FREE.with(|free| free.replace(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decision 11 of cycle 4, on paths alone (no export is pointed at
+    /// them): `/`, the home folder and each top-level system folder are
+    /// refused, resolved; a folder below one is not. The mount parents are
+    /// compared as spelled, never stat'ed.
+    #[test]
+    fn the_root_the_home_folder_and_the_system_folders() {
+        assert_eq!(
+            system_folder(Path::new("/")),
+            Some("the root of the file system")
+        );
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            let home = fs::canonicalize(home).unwrap();
+            assert_eq!(system_folder(&home), Some("the user's home folder"));
+        }
+        for folder in ["/tmp", "/usr", "/etc", "/var", "/bin", "/home", "/opt"] {
+            if let Ok(resolved) = fs::canonicalize(folder) {
+                assert_eq!(
+                    system_folder(&resolved),
+                    Some("a top-level system folder"),
+                    "{folder} as {}",
+                    resolved.display()
+                );
+            }
+        }
+        for folder in ["/media", "/Volumes", "/run", "/Users", "/System"] {
+            assert_eq!(
+                system_folder(Path::new(folder)),
+                Some("a top-level system folder"),
+                "{folder}"
+            );
+        }
+        for below in [
+            "/media/dj/STICK",
+            "/run/media/dj/STICK",
+            "/Volumes/STICK",
+            "/srv/music/usb",
+        ] {
+            assert_eq!(system_folder(Path::new(below)), None, "{below}");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let below = fs::canonicalize(temp.path()).unwrap();
+        assert_eq!(system_folder(&below), None, "{}", below.display());
     }
 }

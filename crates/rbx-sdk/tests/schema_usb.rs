@@ -1,10 +1,16 @@
-//! Shape lock for the USB surface (the export request and its preview): a
-//! hand-built value of each type serialises to exactly the fixture and
+//! Shape lock for the USB surface (the export request, its preview, the
+//! write's outcome and progress): a hand-built value of each type
+//! serialises to exactly the fixture and
 //! round-trips. Any change here is a deliberate fixture edit in the same PR
 //! (`docs/json-shape.md`, versioning rule). Needs the feature `rekordbox`.
 #![cfg(feature = "rekordbox")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)] // one data table
 
+use rbx_sdk::{
+    ChangeState, CheckState, ErrorInfo, ErrorKind, ExportCancelled, ExportFailed, ExportOutcome,
+    ExportProgress, ExportRefused, ExportWarning, ExportedToFolder, FolderChanges, LeftoverState,
+    ReadBack, ReadBackCheck, ReadBackProblem, SkippedTrack,
+};
 use rbx_sdk::{
     ExportMode, ExportPreview, ExportRefusal, ExportRefusalReason, ExportRequest, FolderState,
     FolderWriter, MissingAudio, MissingPlaylist, PreviewCounts, PreviewFolder, PreviewSelection,
@@ -226,6 +232,245 @@ fn refused(
     }
 }
 
+fn read_back() -> ReadBack {
+    ReadBack {
+        databases: CheckState::Ok,
+        selection: CheckState::Ok,
+        kept_playlists: 1,
+        other_files: ChangeState::Unchanged,
+        leftovers: LeftoverState::None,
+        source: ChangeState::Unchanged,
+        problems: Vec::new(),
+    }
+}
+
+fn exported() -> ExportedToFolder {
+    ExportedToFolder {
+        schema_version: USB_SCHEMA_VERSION,
+        folder: "/work/usb".into(),
+        mode: ExportMode::Add,
+        recovered: false,
+        up_to_date: false,
+        tracks: 37,
+        playlists: 3,
+        tracks_added: 12,
+        tracks_updated: 0,
+        reused: 25,
+        in_place: 0,
+        removed: 2,
+        playlists_added: 1,
+        playlists_removed: 0,
+        bytes_copied: 1_203_391_744,
+        analysis_files: 36,
+        artwork_files: 8,
+        skipped: vec![
+            SkippedTrack {
+                id: Some("10011".into()),
+                title: "Windows Track".into(),
+                path: Some("C:\\Music\\Juliet\\windows-track.wav".into()),
+                local_path: Some("/srv/music/Juliet/windows-track.wav".into()),
+            },
+            SkippedTrack {
+                id: None,
+                title: "Gone Meanwhile".into(),
+                path: None,
+                local_path: None,
+            },
+        ],
+        failed_tracks: vec!["Broken: could not read the audio".into()],
+        warnings: vec![ExportWarning {
+            track_id: "10005".into(),
+            title: "Cold Water".into(),
+            reason: "source-unavailable".into(),
+            detail: None,
+        }],
+        read_back: read_back(),
+        elapsed_ms: 161_250,
+    }
+}
+
+fn export_outcomes() -> Vec<(&'static str, ExportOutcome)> {
+    let mut up_to_date = exported();
+    up_to_date.up_to_date = true;
+    up_to_date.recovered = true;
+    up_to_date.tracks_added = 0;
+    up_to_date.removed = 0;
+    up_to_date.playlists_added = 0;
+    up_to_date.bytes_copied = 0;
+    up_to_date.reused = 37;
+    up_to_date.failed_tracks = Vec::new();
+    up_to_date.warnings = Vec::new();
+    let refused = |reason, message: &str| {
+        ExportOutcome::Refused(ExportRefused {
+            schema_version: USB_SCHEMA_VERSION,
+            folder: "/work/usb".into(),
+            reason,
+            message: message.into(),
+            recovered: false,
+        })
+    };
+    let mismatch = ReadBack {
+        selection: CheckState::Mismatch,
+        other_files: ChangeState::Changed,
+        problems: vec![
+            ReadBackProblem {
+                check: ReadBackCheck::Selection,
+                detail: "export.pdb: the playlist \"Sets / Warm-up\" is not there".into(),
+            },
+            ReadBackProblem {
+                check: ReadBackCheck::OtherFiles,
+                detail: "entries an export does not write changed: notes.txt changed".into(),
+            },
+        ],
+        ..read_back()
+    };
+    vec![
+        ("exported", ExportOutcome::Exported(exported())),
+        ("exported_up_to_date", ExportOutcome::Exported(up_to_date)),
+        (
+            "refused_read_only_mode",
+            refused(
+                ExportRefusalReason::ReadOnlyMode,
+                "read-only mode: the caller did not allow writes (AccessMode::ReadOnly)",
+            ),
+        ),
+        (
+            "refused_app_running",
+            refused(
+                ExportRefusalReason::AppRunning,
+                "Quit rekordbox before syncing this USB.",
+            ),
+        ),
+        (
+            "refused_target_unsafe",
+            refused(
+                ExportRefusalReason::TargetUnsafe,
+                "/ is the root of the file system: an export writes Contents/ and PIONEER/ at \
+                 the top of the folder it is given; give a folder of its own (a stick's mount \
+                 point, or a folder below one)",
+            ),
+        ),
+        (
+            "refused_conflict",
+            ExportOutcome::Refused(ExportRefused {
+                schema_version: USB_SCHEMA_VERSION,
+                folder: "/work/usb".into(),
+                reason: ExportRefusalReason::Conflict,
+                message: "This USB belongs to a different or older unverified master library. \
+                          Import its contents in rekordbox before changing its ownership."
+                    .into(),
+                recovered: true,
+            }),
+        ),
+        (
+            "cancelled",
+            ExportOutcome::Cancelled(ExportCancelled {
+                schema_version: USB_SCHEMA_VERSION,
+                folder: "/work/usb".into(),
+                recovered: false,
+                recovery_pending: false,
+                folder_changed: FolderChanges {
+                    added: vec![
+                        ".rbxport-write.lock".into(),
+                        "Contents".into(),
+                        "PIONEER".into(),
+                        "PIONEER/USBANLZ".into(),
+                        "PIONEER/rekordbox".into(),
+                    ],
+                    changed: Vec::new(),
+                    removed: Vec::new(),
+                },
+            }),
+        ),
+        (
+            "failed_disconnected",
+            ExportOutcome::Failed(ExportFailed {
+                schema_version: USB_SCHEMA_VERSION,
+                folder: "/work/usb".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::NotFound,
+                    message: "The USB was disconnected during the sync. Plug it back in and sync \
+                              again; the sync picks up from there. (No such file or directory \
+                              (os error 2))"
+                        .into(),
+                },
+                folder_changed: true,
+                recovery_pending: true,
+                previous_restored: false,
+                read_back: None,
+            }),
+        ),
+        (
+            "failed_previous_restored",
+            ExportOutcome::Failed(ExportFailed {
+                schema_version: USB_SCHEMA_VERSION,
+                folder: "/work/usb".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "USB sync conflict: USB sync conflict: Published generation did not \
+                              verify: the databases could not be read back; the previous \
+                              library was restored"
+                        .into(),
+                },
+                folder_changed: false,
+                recovery_pending: false,
+                previous_restored: true,
+                read_back: None,
+            }),
+        ),
+        (
+            "failed_read_back",
+            ExportOutcome::Failed(ExportFailed {
+                schema_version: USB_SCHEMA_VERSION,
+                folder: "/work/usb".into(),
+                error: ErrorInfo {
+                    kind: ErrorKind::Internal,
+                    message: "/work/usb holds an export that did not read back as expected: do \
+                              not take it to a player; export again, or recreate the folder. \
+                              export.pdb: the playlist \"Sets / Warm-up\" is not there; entries \
+                              an export does not write changed: notes.txt changed"
+                        .into(),
+                },
+                folder_changed: true,
+                recovery_pending: false,
+                previous_restored: false,
+                read_back: Some(mismatch),
+            }),
+        ),
+    ]
+}
+
+fn progress() -> Vec<ExportProgress> {
+    vec![
+        ExportProgress {
+            stage: "selecting".into(),
+            can_cancel: true,
+            ..ExportProgress::default()
+        },
+        ExportProgress {
+            stage: "copying".into(),
+            can_cancel: true,
+            done: 0,
+            total: 0,
+            unit: "bytes".into(),
+            bytes_done: 4_194_304,
+            bytes_total: 9_437_184,
+            tracks_done: 11,
+            tracks_total: 37,
+            copied: 11,
+            reused: 25,
+            title: "Night Drive".into(),
+        },
+        ExportProgress {
+            stage: "publishing".into(),
+            can_cancel: false,
+            copied: 12,
+            reused: 25,
+            ..ExportProgress::default()
+        },
+    ]
+}
+
 fn built() -> Value {
     let request = ExportRequest::add(vec!["900002".into(), "900001".into()], vec!["10009".into()]);
     let conflict = refused(
@@ -315,11 +560,29 @@ fn built() -> Value {
     let back: ExportRequest = serde_json::from_value(request_value.clone()).unwrap();
     assert_eq!(back, request);
     assert_eq!(back.mode, ExportMode::Add);
+    let mut exports = serde_json::Map::new();
+    for (name, outcome) in export_outcomes() {
+        let value = serde_json::to_value(&outcome).unwrap();
+        let back: ExportOutcome = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, outcome, "{name} round-trips");
+        exports.insert(name.into(), value);
+    }
+    let events: Vec<Value> = progress()
+        .iter()
+        .map(|p| {
+            let value = serde_json::to_value(p).unwrap();
+            let back: ExportProgress = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(&back, p);
+            value
+        })
+        .collect();
     serde_json::json!({
         "usb": {
             "request": request_value,
             "preview": previews,
             "refusal_reasons": reasons,
+            "export": exports,
+            "progress": events,
         }
     })
 }
@@ -354,8 +617,8 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-usb-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // The eight previews.
-    assert_eq!(found, 8);
+    // The eight previews and the ten export outcomes.
+    assert_eq!(found, 18);
 }
 
 /// An optional field is `null` when absent: `refusal` without a refusal,

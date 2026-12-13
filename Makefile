@@ -37,7 +37,8 @@ check:
 	$(MAKE) test-scripts
 	$(MAKE) public-check
 
-# The USB export tests run upstream's export, which copies the DJ's
+# The USB export tests (the SDK's export_to_folder among them, so with
+# `write`) run upstream's export, which copies the DJ's
 # settings from this machine's rekordbox settings folder: HOME and
 # XDG_CONFIG_HOME point at a new empty folder (removed after), so there is
 # none. Cargo's and rustup's own homes stay where they are. The USB tests
@@ -47,8 +48,9 @@ test-usb:
 	@empty="$$(mktemp -d)" && [ -d "$$empty" ] || exit 1; \
 	CARGO_HOME="$${CARGO_HOME:-$$HOME/.cargo}" RUSTUP_HOME="$${RUSTUP_HOME:-$$HOME/.rustup}" \
 	HOME="$$empty" XDG_CONFIG_HOME="$$empty/.config" RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 \
-	cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support \
-		--test usb_selection --test usb_preview --test usb_preview_no_events --test schema_usb; \
+	cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write \
+		--test usb_selection --test usb_preview --test usb_preview_no_events --test schema_usb \
+		--test usb_export --test usb_export_refusals --test usb_export_no_events --test usb_upstream_pins; \
 	status=$$?; rmdir "$$empty"; exit $$status
 
 test:
