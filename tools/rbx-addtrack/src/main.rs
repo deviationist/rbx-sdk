@@ -11,10 +11,12 @@
 //! (`write_key`, `read_key`), reads tracks back (with their artwork
 //! folder's files), and checks and diffs library copies (the artwork tree
 //! of their share folders too); it also makes the fixture libraries a
-//! fixture base starts from (`fixture.rs`). Never published; the plans are
-//! `docs/plans/add-track.md`, `docs/plans/edit-delete-tracks.md` and
-//! `docs/plans/more-edits.md`, the procedure `docs/library-edits.md` (*Test
-//! copies*).
+//! fixture base starts from (`fixture.rs`); and it exports a working copy's
+//! selection to a folder with `export_to_folder`, reads that folder back
+//! and lists it (`usb.rs`). Never published; the plans are
+//! `docs/plans/add-track.md`, `docs/plans/edit-delete-tracks.md`,
+//! `docs/plans/more-edits.md` and `docs/plans/usb-export.md`, the procedure
+//! `docs/library-edits.md` (*Test copies*).
 //!
 //! Its own code reads no environment variable: every input is a flag. (Rust's
 //! standard library reads `TMPDIR`; upstream's installed-library detection
@@ -36,6 +38,7 @@ mod my_tags;
 mod playlist;
 mod reload;
 mod source;
+mod usb;
 
 // The SDK's own SHA-256 (FIPS 180-4, checked against the standard's
 // vectors), built here as well: it is private to the SDK, and no hash crate
@@ -100,6 +103,13 @@ const USAGE_TEXT: &str = "usage: rbx-addtrack <command> [flags] --json
   write-key    --work <working copy> --file <audio under its audio/> --key <key>
   read-key     --file <audio>
   fixture      --dir <empty folder> [--shape empty|default]
+  usb-show     --folder <dir> [--db <file>] [--passphrase-file <file>]
+  usb-verify   --folder <dir>
+  usb-preview  --db <file> --folder <dir> [--playlist <id>]... [--track <id>]...
+               [--passphrase-file <file>]
+  usb-export   --db <file> --folder <dir> [--playlist <id>]... [--track <id>]...
+               [--cancel-after <events>] [--abort-at <stage>] [--passphrase-file <file>]
+  usb-list     --folder <dir>
 Every input is a flag; no environment variable is read. JSON on stdout.";
 
 /// The flags of one command line.
@@ -140,14 +150,28 @@ struct Args {
     in_ms: Option<String>,
     out_ms: Option<String>,
     beats: Option<String>,
+    /// `--folder` of the `usb-*` commands, the ids of `--playlist` and
+    /// `--track` (each may be given again), and `usb-export`'s
+    /// `--cancel-after` and `--abort-at`.
+    folder: Option<PathBuf>,
+    playlists: Vec<String>,
+    tracks: Vec<String>,
+    cancel_after: Option<usize>,
+    abort_at: Option<String>,
     /// The flags without a value, but `--row-only`: `--list`, `--folder`,
     /// `--allow-duplicates`.
     switches: BTreeSet<String>,
     rest: Vec<String>,
 }
 
-/// The flags that take no value.
+/// The flags that take no value. `--folder` is one for `playlist` only: the
+/// `usb-*` commands' `--folder` takes the folder.
 const SWITCHES: [&str; 4] = ["--row-only", "--list", "--folder", "--allow-duplicates"];
+
+/// Whether `arg` is a flag without a value for `command`.
+fn is_switch(command: &str, arg: &str) -> bool {
+    SWITCHES.contains(&arg) && !(arg == "--folder" && command.starts_with("usb-"))
+}
 
 impl Args {
     /// Whether a flag without a value was given.
@@ -210,6 +234,24 @@ fn allowed(command: &str) -> Option<&'static [&'static str]> {
         "write-key" => &["--work", "--file", "--key"],
         "read-key" => &["--file"],
         "fixture" => &["--dir", "--shape"],
+        "usb-show" => &["--folder", "--db", "--passphrase-file"],
+        "usb-verify" | "usb-list" => &["--folder"],
+        "usb-preview" => &[
+            "--db",
+            "--folder",
+            "--playlist",
+            "--track",
+            "--passphrase-file",
+        ],
+        "usb-export" => &[
+            "--db",
+            "--folder",
+            "--playlist",
+            "--track",
+            "--cancel-after",
+            "--abort-at",
+            "--passphrase-file",
+        ],
         _ => return None,
     })
 }
@@ -233,7 +275,7 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
         if !flags.contains(&arg.as_str()) {
             return Err(format!("{command} takes no flag `{arg}`"));
         }
-        if SWITCHES.contains(&arg.as_str()) {
+        if is_switch(command, arg) {
             if arg == "--row-only" {
                 args.row_only = true;
             } else {
@@ -270,6 +312,15 @@ fn parse(command: &str, words: &[String]) -> Result<Args, String> {
                 })?);
             }
             "--shape" => args.shape = Some(value),
+            "--folder" => args.folder = Some(PathBuf::from(value)),
+            "--playlist" => args.playlists.push(value),
+            "--track" => args.tracks.push(value),
+            "--abort-at" => args.abort_at = Some(value),
+            "--cancel-after" => {
+                args.cancel_after = Some(value.parse().map_err(|_| {
+                    format!("--cancel-after wants a whole number of events, not `{value}`")
+                })?);
+            }
             "--set" => args.edits.push(field_edit(&value)?),
             "--against" => args.against = Some(PathBuf::from(value)),
             "--path-map" => args.path_map = Some(value),
@@ -301,6 +352,9 @@ fn check(command: &str, args: &Args) -> Result<(), String> {
                     return Err(format!("--shape wants empty or default, not `{shape}`"));
                 }
             }
+        }
+        "usb-show" | "usb-verify" | "usb-preview" | "usb-export" | "usb-list" => {
+            return usb::check(command, args);
         }
         "artwork-check" => {
             if args.image.is_none() {
@@ -589,6 +643,16 @@ fn run(command: &str, args: &Args) -> Result<u8, String> {
             args.dir.as_deref().unwrap_or(Path::new("")),
             args.shape.as_deref().unwrap_or("empty"),
         ),
+        "usb-show" | "usb-verify" | "usb-preview" | "usb-export" | "usb-list" => {
+            let folder = args.folder.clone().unwrap_or_default();
+            match command {
+                "usb-show" => usb::show(args, &folder),
+                "usb-verify" => usb::verify(&folder),
+                "usb-preview" => usb::preview(args, &db, &folder),
+                "usb-export" => usb::export(args, &db, &folder),
+                _ => usb::list(&folder),
+            }
+        }
         _ => {
             let against = args.against.clone().ok_or("diff needs --against")?;
             diff::run(&db, &against, passphrase(args)?.as_deref())

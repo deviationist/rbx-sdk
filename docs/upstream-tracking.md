@@ -69,14 +69,18 @@ is never touched): `pin_rewrite` with a `rev`, `cargo update -p rbl-analysis`,
 `cargo fetch --locked` (the SDK's `pins` test runs `cargo metadata --offline`,
 so every crate must be in the cache first; a failed fetch is infrastructure:
 CONFIG, not cached, retried next run; the control and the cause-detection
-tree fetch the same way), then three test runs, `cargo test --locked -p rbx-sdk`,
-`cargo test --locked -p rbx-sdk --features rekordbox,test-support`, and a
+tree fetch the same way), then four test runs, `cargo test --locked -p rbx-sdk`,
+`cargo test --locked -p rbx-sdk --features rekordbox,test-support`, a
 `write` build under `RBXPORT_TEST=1`: the library's own tests (`--lib`), the
 access tests (`write_access`, `write_access_no_events`), the edit tests
 (`edit_add`, `edit_add_no_events`, `edit_names`, `edit_upstream_pins`,
 `schema_edit`) and the key-tag tests (`key_tag`, with its pins of
 upstream's messages, and `schema_tags`), on fixtures only (`access.md`,
-`library-edits.md`, `tags.md`), then
+`library-edits.md`, `tags.md`), and the `write` build's USB export tests
+(the `usb_*` tests and `schema_usb`, with the pins of upstream's export),
+run as `make test-usb` runs them: `HOME` and `XDG_CONFIG_HOME` an empty
+folder of the run's own and `RBX_SDK_USB_TESTS=1` (`usb-export.md`; a
+failure is BROKEN, `cargo test (write: the USB export tests) failed`), then
 `rbx-golden compare` for every
 golden set that has a baseline. Verdicts:
 

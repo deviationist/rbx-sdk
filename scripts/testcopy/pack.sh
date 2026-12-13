@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Build the outbox for the rekordbox machine from a working copy (never from
 # a base): outbox/library/master.db, outbox/library/share/, outbox/audio/
-# laid out by each added track's stored path, CHECKLIST.txt and SHA256SUMS.
+# laid out by each added track's stored path, outbox/usb/ (the working
+# copy's usb/ as it is, hidden files included, when it holds anything: an
+# export to write to a stick set aside for the player check), CHECKLIST.txt
+# and SHA256SUMS.
 # Nothing renames over a master.db. A working copy of a fixture base
 # (fixture=1 in .rbx-work, a base.json that says fixture, or a
 # fixture.passphrase in it) is refused: rekordbox cannot open it. So is an
-# edited or deleted one, or one whose playlists, artwork or cues were changed
-# or whose tracks were reloaded (edits, deletes, playlists, artworks, reloads
-# or cues in .rbx-work, snapshots/ (snapshots/cue-* among them), or the edit,
-# delete, playlist, artwork, reload or cue acceptance's first report): this
-# round packs adds only.
+# edited or deleted one, or one whose playlists, artwork or cues were changed,
+# whose tracks were reloaded or that usb.sh exported (edits, deletes,
+# playlists, artworks, reloads, cues or usb_exports in .rbx-work, snapshots/
+# (snapshots/cue-* among them), or the edit, delete, playlist, artwork,
+# reload, cue or USB acceptance's first report): this round packs adds only.
+# A usb/ holding anything but files and folders is refused.
 #   pack.sh --work <dir>
 # Prints the outbox's path. docs/library-edits.md, *Test copies*.
 set -euo pipefail
@@ -61,7 +65,7 @@ fi
 # Each acceptance after add.sh counts in the marker, makes snapshots/ and
 # writes its first report before its first step.
 edited=""
-for count in edits deletes playlists artworks reloads cues; do
+for count in edits deletes playlists artworks reloads cues usb_exports; do
   n=$(tc_marker_count "$M" "$count") || exit
   [ "$n" = 0 ] || edited="${edited:+$edited, }$count=$n"
 done
@@ -70,18 +74,28 @@ if [ -n "$edited" ]; then
 elif [ -e "$W/snapshots" ] || [ -L "$W/snapshots" ]; then
   edited="it holds snapshots/"
 else
-  for first in edit-plan.json delete-ids.txt playlist-ids.txt artwork-plan.json reload-ids.txt cue-ids.txt; do
+  for first in edit-plan.json delete-ids.txt playlist-ids.txt artwork-plan.json reload-ids.txt cue-ids.txt \
+    usb-manifest.json; do
     if [ -e "$R/$first" ] || [ -L "$R/$first" ]; then edited="it holds reports/$first"; fi
   done
 fi
 [ -z "$edited" ] ||
-  tc_die 1 "$WORK was edited or had tracks deleted ($edited): edits, deletes, playlist changes, artwork edits, reloads and cue edits are not packed for the rekordbox machine in this round (no rekordbox session; docs/library-edits.md, Test copies)"
+  tc_die 1 "$WORK was edited or had tracks deleted ($edited): edits, deletes, playlist changes, artwork edits, reloads, cue edits and usb.sh's exports are not packed for the rekordbox machine in this round (no rekordbox session; docs/library-edits.md, Test copies)"
 [ -f "$R/accept-report.json" ] || tc_die 1 "no reports/accept-report.json: run add.sh first"
 [ "$(tc_py field "$R/accept-report.json" ok)" = true ] || tc_die 1 "the acceptance found mismatches: nothing to take to the rekordbox machine"
 [ ! -e "$O" ] || tc_die 1 "$O exists; discard the working copy and start again to pack anew"
 [ -f "$base_json" ] || tc_die 1 "the base's base.json is missing ($base_json)"
 links=$(find "$SHARE" -type l -print -quit)
 [ -z "$links" ] || tc_die 1 "library/share holds a symlink ($links)"
+# usb/: a working copy made before new-work.sh made it has none.
+U=""
+if [ -e "$W/usb" ] || [ -L "$W/usb" ]; then
+  U=$(tc_exact "$W/usb") || exit
+  [ -d "$U" ] || tc_die 1 "usb/ is not a folder"
+  odd=$(find "$U" -mindepth 1 ! -type f ! -type d -print -quit)
+  [ -z "$odd" ] || tc_die 1 "usb/ holds what is neither a file nor a folder ($odd)"
+  [ -n "$(ls -A -- "$U")" ] || U=""
+fi
 
 tc_mkdir_tree "$O"
 mkdir -m 700 -- "$O/library" "$O/audio"
@@ -95,6 +109,10 @@ while IFS=$'\t' read -r local rel; do
   tc_copy "$src" "$O/audio/$rel"
 done <"$TMPDIR/layout"
 tc_py checklist "$R/accept-report.json" "$base_json" "$TC_REPO/docs/library-edits.md" "$O/CHECKLIST.txt"
+if [ -n "$U" ]; then
+  tc_cp -R --preserve=timestamps -- "$U" "$O/usb" || tc_die 1 "cannot copy usb/"
+  printf '\n%s\n' "usb/: an export to a folder; for the player check, copy it whole, hidden files included, to the top of a stick set aside for testing (docs/library-edits.md, The player check)." >>"$O/CHECKLIST.txt"
+fi
 (cd "$O" && find . -type f ! -path ./SHA256SUMS -printf '%P\0' | sort -z | xargs -0 sha256sum -- >SHA256SUMS)
 TC_DONE=1
 tc_log "outbox ready; copy it to the rekordbox machine and follow CHECKLIST.txt"

@@ -392,6 +392,22 @@ tc_tool() {
   env -i PATH="$PATH" LANG="$LANG" TMPDIR="$TMPDIR" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" "$tool" "$@"
 }
 
+# tc_tool_home <tool> <args...>: tc_tool, but HOME and XDG_CONFIG_HOME are an
+# empty folder of this run's own ($TMPDIR/home, made on first use, under the
+# root): the USB export copies the DJ's settings from the rekordbox settings
+# folder under them, and refuses the home folder and every folder above it.
+# The folder must be empty before the call and still empty after it.
+tc_tool_home() {
+  local tool=$1 home="$TMPDIR/home" rc=0
+  shift
+  [ -d "$home" ] || mkdir -m 700 -- "$home" || tc_die 1 "cannot make $home"
+  [ -z "$(ls -A -- "$home")" ] || tc_die 1 "the tool's home folder $home is not empty"
+  env -i PATH="$PATH" LANG="$LANG" TMPDIR="$TMPDIR" HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+    "$tool" "$@" || rc=$?
+  [ -z "$(ls -A -- "$home")" ] || tc_die 1 "the tool wrote into its empty home folder $home"
+  return "$rc"
+}
+
 # tc_py <command> <args...>: the JSON and audio helper (Python, standard
 # library only, isolated mode, no bytecode written).
 tc_py() { python3 -I -B "$TC_PY" "$@"; }
@@ -402,7 +418,8 @@ tc_marker_get() { # <file> <key>
 }
 
 # tc_marker_count <file> <key>: a count in the marker (adds, edits,
-# deletes, playlists, artworks, reloads, cues); a working copy made before the key existed has none, which is 0.
+# deletes, playlists, artworks, reloads, cues, usb_exports); a working copy
+# made before the key existed has none, which is 0.
 # Exits 1 on a value that is not a whole number.
 tc_marker_count() {
   local v

@@ -1300,6 +1300,41 @@ Branch `feat/usb-tooling`, after S18. Agent: `builder`. Review: short
 Checks: `cargo clippy --locked --all-targets -p rbx-addtrack -- -D warnings`;
 `RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack`; `scripts/tests/run.sh`.
 
+**As built (S19)**: as above, with these differences, each said in
+`library-edits.md` (*Test copies*):
+
+- **`usb.sh` makes its own tracks and playlists.** An export reads each
+  track's audio from its stored path (decision 6), and no track a working
+  copy has after `cues.sh` has one here (the base's name files that do not
+  exist, `add.sh`'s are stored under its library prefix), so the script
+  adds eight short click tracks with no path map (as `reload.sh` adds its
+  two) and makes a folder with two playlists and two more at the top. These
+  are library changes, counted in the marker (`adds`, `playlists`), and so
+  is step 5's track taken out; the copy's `master.db` SHA-256 is checked
+  against the recorded one after every step, so no export changes it. The
+  flow's final `diff` allows usb.sh's tracks, their key rows, its playlists
+  and entries, and nothing an export would write.
+- **Step 7 ends a run at `publishing` and one at `finalizing`.** As S17
+  found, upstream's journal does not exist yet at `publishing`, so a run
+  ended there leaves only its stage (`usb-show` says `export`); the run
+  ended at `finalizing` leaves the journal, and then `usb-show` says
+  `recovery_pending`, the dry run `would_recover_first`, and the next export
+  recovers and reads back.
+- **`--abort-at` ends the process with `std::process::exit`**, at once in
+  the progress callback (no destructor or clean-up runs, as a kill leaves
+  it; exit 2 with `aborted_at`), rather than `abort()`, which would hand a
+  core to the system's crash handler.
+- **`take-stick.sh` keeps the copy in `sticks/<name>/folder/`**, with
+  `stick.json` and `SHA256SUMS` beside it, so the folder holds only the
+  stick's files. It refuses a folder holding a link, a FIFO or a device,
+  and one that holds the test-copy root.
+- **`pack.sh` refuses a copy `usb.sh` exported** (`usb_exports`, its first
+  report), as every count before it, and packs a `usb/` that holds an export
+  made by hand (*The player check*).
+- **The canary** runs the USB tests as a second `write` line, with `HOME`
+  and `XDG_CONFIG_HOME` an empty folder and `RBX_SDK_USB_TESTS=1`, so the
+  first line's environment is unchanged.
+
 #### R9: `rb usb export` (rb-cli)
 
 After S16 and S17 (the pin moved past them). Review: full. The `usb` group,

@@ -387,6 +387,24 @@ eval_candidate() {
     CAUSE="cargo test (write: the library, access, edit and key-tag tests) failed"
     return 0
   fi
+  # The write build's USB export tests: the selection, the preview, the
+  # write and its read-back, the folder reads and the pins on upstream's
+  # export. Upstream's export copies the DJ's settings from this machine's
+  # rekordbox settings folder, so they run as the Makefile's test-usb runs
+  # them: HOME and XDG_CONFIG_HOME an empty folder of the run's own (the
+  # toolchain's homes kept), and RBX_SDK_USB_TESTS=1, without which they
+  # skip. On fixtures and temp folders only.
+  local usb_home
+  usb_home=$(mktemp -d "$WORK/home.XXXXXX")
+  if ! run_in_tree "$tree" "$chan" "$LOGF" env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" HOME="$usb_home" XDG_CONFIG_HOME="$usb_home/.config" \
+    RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 cargo test --locked -p rbx-sdk \
+    --features rekordbox,test-support,write --test usb_selection --test usb_preview \
+    --test usb_preview_no_events --test schema_usb --test usb_export --test usb_export_refusals \
+    --test usb_export_no_events --test usb_upstream_pins --test usb_reads --test usb_reads_no_events; then
+    CAUSE="cargo test (write: the USB export tests) failed"
+    return 0
+  fi
   compare_sets "$tree" "$chan" "$LOGF" "cand" tag "$PIN_VAL" || r=$?
   case $r in
     0) V=CLEAN ;;
