@@ -11,9 +11,12 @@ says so. Cycle 4 is export to a folder (E1), for SDK `0.14.0` and rb-cli
 decided; each place a decision settles is marked with its number.
 Decision 6 was corrected on 2026-12-12 (*Decisions recorded*): missing
 audio is skipped and reported, as the app's Export Playlist and Track do,
-with no refusal and no `skip_missing` option. Decision 11 of cycle 4 was
-taken on 2026-12-13, a marked departure (stricter): `/`, the user's home
-folder and the top-level system folders are refused as `target_unsafe`.
+with no refusal and no `skip_missing` option. Decisions 11 to 13 of
+cycle 4 were taken on 2026-12-13, each a marked departure: `/`, the
+folders directly under it and the home folder and those above it refused
+(11, stricter); a folder holding a symlink refused (12, stricter); a
+failure after publication starts never reported as a cancel (13, more
+honest than the app).
 
 Upstream is read at the pinned tag, `v1.11.0`; every upstream `file:line`
 below is there. `lib.rs` alone means `crates/rbl-export/src/lib.rs`, and
@@ -474,10 +477,12 @@ cycle: **follow rbxport's app as closely as possible; any departure is the
 operator's explicit choice, marked.** Decisions 2 to 10 were put with
 each option that departs from the app marked, each recommending the
 mirror; the operator took every one as recommended (*Decisions recorded*,
-*Operator, cycle 4*). Three marked departures stand: decision 11 of
+*Operator, cycle 4*). Five marked departures stand: decision 11 of
 `more-edits.md` carried into decision 6, the per-call preparation
-cache of decision 8, and decision 11 of cycle 4 (the root, the home
-folder and the top-level system folders refused; 2026-12-13).
+cache of decision 8, and decisions 11, 12 and 13 of cycle 4
+(2026-12-13: the root, its direct children, the home folder and those
+above it refused; a folder holding a symlink refused; no failure after
+publication starts hidden as a cancel).
 
 What is new: the first SDK write whose target is not a copy of a
 `master.db` but a folder that may be, or become, a stick a player reads,
@@ -970,7 +975,8 @@ with the selection, not that a player takes them (*Risks (cycle 4)*, 1).
 | A folder that does not exist | refuses ("That device is no longer connected.") | `not_found` | make it (`create_dir_all`) |
 | A folder that is a link (a link higher up the path is resolved for the library checks) | sends mount points only | `target_unsafe` | follow it |
 | A folder inside the library's folder or the installed library's, or holding either | sends mount points only | `target_unsafe` | write beside the library |
-| `/`, the user's home folder or a top-level system folder (`/usr`, `/etc`, `/var`, `/bin`, `/opt`, `/srv`, `/home`, `/tmp` itself, `/Users`, `/Volumes` itself, `/System`, `/Library` and the like), after `canonicalize`; a folder below one is fine | sends mount points only | `target_unsafe` (decision 11 of cycle 4, a marked departure: stricter) | write `Contents/` and `PIONEER/` there |
+| `/`; a folder directly under it (one component after `canonicalize`, or where one of `/`'s symlink entries resolves to); `/System/Volumes/Data`; the user's home folder or a folder above it, resolved. A device mounted directly under `/` too; a folder below any of them is fine | sends mount points only | `target_unsafe` (decision 11 of cycle 4, a marked departure: stricter) | write `Contents/` and `PIONEER/` there |
+| A folder holding a symlink anywhere under it | sends mount points only | `target_unsafe`, the link named (decision 12 of cycle 4, a marked departure: stricter) | follow it: make its folders, publish, and later remove manifest-owned audio through it, outside the folder |
 | A track id that is not a live track | sends tracks it shows | `not_found` | — (the app's selection leaves it off without a word) |
 | A history playlist's id | not in the tree it exports from | `not_found` | — |
 | `sync: None`, `cues: None`, `db_id_override`, `my_tag_master_db_id_override`, a `SourceTrack` with `device` or `fallback` filled, `root: Hidden` on a volume that is not HFS+ | never | unreachable: upstream's types are private and the mirror sets each as the app does, pinned by tests | take each |
@@ -1211,11 +1217,13 @@ and Track, SYNC later (3); any folder, a mounted stick included, no eject
 (4); another writer's export as the crate takes it (5); the stored path
 (6); the app's default stick settings (7); the app's default formats (8);
 only the rekordbox app refuses, nothing lifts it (9); recovery only
-through an export (10). Decision 11 was the operator's on 2026-12-13.
-Three **marked departures** stand: decision 11 of
+through an export (10). Decisions 11 to 13 were the operator's on
+2026-12-13. Five **marked departures** stand: decision 11 of
 `more-edits.md` carried into 6 (a stored path not absolute here is
-missing), the per-call preparation cache of 8, and 11 (the root, the home
-folder and the top-level system folders refused).
+missing), the per-call preparation cache of 8, 11 (the root, its direct
+children, the home folder and those above it refused), 12 (a folder
+holding a symlink refused) and 13 (no failure after publication starts
+hidden as a cancel).
 
 ### Slices (cycle 4)
 
@@ -1357,7 +1365,9 @@ cache of 8.
 
 | # | Question | Decision |
 |---|---|---|
-| 11 | Folders an export must never be given | **A marked departure, stricter than the app**: refuse as `target_unsafe` a target that is `/`, the user's home folder, or a top-level system folder (`/usr`, `/etc`, `/var`, `/bin`, `/opt`, `/srv`, `/home`, `/tmp` itself, `/Users`, `/Volumes` itself, `/System`, `/Library` and the like), compared after `canonicalize`. Any folder below them (a stick's mount under `/media/...` or `/Volumes/<name>`, a test folder under `/tmp/...`) is fine. The app is given only the mount points it lists, so it never meets such a folder; the SDK takes any folder (decision 4), where an export would write `Contents/`, `PIONEER/` and its lock file at the top. Applied by the folder check the preview and the write share (`usb/folder.rs`, `system_folder`), tested on the paths alone (no test points an export at a system folder) and through the write on the home folder (an empty temp folder under `make test-usb`). |
+| 11 | Folders an export must never be given | **A marked departure, stricter than the app.** Refuse as `target_unsafe` when the target, after `canonicalize`, is: (1) `/`; (2) any folder directly under `/`: the canonical target has exactly one component, or equals the canonical form of one of `/`'s entries that is a symlink (`read_dir("/")`, resolving only the symlink entries: `/bin` to `/usr/bin`, macOS's `/tmp`, `/var`, `/etc` to `/private/...`, `/home` to `/var/home`); (3) the user's home folder or any folder above it, canonical, the home from `HOME` else the user database (`dirs::home_dir`), every folder refused when neither gives one; and macOS's `/System/Volumes/Data` explicitly. Everything else is allowed: a stick's mount under `/media/...` or `/Volumes/<name>`, a test folder under `/tmp/...`. A device mounted directly under `/` is refused too (give a folder on it), which the message and the docs say. The app is given only the mount points it lists, so it never meets such a folder; the SDK takes any folder (decision 4), where an export would write `Contents/`, `PIONEER/` and its lock file at the top. In the folder check the preview and the write share (`usb/folder.rs`, `system_folder`), tested on paths alone (no test points an export at such a folder) and through the write on the home folder (an empty temp folder under `make test-usb`). The rule replaced a first list of named folders after review. |
+| 12 | A folder holding a symlink | **A marked departure, stricter than the app**: refuse as `target_unsafe`, naming the link, a folder with a symlink anywhere under it. Upstream follows links under its destination (`create_dir_all` of `Contents/`, the publication's renames, the removal of manifest-owned audio, the lock file's open), so a `Contents` link to a music folder would make an export write, and a later one delete, outside the folder. The folder is listed (as the read-back lists it: nothing followed) in the folder check, after every check that needs no listing, and the listing taken under the lease just before the call is checked again. |
+| 13 | A cancel at the end of an export | **A marked departure, more honest than the app**: a cancel must not hide a failure after publication starts. Upstream maps any error to `Cancelled` when the flag is set as it returns (`lib.rs:1219`); its last cancel check is before `publishing` (`lib.rs:2287`), so a failure of the commit, the published generation's check, the seal, `finalize`, `check_root` or the clean-up after it would read as a cancel. The SDK latches at upstream's `publishing` event and from then on answers upstream's cancel with false, so the real error reaches its failure mapping. Tested with the flag set at `publishing` and the publication made to fail (a read-only `rekordbox/`): `failed`, not `cancelled`. |
 
 ## Not covered
 
