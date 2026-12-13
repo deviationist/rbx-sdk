@@ -39,6 +39,15 @@ write's device list (for the root spelling) answers through a stand-in
 `RBX_SDK_USB_TESTS=1`, which only `make test-usb` sets; every other test
 line skips them, so they never run with the real `HOME`.
 
+End to end (slice S19): the dev tool's `usb-show`, `usb-verify`,
+`usb-preview`, `usb-export` (with `--cancel-after` and `--abort-at`) and
+`usb-list`, `scripts/testcopy/usb.sh` (the nine steps on a working copy's
+`usb/`, the copy's `master.db` unchanged by each), `take-stick.sh` (a
+stick's folder copied, read-only, for `usb.sh --stick`) and the player
+check are in `library-edits.md` (*Test copies*, *The player check*); the
+scripts give every `usb-*` call an empty `HOME` of the run's own. The
+nightly canary runs the tests above as `make test-usb` runs them.
+
 ## The rule: rbxport's app, as closely as possible
 
 Upstream's export crate takes built tracks and playlists

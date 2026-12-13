@@ -155,6 +155,13 @@ case $1 in
   test)
     [ -f "$ctl/test_sleep" ] && sleep "$(cat "$ctl/test_sleep")"
     case "$*" in
+      *"--test usb_selection"*)
+        empty=no
+        [ -d "$HOME" ] && [ -z "$(ls -A "$HOME")" ] && empty=yes
+        echo "empty=$empty RBX_SDK_USB_TESTS=${RBX_SDK_USB_TESTS:-} HOME=$HOME XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-}" >>"$ctl/usb-env.log"
+        ;;
+    esac
+    case "$*" in
       *rekordbox,test-support,write*)
         if [ -f "$ctl/test_write.$ident" ]; then
           echo "test add_track::the_row_and_the_files ... FAILED"
@@ -1098,6 +1105,9 @@ case_rekordbox_tests_and_sets() {
   eq "$(calls ' --test library_share_check --test library_artwork --test edit_artwork --test edit_artwork_no_events ')" 1 "the write run has the share guard, image check and artwork tests"
   eq "$(calls ' --test edit_reload --test edit_reload_no_events ')" 1 "the write run has the Reload Tag tests"
   eq "$(calls ' --test library_cues --test edit_cue --test edit_cue_no_events ')" 1 "the write run has the cue tests"
+  eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support,write --test usb_selection ')" 1 "the USB run once"
+  eq "$(calls ' --test usb_export --test usb_export_refusals --test usb_export_no_events --test usb_upstream_pins --test usb_reads --test usb_reads_no_events |')" 1 "the USB run has the write and read tests"
+  eq "$(grep -c '^empty=yes RBX_SDK_USB_TESTS=1 HOME=.*/home\.[A-Za-z0-9]* XDG_CONFIG_HOME=.*/home\.[A-Za-z0-9]*/\.config$' "$T/ctl/usb-env.log")" 1 "with the gate on and HOME and XDG_CONFIG_HOME an empty folder"
   eq "$(calls 'compare set=')" 4 "default+rbxport compared for control and candidate"
   hasnt "$(cat "$T/ctl/calls.log")" "set=library" "no library compare without a baseline"
   # only the second test run fails

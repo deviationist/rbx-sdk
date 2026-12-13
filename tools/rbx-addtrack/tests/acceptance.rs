@@ -29,11 +29,17 @@
 //! the working copy's `audio/` and `images/`, which must see no write),
 //! Reload Tag (the same watch on what was there, and the script's own on the
 //! reload tracks' folder), cues (the same watch on `audio/`, `images/` and the
-//! share folder), delete, each followed by the tool's `quick-check` and
-//! `readback`, then `readback` and `diff` against the base
-//! (docs/plans/edit-delete-tracks.md, *The end-to-end flow*;
-//! docs/plans/more-edits.md, *Test copies and the end-to-end flow* and its
-//! cycles 2 and 3).
+//! share folder), the USB export to the working copy's `usb/` (the same watch
+//! on `images/` and the folders of `audio/` there before), delete, each
+//! followed by the tool's `quick-check` and `readback`, then `readback` and
+//! `diff` against the base (docs/plans/edit-delete-tracks.md, *The end-to-end
+//! flow*; docs/plans/more-edits.md, *Test copies and the end-to-end flow* and
+//! its cycles 2 and 3; docs/plans/usb-export.md, *Test copies and the
+//! end-to-end flow (cycle 4)*).
+//!
+//! The USB export on its own, on the empty fixture base: `usb.sh` on one
+//! working copy, its `usb/` taken as a stick's copy with `take-stick.sh`,
+//! and `usb.sh --stick` on a second working copy.
 //!
 //! Linux only. Needs `setpriv` with Landlock: without it the scripts exit 30
 //! and this test fails; it does not skip.
@@ -1182,12 +1188,16 @@ impl World {
 /// and two memory loops, each matched again, the MEMORY list to ten and an
 /// eleventh refused, a hot loop, pad moves, colours and comments, the Active
 /// Loop, deletes, the refusals, the in-use case, on the analysed WAV; the
-/// audio, the images and the share watched), delete.sh (an
+/// audio, the images and the share watched), usb.sh (its tracks added with
+/// no path map and its playlists, then the nine export steps to the working
+/// copy's `usb/`, master.db unchanged by each; the images and the audio
+/// there before watched), delete.sh (an
 /// added track and a base track in a playlist and a history session, then
 /// the same ids again, and the in-use case), with `quick-check` and
-/// `readback` after each; then `readback` and `diff` against the base;
-/// discard-work. Nothing outside the root is written, and no output names
-/// the live stand-in or the music folder.
+/// `readback` after each; then `readback` and `diff` against the base, which
+/// allows usb.sh's tracks, playlists and key rows and nothing an export
+/// would write; discard-work. Nothing outside the root is written, and no
+/// output names the live stand-in or the music folder.
 #[test]
 fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     let w = world();
@@ -1757,7 +1767,76 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         "{marker}"
     );
 
-    // 9. delete.sh: an added track with analysis files and a base track in a
+    // 9. usb.sh, with images/ and every folder of audio/ there before
+    // watched: it writes its own tracks into audio/usb/ and moves one of
+    // them away and back. Then quick-check (its eight tracks more), the
+    // marker (its adds, playlist changes and exports counted) and usb-verify
+    // of usb/: the export of steps 1 to 9.
+    let mut quiet = vec![Watch::new(&work.join("images"), &work.join("-"))];
+    for entry in fs::read_dir(work.join("audio")).unwrap() {
+        let sub = entry.unwrap().path();
+        if sub.is_dir() {
+            quiet.push(Watch::new(&sub, &work.join("-")));
+        }
+    }
+    let out = w.script("usb.sh", &["--work", w_str, "--tool", TOOL]);
+    outputs.push(text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    for q in &quiet {
+        assert_eq!(q.events(), Vec::<String>::new(), "watched {:?}", q.folders);
+    }
+    let usb = json(&work.join("reports/usb-report.json"));
+    assert_eq!(usb["ok"], true, "{usb:#}");
+    assert_eq!(usb["stick"], Value::Null);
+    let steps: Vec<&str> = usb["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "empty-folder",
+            "same-again",
+            "second-playlist",
+            "export-track",
+            "track-taken-out",
+            "cancel",
+            "interrupted",
+            "refusals",
+            "missing-audio"
+        ]
+    );
+    let usb_track = |name: &str| usb["tracks"][name].as_str().unwrap().to_string();
+    let usb_ids: Vec<String> = (1..=8).map(|k| usb_track(&format!("t{k}"))).collect();
+    assert!(!work.join("usb-link").exists() && !work.join("audio/usb-moved").exists());
+    assert_eq!(w.quick_check(db, pass), 58);
+    let marker = fs::read_to_string(work.join(".rbx-work")).unwrap();
+    assert!(
+        marker.contains("state=ready")
+            && marker.contains("usb_exports=13")
+            && marker.contains("adds=18")
+            && marker.contains("playlists=19"),
+        "{marker}"
+    );
+    let usb_dir = work.join("usb");
+    let verify = tool_json(
+        &w.sandboxed(
+            TOOL,
+            &[
+                "usb-verify",
+                "--folder",
+                usb_dir.to_str().unwrap(),
+                "--json",
+            ],
+        ),
+        0,
+    );
+    assert_eq!(verify["ok"], true, "{verify:#}");
+    assert_eq!(verify["tracks"], 6, "{verify:#}");
+
+    // 10. delete.sh: an added track with analysis files and a base track in a
     // playlist and a history session (not one edit.sh edited); then
     // quick-check and readback.
     let gone_added = added
@@ -1790,7 +1869,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         "{removed:#}"
     );
     assert!(!work.join("library/master.db-journal").exists());
-    assert_eq!(w.quick_check(db, pass), 48);
+    assert_eq!(w.quick_check(db, pass), 56);
     let back = w.readback(db, pass, &[gone_added, gone_base, peer], 2);
     for id in [gone_added, gone_base] {
         assert!(back[id].get("details").is_none(), "{:#}", back[id]);
@@ -1812,10 +1891,11 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert!(dat.is_file(), "{}", dat.display());
     assert!(Path::new(removed["tracks"][0]["local_path"].as_str().unwrap()).is_file());
 
-    // 10. readback and diff against the base: the base's tracks and the added
+    // 11. readback and diff against the base: the base's tracks and the added
     // ones, less the two removed; every other table as the base had it, but
     // for the rows the steps may change (cues.sh's rows of the WAV, its
-    // loops among them, two of them tombstoned); in the share's artwork tree, the
+    // loops among them, two of them tombstoned; usb.sh's tracks, playlists,
+    // entries and key rows, and nothing an export would write); in the share's artwork tree, the
     // three folders the sets made, the reload track's cover as its add filed
     // it and as its reload filed it again, and nothing else.
     let mut live: Vec<&str> = base_ids.iter().map(String::as_str).collect();
@@ -1901,6 +1981,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     };
     let mut want_added: Vec<String> = added_ids.iter().map(ToString::to_string).collect();
     want_added.extend(reload_ids.iter().cloned());
+    want_added.extend(usb_ids.iter().cloned());
     want_added.sort();
     assert_eq!(keys("djmdContent", "rows_added"), want_added);
     let mut want_changed = vec![base_ids[0].clone(), gone_base.to_string()];
@@ -1933,6 +2014,13 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         .map(|k| k.as_str().unwrap().to_string())
         .collect();
     want_keys.push(other.to_string());
+    want_keys.extend(
+        usb["djmd_key_rows_made"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k.as_str().unwrap().to_string()),
+    );
     key_rows.sort();
     want_keys.sort();
     assert_eq!(key_rows, want_keys, "the key track's reload made one row");
@@ -1963,8 +2051,10 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert_eq!(tables["djmdCue"]["rows_changed"], serde_json::json!([]));
     // The rows the steps made and took out again: playlist.sh's folder and
     // two playlists with their entries, edit.sh's My Tag rows of the added
-    // track; the base track's two My Tags stay. No other row of these
-    // tables changed.
+    // track; the base track's two My Tags stay. usb.sh's folder and four
+    // playlists stay, with their entries but the one its fifth step took
+    // out (the last of its first playlist: no other entry renumbered). No
+    // other row of these tables changed.
     let rows_made = |table: &str| -> Vec<(String, String)> {
         let mut v: Vec<(String, String)> = tables[table]["rows_added"]
             .as_array()
@@ -1990,7 +2080,12 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         [
             pair("rbx-playlist First", "1"),
             pair("rbx-playlist Folder", "1"),
-            pair("rbx-playlist Renamed", "1")
+            pair("rbx-playlist Renamed", "1"),
+            pair("rbx-usb First", "0"),
+            pair("rbx-usb Folder", "0"),
+            pair("rbx-usb Fourth", "0"),
+            pair("rbx-usb Second", "0"),
+            pair("rbx-usb Third", "0")
         ]
     );
     let mut tagged = vec![
@@ -2003,6 +2098,18 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     tagged.sort();
     assert_eq!(rows_made("djmdSongMyTag"), tagged);
     let mut entered: Vec<(String, String)> = listed.iter().map(|id| pair(id, "1")).collect();
+    for (k, deleted) in [
+        (1, "0"),
+        (2, "0"),
+        (3, "1"),
+        (2, "0"),
+        (4, "0"),
+        (6, "0"),
+        (7, "0"),
+        (8, "0"),
+    ] {
+        entered.push(pair(&usb_ids[k - 1], deleted));
+    }
     entered.sort();
     assert_eq!(rows_made("djmdSongPlaylist"), entered);
     for table in ["djmdPlaylist", "djmdSongMyTag"] {
@@ -2056,12 +2163,13 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     assert_eq!(removed_at, 2, "the removed base track was second");
     assert_eq!(moved, after, "{entries:#?}");
     eprintln!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         fs::read_to_string(work.join("reports/edit-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/playlist-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/artwork-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/reload-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/cue-report.txt")).unwrap(),
+        fs::read_to_string(work.join("reports/usb-report.txt")).unwrap(),
         fs::read_to_string(work.join("reports/delete-report.txt")).unwrap()
     );
 
@@ -2079,7 +2187,7 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
         }
     }
 
-    // 11. discard-work; the base stays as made.
+    // 12. discard-work; the base stays as made.
     let out = w.script("discard-work.sh", &["--work", w_str]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(!work.exists());
@@ -2094,6 +2202,130 @@ fn the_end_to_end_flow_adds_analyses_edits_and_deletes_on_the_populated_base() {
     );
     let after = snapshot_except(&t, Some(&w.root));
     assert_eq!(before, after);
+    let left: Vec<_> = fs::read_dir(w.root.join("tmp")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// usb.sh on the empty fixture base, then the same export as a stick's
+/// folder: usb.sh on a first working copy (the nine steps); its `usb/`
+/// taken with take-stick.sh (copied whole, hidden files and times kept,
+/// summed and read-only; the folder taken only read); a second working copy
+/// whose `usb/` starts as that copy (`usb.sh --stick`, steps 1 to 5: the
+/// export reconciles what another working copy of this library wrote);
+/// discard-work of both. Nothing outside the root is written.
+#[test]
+fn usb_sh_exports_to_a_folder_and_to_a_copy_of_a_stick() {
+    let w = world();
+    let t = w.tmp.path().canonicalize().unwrap();
+    let before = snapshot_except(&t, Some(&w.root));
+    let watch = Watch::new(&t, &w.root);
+    let base = w.fixture_base("empty");
+
+    let first = w.fixture_work(&base, "usb");
+    let marker = fs::read_to_string(first.join(".rbx-work")).unwrap();
+    assert!(marker.contains("usb_exports=0\n"), "{marker}");
+    let out = w.script(
+        "usb.sh",
+        &["--work", first.to_str().unwrap(), "--tool", TOOL],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let report = json(&first.join("reports/usb-report.json"));
+    assert_eq!(report["ok"], true, "{report:#}");
+    assert_eq!(report["steps"].as_array().unwrap().len(), 9);
+    // Step 7's run ended at finalizing left its journal; the next export
+    // recovered it.
+    let recovered = json(&first.join("reports/usb-7-export-c.json"));
+    assert_eq!(recovered["outcome"]["recovered"], true, "{recovered:#}");
+    assert_eq!(recovered["stages"][0], "recovering", "{recovered:#}");
+    let skipped = json(&first.join("reports/usb-9-export.json"));
+    assert_eq!(
+        skipped["outcome"]["skipped"][0]["id"], report["tracks"]["t7"],
+        "{skipped:#}"
+    );
+
+    // The first copy's usb/ stands in for a stick.
+    let stick_src = first.join("usb");
+    let src_before = snapshot(&stick_src);
+    let out = w.script(
+        "take-stick.sh",
+        &["--from", stick_src.to_str().unwrap(), "--name", "flow"],
+    );
+    let stick = ok(&out);
+    assert_eq!(stick, w.root.join("sticks/flow"));
+    assert_eq!(
+        snapshot(&stick_src),
+        src_before,
+        "the folder taken is only read"
+    );
+    for (path, s) in snapshot(&stick) {
+        assert_eq!(s.5 & 0o222, 0, "{} is writable", path.display());
+    }
+    let sums = Command::new("sha256sum")
+        .args(["--quiet", "-c", "SHA256SUMS"])
+        .current_dir(&stick)
+        .output()
+        .unwrap();
+    assert!(sums.status.success(), "{}", text(&sums));
+    let taken = json(&stick.join("stick.json"));
+    assert_eq!(taken["roots"], serde_json::json!(["PIONEER"]), "{taken:#}");
+    let listed = |dir: &Path| -> Vec<(PathBuf, u64, Vec<u8>)> {
+        snapshot(dir)
+            .into_iter()
+            .filter(|(p, _)| p.is_file())
+            .map(|(p, s)| (p.strip_prefix(dir).unwrap().to_path_buf(), s.0, s.6))
+            .collect()
+    };
+    assert_eq!(listed(&stick.join("folder")), listed(&stick_src));
+
+    let second = w.fixture_work(&base, "stick");
+    let out = w.script(
+        "usb.sh",
+        &[
+            "--work",
+            second.to_str().unwrap(),
+            "--tool",
+            TOOL,
+            "--stick",
+            "flow",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let report = json(&second.join("reports/usb-report.json"));
+    assert_eq!(report["ok"], true, "{report:#}");
+    assert_eq!(report["stick"], "flow");
+    let steps: Vec<&str> = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "empty-folder",
+            "same-again",
+            "second-playlist",
+            "export-track",
+            "track-taken-out"
+        ]
+    );
+    let show = json(&second.join("reports/usb-1-show.json"));
+    assert_eq!(show["state"], "export", "{show:#}");
+    assert_eq!(show["this_library"], true, "{show:#}");
+    let exported = json(&second.join("reports/usb-1-export.json"));
+    assert_eq!(exported["outcome"]["status"], "exported", "{exported:#}");
+
+    for work in [&first, &second] {
+        let out = w.script("discard-work.sh", &["--work", work.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    assert_eq!(
+        watch.events(),
+        Vec::<String>::new(),
+        "watched {:?}",
+        watch.folders
+    );
+    assert_eq!(before, snapshot_except(&t, Some(&w.root)));
     let left: Vec<_> = fs::read_dir(w.root.join("tmp")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
 }

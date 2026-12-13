@@ -1950,8 +1950,8 @@ the sandbox (`lib/sandbox.sh`):
    the parents comparing (device, inode) with the root's, so a symlink out
    of the root fails; then the protected list, the same way. A working
    copy's parts (`library/`, its `master.db` and `share/`, `audio/`,
-   `images/`, `reports/`, `returned/`, `outbox/`, `snapshots/`, `trap/`)
-   must also resolve to
+   `images/`, `reports/`, `returned/`, `outbox/`, `snapshots/`, `trap/`,
+   `usb/`) must also resolve to
    themselves, so none of them can be a link to another library, even
    inside the root.
 6. A folder a script makes is one that did not exist; on failure it removes
@@ -1967,7 +1967,12 @@ ctime snapshots would catch a change outside the root.
 
 The tool is always called with `env -i` and only `PATH`, `LANG`, `TMPDIR`
 and the empty `XDG_CONFIG_HOME`: no `RB_*` or `RBX_*` variable reaches it,
-and every path is a flag.
+and every path is a flag. Its `usb-*` commands (`usb.sh`) also get `HOME`,
+with `XDG_CONFIG_HOME` under it, an empty folder of the run's own
+(`<root>/tmp/<run>/tmp/home`, `tc_tool_home`): upstream's export copies the
+DJ's settings from the rekordbox settings folder under them, and the SDK
+refuses the home folder and every folder above it as an export's target.
+The folder must still be empty after each call.
 
 ```
 <root>/                          RBX_TESTCOPY_DIR
@@ -1979,8 +1984,8 @@ and every path is a flag.
     fixture.json, fixture.passphrase, share/PIONEER/USBANLZ/   a fixture base only
   work/<base>-<UTC stamp>[-<label>]/
     .rbx-work                    the marker: base, base digest, fixture (0 | 1), state (ready | adding | editing |
-                                 playlisting | artworking | reloading | cueing | deleting), master.db SHA-256, adds,
-                                 edits, deletes, playlists, artworks, reloads, cues
+                                 playlisting | artworking | reloading | cueing | exporting | deleting), master.db
+                                 SHA-256, adds, edits, deletes, playlists, artworks, reloads, cues, usb_exports
     fixture.passphrase           a fixture base's working copy only
     library/master.db            a copy of the base
     library/share/               new analysis and artwork files only
@@ -1989,10 +1994,17 @@ and every path is a flag.
     snapshots/delete-<step>/     library/ (master.db and share/) before each edit.sh, playlist.sh, artwork.sh,
                                  reload.sh, cues.sh or delete.sh step
     audio/reload/                reload.sh's two AIFF files, added with no path map; only read after that
+    audio/usb/                   usb.sh's click tracks, added with no path map (one moved away and back in its
+                                 missing-audio step)
+    usb/                         a plain folder (new-work.sh): what usb.sh exports to, empty until then
     images/                      the artwork set's images (new-work.sh), only ever read after that
     trap/                        the empty folder artwork.sh's link in the share points at
     audio/  outbox/  returned/  reports/
-  tmp/<run>/                     each run's private TMPDIR and empty config folder
+  sticks/<name>/                 read-only (chmod a-w), never written after it is taken (take-stick.sh)
+    folder/                      a copy of a stick's folder, hidden files and times kept
+    stick.json                   the folder as given, its listing (each file's size, time, SHA-256), time (UTC), commit
+    SHA256SUMS
+  tmp/<run>/                     each run's private TMPDIR, empty config folder and, for the usb-* commands, empty home
 ```
 
 Names and labels match `[A-Za-z0-9._-]+` and are not `.` or `..`. Folders
@@ -2004,27 +2016,32 @@ done.
 |---|---|
 | `take-base.sh --db <copy> --name <name> --tool <path> [--settle-secs N]` | From the frozen copy only, on purpose. The source must not be inside a protected folder; `source-check` before, `cp --reflink=auto` of `master.db` alone (plain `cp` where GNU cp lacks it; an empty `-wal` and a `-shm` beside the source are reported and never copied), `source-check` after: the stat snapshots and SHA-256 equal, and the copy's SHA-256 the source's. `quick-check` of the copy alone. One hard link per file (before the `chmod`), then `base.json`, `SHA256SUMS`, `chmod -R a-w`. Prints the base's path. Needs `RBX_TESTCOPY_PARTIAL_SUFFIXES`. |
 | `make-fixture-base.sh --name <name> --tool <path> [--shape empty\|default]` | A fixture base (below), of the shape given (`empty` by default): the tool's `fixture` in a staging folder in the run's temp folder; the folder must hold exactly the tool's files, and its record the shape asked for; they are copied into the new base, `quick-check` of the copy (the track count the record gives; none for `empty`), then frozen as `take-base.sh` freezes. Refuses a name that exists. Prints the base's path. |
-| `new-work.sh --base <name> [--label <label>]` | Verifies the base (`sha256sum -c`, read-only, one link per file), makes the working copy, copies `master.db`, makes `library/share/PIONEER/USBANLZ`, fills `images/` (the artwork set's images, below), writes `.rbx-work` (`ready`, no adds, edits, deletes, playlist changes, artwork edits, reloads or cue edits). From a fixture base (its `base.json` says so, and its `SHA256SUMS` must cover `fixture.passphrase`) it also copies `fixture.passphrase` and marks `fixture=1`. Prints only the working copy's path. |
+| `new-work.sh --base <name> [--label <label>]` | Verifies the base (`sha256sum -c`, read-only, one link per file), makes the working copy, copies `master.db`, makes `library/share/PIONEER/USBANLZ`, fills `images/` (the artwork set's images, below), makes an empty `usb/`, writes `.rbx-work` (`ready`, no adds, edits, deletes, playlist changes, artwork edits, reloads, cue edits or exports). From a fixture base (its `base.json` says so, and its `SHA256SUMS` must cover `fixture.passphrase`) it also copies `fixture.passphrase` and marks `fixture=1`. Prints only the working copy's path. |
 | `add.sh --work <dir> --tool <path> --library-prefix <prefix> [--audio <file>]...` | Once per working copy, which must be `ready` with its recorded SHA-256. Generates the audio into `audio/` (below); maps `<prefix>=<work>/audio`, so each stored path is under a test folder on the rekordbox machine, never the music folders; marks `adding` before each add and `ready` after it (a refusal must leave the SHA-256 unchanged; anything else leaves `adding`, and the next run refuses: discard and start again); checks every outcome; reads every added track back; writes `reports/accept-report.json` and `reports/accept-summary.txt`. Exit 1 on any mismatch. |
 | `edit.sh --work <dir> --tool <path>` | Once per working copy, after a passing `add.sh`; it must be `ready` with its recorded SHA-256. The edit set (below), one step at a time: before each, `library/` is copied to `snapshots/edit-<step>/`; the step's `edit` (or, for a My Tag step, `my-tags`) runs with the copy marked `editing`, then `ready` with the new SHA-256 (a refusal must leave the SHA-256 unchanged; anything else leaves `editing`, and the next run of any script refuses); then the tool's `quick-check` (the copy reopened and decrypted), its `diff` against the snapshot, which must show only what *What an edit may change* (or *What a My Tag edit may change*) allows and every change the outcomes report, the SHA-256 of every file under `library/share/` before and after (unchanged), and the `readback` of the track, which must show each edited field (the lock as `analysis.locked`, the My Tags as `my_tags`) as the outcome's `after`. The id it takes as unknown is read back first and must be no track; the My Tag steps take their tag ids from `my-tags --list`. The in-use case's `master.db-journal` is removed however the run ends. Writes `reports/edit-report.json` and `reports/edit-report.txt`. Exit 1 on any mismatch. |
 | `playlist.sh --work <dir> --tool <path> <track id> <track id>...` | Once per working copy; it must be `ready` with its recorded SHA-256. The track ids (two or more, each a live track, read back first; the id it takes as unknown must be no track) are the tracks the set adds. The playlist set (below), one step at a time: before each, `library/` is copied to `snapshots/playlist-<step>/` and the tree is read (`playlist list`); the step's `playlist` call runs with the copy marked `playlisting`, then `ready` (with the new SHA-256 when the outcome's `rows` is above 0; a refusal or a change that writes no row must leave the SHA-256 unchanged; anything else leaves `playlisting`, and the next run of any script refuses); then `quick-check`, the `diff` against the snapshot, which must show only what *What a playlist edit may change* allows and exactly the rows the outcome reports (`rows`; each new or renumbered entry at its place; a delete's nodes and entries tombstoned), the tree read again, which must show the change, the share folder by SHA-256 (unchanged), and the `readback` of the tracks given, which stay in the collection. The steps after the creates name the nodes those made, from their outcomes. The in-use case's `master.db-journal` is removed however the run ends. The audio under `audio/` must not change. Writes `reports/playlist-report.json` and `reports/playlist-report.txt`. Exit 1 on any mismatch. |
 | `artwork.sh --work <dir> --tool <path> [--base-track <id>]` | Once per working copy, after a passing `add.sh`; it must be `ready` with its recorded SHA-256. First `artwork-check` on each image of `images/` (and on a relative and a missing path): each taken with the facts it was made with, or refused for the reason the set expects; and `share-check`, which must pass. The tracks it edits are read back first: an analysed added WAV, which must show no artwork, and the base track (`--base-track`; a fixture base's first track by default; on a copy base without it, the key track). The artwork set (below), one step at a time: before each, `library/` is copied to `snapshots/artwork-<step>/` and the track read back; the step's `edit --set artwork=...` runs with the copy marked `artworking`, then `ready` (with the new SHA-256 when an edit changed the track; a refusal, or a clear of a track without artwork, must leave the SHA-256 unchanged; anything else leaves `artworking`, and the next run of any script refuses); then `quick-check`, the `diff` against the snapshot, which must show only what *What an edit may change* allows for `artwork` (the row's `ImagePath`, `rb_local_usn` and `updated_at`, the counter, and for a set exactly the three files of the outcome's `artwork_files` in the artwork tree), the `readback` of the track (its `artwork_path` the outcome's `after`; for a set the folder holds `artwork.<ext>` at the image's size and SHA-256 and width and height, `artwork_m.jpg` at 240×240 and `artwork_s.jpg` at 80×80), and the SHA-256 of every file under `library/share/` (every one as it was, and for a set the three new ones) and under `images/` (unchanged; a link and the FIFO by their kind, never opened). The in-use case's `master.db-journal` and the trap's link in the share are removed however the run ends. `images/` is made here for a working copy made before `new-work.sh` made it. The audio under `audio/` must not change. Writes `reports/artwork-report.json` and `reports/artwork-report.txt`. Exit 1 on any mismatch. |
 | `reload.sh --work <dir> --tool <path> <track id>...` | Once per working copy; it must be `ready` with its recorded SHA-256. The track ids (one or more, each a live track, read back first; the id it takes as unknown must be no track) are tracks whose files are not here: an `add.sh` track (stored under its library prefix) or a base track. Reload Tag reads the stored path only, so the script makes its own two tracks: from the library's keys (`keys`), `lib/tc.py` writes two AIFF files into `audio/reload/` (the reload track and the key track, below), and the tool's `add` adds each with `--row-only` and no path map (marked `adding`, then `ready`; `adds` counts them), so each stored path is its local path, which the set checks. From before the first reload to after the last, an inotify watch on `audio/reload/` (`tc.py watch`, through the C library with `ctypes`) must see no write; it is stopped however the run ends. The reload set (below), one step at a time: a step's edits first (with the tool's `edit`, each changing the track; `edits` counts them); then `library/` is copied to `snapshots/reload-<step>/`; the step's `reload-tags` runs with the copy marked `reloading`, with `add.sh`'s library prefix as the path map when `add.sh` ran, then `ready` (with the new SHA-256 for a reload, which always writes the row: `reloads` counts it; a refusal must leave the SHA-256 unchanged; anything else leaves `reloading`, and the next run of any script refuses); then `quick-check`, the `diff` against the snapshot, which must show only what *What a reload may change* allows: the track's row (the reload set, `rb_local_usn` and `updated_at`, and exactly the columns of the outcome's `changes`, as stored before and after), the counter, new lookup rows exactly the outcome's `new_rows`, and for a cover filed (`written`) exactly its three files in the artwork tree; the `readback` of the track, whose title, artist, album, genre, comment and key are its file's tags; the share folder by SHA-256 (unchanged but for a cover filed); and each reload file's size, modification and change times, inode and SHA-256 (unchanged). The in-use case's `master.db-journal` is removed however the run ends. The audio under `audio/` must not change. Writes `reports/reload-report.json` and `reports/reload-report.txt` (with the watch's events). Exit 1 on any mismatch. |
 | `cues.sh --work <dir> --tool <path> [<track id>]` | Once per working copy; it must be `ready` with its recorded SHA-256. The track is the one given, or the analysed WAV `add.sh` added (as `edit.sh` picks it); it is read back first and must be a live track with five free hot cue pads and room in its MEMORY list. First `cue-survey` (`reports/cue-survey-before.json`): on a copy of a real library, the rows rekordbox wrote, where they read otherwise than stored, and the tracks whose live hot cues share a pad (which says how often a pad move shifts two cues of one pad); reported, not checked, and a read only; it also gives the cue id the set takes as unknown and the hot cue picker the set takes its colours from. The cue set (below), one step at a time: before each, `library/` is copied to `snapshots/cue-<step>/` and the track's cues are read (`cues`); the step's `cue` call runs with the copy marked `cueing`, then `ready` (with the new SHA-256 when the outcome's `rows` is above 0, `cues` counting it; a refusal, a match or a change that writes no row must leave the SHA-256 unchanged; anything else leaves `cueing`, and the next run of any script refuses); then `quick-check`, the `diff` against the snapshot, which must show only what *What a cue edit may change* allows: only the track's `djmdCue` rows, an add's one new row with the columns upstream's `add_cue` writes (a loop's also its end and `BeatLoopSize`), a pad move's cue and the cues it shifted in `Kind` alone, a colour's or a comment's one column (none when it stayed), an Active Loop's `Kind`s, a delete's tombstone, each with its bookkeeping, `rows` rows in all, and the counter; the cues read again, which must be the cues before as the change leaves them (computed from the cues before, so a track with cues of its own meets the same check: an add's new cue, a pad move's shifts, which must be the outcome's `shifted`, the Active Loop cleared, which must be its `active_loop_cleared`), the outcome's `before` and `after` as read; the share folder by SHA-256 (unchanged); the `readback` of the track, whose cues are the ones read, and the cue the outcome names read on its own (`cues --cue`), which must be the list's (none for a cue deleted or never there); a hot colour reads as the picker names and paints it. The steps after an add name the cue it made, from its outcome. The in-use case's `master.db-journal` is removed however the run ends. After the set, `cue-survey` again (`reports/cue-survey-after.json`): the track must read as its rows say. The audio under `audio/` must not change. Writes `reports/cue-report.json` and `reports/cue-report.txt` (with the survey's counts). Exit 1 on any mismatch. |
+| `usb.sh --work <dir> --tool <path> [--stick <name>]` | Once per working copy; it must be `ready` with its recorded SHA-256, and its `usb/` empty. An export reads each track's audio from its stored path, which no base track and no `add.sh` track has here, so the script makes its own: `lib/tc.py` writes eight 10-second click tracks into `audio/usb/`, and the tool's `add` adds each, analysed, with no path map (marked `adding`, then `ready`; `adds` counts them), so each stored path is its local path; then its `playlist` makes `rbx-usb Folder` with `rbx-usb First` (tracks 1, 2, 3) and `rbx-usb Second` (2, 4) in it, and `rbx-usb Third` (6) and `rbx-usb Fourth` (7, 8) at the top (marked `playlisting`; `playlists` counts them). The USB set (below), one step at a time: before and after each, `usb/` is listed (`usb-list`: every entry, nothing followed, a file by its size, time and SHA-256), and after each the copy's `master.db` SHA-256 must be the recorded one: an export only reads the library. Each export runs with the copy marked `exporting`, then `ready` (`usb_exports` counts it; an export that changes `master.db` leaves `exporting`, and the next run of any script refuses); every `usb-*` call has an empty `HOME` of the run's own (above). Each step's answers are checked against what the step must do (`lib/tc.py check-usb`): the outcomes, the read-back of each export (no problem, the source unchanged, no leftover), `usb-show`, `usb-verify` and the dry run where the step runs them, the audio files on the folder, and `usb/` as it was for an export with nothing to do, a cancel and a refusal (a folder by its presence, as an export makes and removes its stage in it; anything else by type, size, time and SHA-256). The audio under `audio/` and the files under `library/share/` must not change during the steps. With `--stick <name>`, `usb/` starts as a copy of `<root>/sticks/<name>/folder/` (verified against its `SHA256SUMS` first, made writable in `usb/`) and steps 1 to 5 run on it, each export allowed to be refused only as upstream refuses a folder as it is (`conflict`). Writes `reports/usb-report.json` (with the `djmdKey` rows the adds made) and `reports/usb-report.txt`. Exit 1 on any mismatch. |
+| `take-stick.sh --from <folder> --name <name>` | The operator's tool, run on a stick they chose (its mount point, or a folder copied from it); never run by a test against a real device. The folder is listed (nothing followed: each file's size, time and SHA-256; a link, a FIFO or a device in it is refused before anything is copied), copied whole into `<root>/sticks/<name>/folder/` (`cp --reflink=auto`, hidden files and times kept: `PIONEER` may be `.PIONEER`), listed again and the copy listed: the three must be equal, or the stick changed while it was copied. Then `stick.json`, `SHA256SUMS` of every file, one hard link per file, and `chmod -R a-w`. Refuses a name that exists, a folder in a protected one, and a folder holding the root. The folder given is only read. Prints the copy's path. A stick's copy holds the DJ's library as exported (personal data): remove it when done (`chmod -R u+w`, then `rm -rf`). |
 | `delete.sh --work <dir> --tool <path> <id>...` | Once per working copy; it must be `ready` with its recorded SHA-256. Three steps, each with `library/` copied to `snapshots/delete-<step>/` first and the copy marked `deleting` during the call: the in-use case (below); the delete of the ids given, which must remove each, tombstone every playlist entry of it and renumber only the other entries of its playlists, each one number up for every removed entry before it (the diff against the snapshot shows only what *What a delete may change* allows; `rows` is the tracks plus their entries; no id reads back; the share folder is unchanged byte for byte); then the same ids again, every one `not_found` with the SHA-256 unchanged. After each, `quick-check`, the diff and the read-back. The audio under `audio/` must not change. Writes `reports/delete-report.json` and `reports/delete-report.txt`. Exit 1 on any mismatch. |
-| `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base, and never from a fixture base's working copy: `fixture=1` in `.rbx-work`, a base whose `base.json` says `fixture`, or a `fixture.passphrase` in the working copy is refused, exit 1): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only") and `SHA256SUMS`. Nothing renames over a `master.db`. An edited or deleted working copy, or one whose playlists, artwork or cues were changed or whose tracks were reloaded, is refused too (exit 1): `edits`, `deletes`, `playlists`, `artworks`, `reloads` or `cues` in `.rbx-work` above 0 (a marker without them counts 0), or `snapshots/` (`snapshots/cue-*` among them), `reports/edit-plan.json`, `reports/delete-ids.txt`, `reports/playlist-ids.txt`, `reports/artwork-plan.json`, `reports/reload-ids.txt` or `reports/cue-ids.txt` in it. |
+| `pack.sh --work <dir>` | Builds `outbox/` from an accepted working copy (never from a base, and never from a fixture base's working copy: `fixture=1` in `.rbx-work`, a base whose `base.json` says `fixture`, or a `fixture.passphrase` in the working copy is refused, exit 1): `library/master.db`, `library/share/`, `audio/` laid out by each added track's stored path (refused files left out), `usb/` when the working copy's `usb/` holds anything (copied whole, hidden files and times kept: an export for *The player check*; a `usb/` holding anything but files and folders is refused), `CHECKLIST.txt` (the steps below, where each file goes, the base's track count, and each added track's title, stored path, BPM, key, beat count and first beat, or "row only"; with `usb/`, what it is for) and `SHA256SUMS`. Nothing renames over a `master.db`. An edited or deleted working copy, or one whose playlists, artwork or cues were changed, whose tracks were reloaded or that `usb.sh` exported, is refused too (exit 1): `edits`, `deletes`, `playlists`, `artworks`, `reloads`, `cues` or `usb_exports` in `.rbx-work` above 0 (a marker without them counts 0), or `snapshots/` (`snapshots/cue-*` among them), `reports/edit-plan.json`, `reports/delete-ids.txt`, `reports/playlist-ids.txt`, `reports/artwork-plan.json`, `reports/reload-ids.txt`, `reports/cue-ids.txt` or `reports/usb-manifest.json` in it. |
 | `compare-returned.sh --work <dir> --tool <path>` | Diffs `returned/` (the library folder copied back) against the working copy: what rekordbox kept (the grid `PQTZ`, `BPM`, `KeyID`, `Analysed`), what it changed or added (expected: `.EXT` rewritten, `.2EX`, `.3EX`, `AnalysisUpdated`, `TrackInfoUpdated`; to learn: the control track), the `djmdKey` diff (the add's key row kept, none added by rekordbox), and everything else, table by table. "Kept" is said only of what was compared: a track the returned library lacks is "missing from the returned library", a column only one side has "not compared (columns differ)". Writes `reports/returned-<UTC stamp>.json` and `.txt`. |
 | `discard-work.sh --work <dir>` or `--older-than <days>` | Removes working copies: only folders directly under `<root>/work/` that hold `.rbx-work` and have no mount point under them. Only folders are made writable first, never files. |
 
 The scripts that open a library take `--passphrase-file` too, passed to the
 tool. In a working copy of a fixture base, `add.sh`, `edit.sh`,
-`playlist.sh`, `artwork.sh`, `reload.sh`, `cues.sh`, `delete.sh` and
-`compare-returned.sh` use its `fixture.passphrase` when none is given.
+`playlist.sh`, `artwork.sh`, `reload.sh`, `cues.sh`, `usb.sh`, `delete.sh`
+and `compare-returned.sh` use its `fixture.passphrase` when none is given.
 `pack.sh` and `compare-returned.sh` are for adds: `pack.sh` refuses an
 edited or deleted working copy, or one whose playlists, artwork or cues were
-changed or whose tracks were reloaded (exit 1), as edits, playlist changes,
-artwork edits, reloads, cue edits and deletes are not packed for the
-rekordbox machine in this round.
+changed, whose tracks were reloaded or that `usb.sh` exported (exit 1), as
+edits, playlist changes, artwork edits, reloads, cue edits, deletes and the
+USB set's library changes are not packed for the rekordbox machine in this
+round. It packs a `usb/` that holds an export made otherwise (the tool's
+`usb-export` or `rb usb export` run by hand on the working copy), for *The
+player check*.
 
 **The acceptance set** (`add.sh`): click tracks of 90 s at 44.1 kHz (120
 and 128.5 BPM among them); a folder whose name has an accent, in NFC and
@@ -2241,6 +2258,49 @@ colour is the picker's tenth (`Color 10`), as the survey gives it:
 No file under `audio/` may change, and no file is written into the share
 folder: a cue edit writes `djmdCue` only.
 
+**The USB set** (`usb.sh`), on its own tracks and playlists (tracks 1 to
+8, `rbx-usb First` and the rest, as the table says), each step's outcome
+known in advance; every export reads back with no problem, the source
+unchanged and no leftover, and the copy's `master.db` SHA-256 stays the
+recorded one:
+
+1. **An empty folder**: `usb-show` (`empty`), the dry run of
+   `rbx-usb First` (`would_export`, three tracks new), its export (three
+   tracks added, nothing skipped), `usb-verify` (`ok`, three tracks, their
+   audio there), `usb-show` again (an `rbxport` export, this library's).
+2. **The same again**: `up_to_date`, nothing added; `usb/` as it was.
+3. **A second playlist**: the dry run of `rbx-usb Second` holds the first
+   as `held` and the second as `asked`; the export adds one track;
+   `usb-show` lists the folder and both playlists.
+4. **Export Track**: track 5 in no playlist, added; `usb-show` lists it in
+   `loose`.
+5. **A track taken out**: track 3 out of `rbx-usb First` (the tool's
+   `playlist remove`, the last entry, so no other renumbered; the library
+   change counted), then the playlist's export: `removed: 1`, its audio
+   gone from the folder.
+6. **Cancel**: an export of `rbx-usb Third` cancelled once three progress
+   events have passed (`--cancel-after 3`): `cancelled`, no change
+   reported, `usb/` as it was.
+7. **Interrupted**: the export of `rbx-usb Third` ended at `publishing`
+   (`--abort-at`: its stage is left; upstream's journal does not exist yet
+   then, so `usb-show` says `export`), then at `finalizing` (its journal is
+   left: `usb-show` says `recovery_pending`, the dry run
+   `would_recover_first`), then the export again: `recovered`, read back,
+   no stage or journal left, `usb-verify` `ok`.
+8. **Refusals** that change nothing: a link to `usb/` beside it
+   (`target_unsafe`; the link is removed however the run ends), the copy's
+   own `library/` (`target_unsafe`; `library/` listed before and after, as
+   it was), a playlist id no node has (`not_found`); `usb/` as it was.
+9. **Missing audio**: track 7's file moved to `audio/usb-moved/`; the dry
+   run of `rbx-usb Fourth` lists it as `missing`; the export skips it
+   (`skipped` names it) and adds track 8; `usb-verify` `ok`; the file is
+   moved back.
+
+On a stick's copy (`--stick`), steps 1 to 5, each export allowed to be
+`exported` or refused as a `conflict`, never `failed`; an export that
+writes nothing leaves `usb/` as it was, and step 2 is up to date when
+step 1 exported.
+
 **The end-to-end test**, `tools/rbx-addtrack/tests/acceptance.rs`, runs
 every script on fixture libraries: a live stand-in (with rekordbox's other
 files and a share folder) and a music folder stand-in as the protected list,
@@ -2345,17 +2405,25 @@ scripts/testcopy/discard-work.sh --work "$work"
 The ids are in `reports/accept-report.json`. Instead of `add.sh`, the tool's
 `add` takes any file (`--path-map`, `--row-only`, `--passphrase-file`); the
 working copy's recorded SHA-256 then no longer matches, so `add.sh`,
-`edit.sh`, `playlist.sh`, `artwork.sh`, `reload.sh`, `cues.sh`, `delete.sh` and
-`pack.sh` refuse it afterwards. Run by hand, the tool is outside the sandbox: `readback`,
+`edit.sh`, `playlist.sh`, `artwork.sh`, `reload.sh`, `cues.sh`, `usb.sh`,
+`delete.sh` and `pack.sh` refuse it afterwards. Run by hand, the tool is outside the sandbox: `readback`,
 `diff`, `my-tags --list`, `playlist list`, `cues` and `cue-survey` only read (through private
 copies), `artwork-check` and `share-check` only read, `add`, `edit`,
 `my-tags`, `playlist`, `reload-tags`, `cue` and `delete` write only the `--db` they
 are given (and, for `add`, an artwork set and a reload of a track with no
 artwork, its share folder; an artwork set also its private copy of the
 image; `reload-tags` only reads the track's audio file) and their private copies, and `write-key`
-only a file under the `audio/` of the working copy `--work` names.
+only a file under the `audio/` of the working copy `--work` names. `usb-show`, `usb-verify`,
+`usb-preview` and `usb-list` only read (`usb-preview` through a private copy); `usb-export` writes
+only the `--folder` it is given (and its private copies), and reads the `--db` and the share
+folder beside it. Run `usb-export` by hand with `HOME` and `XDG_CONFIG_HOME` an empty folder
+(`env HOME="$(mktemp -d)" XDG_CONFIG_HOME=... target/release/rbx-addtrack usb-export ...`): upstream's export
+copies the DJ's settings from the rekordbox settings folder under them, and the SDK refuses the home
+folder and every folder above it. Its `--cancel-after <events>` answers the cancel with true once that
+many progress events have passed; `--abort-at <stage>` ends the process at the first event of that
+stage, at once (nothing after it runs, as a kill leaves it; exit 2, `aborted_at` in the JSON).
 
-### The end-to-end fixture flow: add, analyse, edit, playlists, artwork, Reload Tag, cues, delete
+### The end-to-end fixture flow: add, analyse, edit, playlists, artwork, Reload Tag, cues, USB export, delete
 
 On the populated base, all inside the sandbox, no real library anywhere:
 
@@ -2373,6 +2441,7 @@ scripts/testcopy/artwork.sh --work "$work" --tool target/release/rbx-addtrack
 scripts/testcopy/reload.sh --work "$work" --tool target/release/rbx-addtrack \
   <the key track's id> 10000
 scripts/testcopy/cues.sh --work "$work" --tool target/release/rbx-addtrack
+scripts/testcopy/usb.sh --work "$work" --tool target/release/rbx-addtrack
 scripts/testcopy/delete.sh --work "$work" --tool target/release/rbx-addtrack \
   <an added track's id> 10001
 scripts/testcopy/discard-work.sh --work "$work"
@@ -2396,11 +2465,15 @@ of `audio/` there before and `images/` (and the script watches
 WAV, with its in-use case, while the end-to-end test watches `audio/`,
 `images/` and the share folder for any write, and leaves the WAV with its
 hot cues on `A` and `D`, its hot loop on `C` and nine MEMORY entries (the
-half-beat loop among them); `delete.sh` removes an
+half-beat loop among them); `usb.sh` adds its eight tracks and makes its
+playlists, then runs the USB set to the working copy's `usb/`, while the
+end-to-end test watches `images/` and every folder of `audio/` there
+before for any write, and leaves `usb/` holding six tracks (`usb-verify`
+`ok`); `delete.sh` removes an
 added track (with analysis files) and a base track (`10001`, in a playlist
 and a history session, which `edit.sh`, `playlist.sh`, `artwork.sh`,
-`reload.sh` and `cues.sh` do not touch), then the same ids again, with its in-use case.
-After each of the seven, the tool's `quick-check` and `readback` of the tracks the step
+`reload.sh`, `cues.sh` and `usb.sh` do not touch), then the same ids again, with its in-use case.
+After each of the eight, the tool's `quick-check` and `readback` of the tracks the step
 touched; at the end `readback` of every live track and `diff` against the
 base: the base's tracks and the added ones, less the two removed, and every
 other row as the base had it but for the rows the steps may change (the
@@ -2408,11 +2481,19 @@ added tracks and their key rows, the reload set's two tracks and its
 `djmdKey` row in the other notation, the edited base track, the new artist,
 album, genre and label rows (`edit.sh`'s and the reload set's), the added track's My Tag rows (tombstoned) and
 the base track's two, the folder and the two playlists with their entries
-(tombstoned), the WAV's cue rows (three of them loops, two tombstoned), the removed base track,
-its playlist's entries, the update counter), and in the share's artwork tree the three folders the sets made
+(tombstoned), the WAV's cue rows (three of them loops, two tombstoned), `usb.sh`'s eight tracks,
+the `djmdKey` rows their analysis made, its folder and four playlists with their entries (the one
+its fifth step took out tombstoned), the removed base track,
+its playlist's entries, the update counter: nothing an export writes), and in the share's artwork tree the three folders the sets made
 and the reload track's cover as its add filed it and as its reload filed it
 again, three files each, and nothing else. The end-to-end test runs this flow
 under its watch.
+
+The USB export on its own, on the empty fixture base, under the same
+watch: `usb.sh` on one working copy; its `usb/`, standing in for a stick,
+taken with `take-stick.sh` (the folder only read; the copy read-only and
+summed); `usb.sh --stick` on a second working copy (steps 1 to 5 on what
+another working copy of the library exported); `discard-work.sh` of both.
 
 ## The operator's check on the rekordbox machine
 
@@ -2453,6 +2534,29 @@ Mandatory. On the writing machine: `new-work.sh`, `add.sh`, `pack.sh`; copy
 
 Back on the writing machine: `compare-returned.sh`. Steps 4 to 9 and the
 report together are the answer. No later round starts without it.
+
+## The player check
+
+No stick written by upstream's export pipeline has been loaded on a player
+(`plans/usb-export.md`, *Risks (cycle 4)*): the scripts prove the folder
+reads back, not that a player takes it. After the cycle's release, the
+operator's check, on hardware they own:
+
+1. **A stick set aside for testing**, never one that holds sets; formatted
+   FAT32 or exFAT.
+2. **An export on it**, either way: `rb usb export` straight to it
+   (`plans/usb-export.md`, decision 4); or a working copy's export packed: on a working copy of a
+   base taken from a rekordbox library (`take-base.sh`), on the writing
+   machine where its music is, the tool's `usb-export` run by hand (with an
+   empty `HOME`, above) to the copy's `usb/`, which reads the stored paths
+   and writes only `usb/`; then `pack.sh`, and `outbox/usb/` copied whole,
+   hidden files included, to the top of the stick.
+3. **On a player**: the stick mounts; the playlists show as the library has
+   them; each track loads without analysing, plays, and shows its waveform,
+   beat grid and cues; the tracks in no playlist are there. Note the
+   player's model and firmware and what differs.
+4. **Clean up**: delete the export from the stick, and the outbox (the
+   export of a real library is personal data).
 
 ## Not in this round
 

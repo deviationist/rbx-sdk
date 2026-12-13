@@ -89,6 +89,55 @@ if cmd == "keys":
             {"id": "2", "name": "Cm", "tracks": 1, "classic": "Cm", "camelot": "5A"}] if on("key_rows") else []
     print(json.dumps({"notation": "classic", "rows": rows, "keys": keys}))
     sys.exit(0)
+# usb.sh with ctl/usb_answers: a playlist change writes the library and
+# names a new node.
+if on("usb_answers") and cmd == "playlist" and "list" not in args:
+    with open(db, "ab") as f:
+        f.write(b"p")
+    n = sum(1 for line in open(log) if line.strip() == "playlist")
+    print(json.dumps({"outcome": {"status": "edited", "op": "stub", "changed": True, "rows": 1,
+                                  "playlist": {"id": str(900000 + n), "kind": "playlist", "name": "stub",
+                                               "path": ["stub"]}}}))
+    sys.exit(0)
+# The usb-* commands record their HOME and XDG_CONFIG_HOME (and whether the
+# home folder is empty) in the root's stub-usb-env.log. usb-list lists;
+# usb-export refuses, or with ctl/home_write writes into its home folder,
+# with ctl/export_changes_db changes master.db, with ctl/kill_on_usb_link
+# stops the script when its folder is a link; with --abort-at it ends as
+# the tool does. The reads answer nothing.
+if cmd.startswith("usb-"):
+    home = os.environ.get("HOME", "")
+    empty = (not os.listdir(home)) if os.path.isdir(home) else "missing"
+    with open("$TCR/stub-usb-env.log", "a") as f:
+        f.write(f"{cmd} home={home} config={os.environ.get('XDG_CONFIG_HOME', '')} empty={empty}\n")
+    folder = flag("--folder")
+    if cmd == "usb-list":
+        entries = []
+        for top, dirs, files in os.walk(folder):
+            for n in sorted(dirs + files):
+                p = os.path.join(top, n)
+                st = os.lstat(p)
+                kind = "dir" if os.path.isdir(p) and not os.path.islink(p) else "file"
+                entries.append({"path": os.path.relpath(p, folder), "type": kind, "size": st.st_size,
+                                "mtime_ns": st.st_mtime_ns})
+        print(json.dumps({"folder": folder, "entries": entries}))
+        sys.exit(0)
+    if cmd == "usb-export":
+        if on("home_write"):
+            open(os.path.join(home, "stub-settings"), "w").close()
+        if on("export_changes_db"):
+            with open(db, "ab") as f:
+                f.write(b"e")
+        if on("kill_on_usb_link") and os.path.islink(folder):
+            import signal
+            os.kill(os.getppid(), signal.SIGTERM)
+        if "--abort-at" in args:
+            print(json.dumps({"aborted_at": flag("--abort-at")}))
+            sys.exit(2)
+        print(json.dumps({"outcome": {"status": "refused", "reason": "stub", "message": "stub"}}))
+        sys.exit(1)
+    print(json.dumps({}))
+    sys.exit(0)
 # With ctl/edit_answers, diff says identical and readback finds every id,
 # as edit.sh, playlist.sh and delete.sh read them.
 if cmd == "diff" and on("edit_answers"):
@@ -899,6 +948,9 @@ case_tc_new_work_counts_edits_and_deletes() {
   eq "$(marker deletes)" 0 "no deletes yet"
   eq "$(marker playlists)" 0 "no playlist changes yet"
   eq "$(marker cues)" 0 "no cue edits yet"
+  eq "$(marker usb_exports)" 0 "no exports yet"
+  if [ -d "$W/usb" ] && [ -z "$(ls -A "$W/usb")" ]; then pass; else fail "an empty usb/ is made"; fi
+  eq "$(stat -c %a "$W/usb")" 700 "usb/ is 0700"
 }
 
 case_tc_edit_runs_its_steps_with_snapshots_and_marks() {
@@ -1763,9 +1815,9 @@ case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   echo '{"ok": true, "tracks": []}' >"$W/reports/accept-report.json"
   local mark
   # Each mark on its own refuses, before anything is packed.
-  for mark in edits=1 deletes=2 playlists=3 artworks=4 reloads=5 cues=6 snapshots reports/edit-plan.json \
-    reports/delete-ids.txt reports/playlist-ids.txt reports/artwork-plan.json reports/reload-ids.txt \
-    reports/cue-ids.txt; do
+  for mark in edits=1 deletes=2 playlists=3 artworks=4 reloads=5 cues=6 usb_exports=7 snapshots \
+    reports/edit-plan.json reports/delete-ids.txt reports/playlist-ids.txt reports/artwork-plan.json \
+    reports/reload-ids.txt reports/cue-ids.txt reports/usb-manifest.json; do
     case $mark in
       *=*) tc_marker_set_here "${mark%%=*}" "${mark#*=}" ;;
       snapshots) mkdir "$W/snapshots" ;;
@@ -1786,7 +1838,8 @@ case_tc_pack_refuses_an_edited_or_deleted_working_copy() {
   tcrun pack.sh --work "$W"
   eq "$RC" 1 "a count that is not a number is refused"; has "$OUT" "edits=x, which is not a count" "named"
   # An older marker with no counts is 0: past the edit marks.
-  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d; /^artworks=/d; /^reloads=/d; /^cues=/d' "$W/.rbx-work"
+  sed -i '/^edits=/d; /^deletes=/d; /^playlists=/d; /^artworks=/d; /^reloads=/d; /^cues=/d; /^usb_exports=/d' \
+    "$W/.rbx-work"
   tcrun pack.sh --work "$W"
   hasnt "$OUT" "was edited" "a marker without counts is not refused as edited"
   hasnt "$OUT" "not a count" "nor as malformed"
@@ -2268,4 +2321,242 @@ case_tc_in_use_file_removed_when_the_run_is_stopped() {
   eq "$RC" 143 "artwork.sh stopped by a signal during its in-use case"
   if [ ! -e "$W/library/master.db-journal" ]; then pass; else fail "artwork.sh removes the in-use file on the way out"; fi
   rm "$TC/ctl/kill_in_use"
+}
+
+# ---- USB export: usb.sh, take-stick.sh, pack.sh's usb/ ---------------------------
+
+# tc_usb_ready: a working copy whose library the stub changes for usb.sh's
+# adds and playlist changes.
+tc_usb_ready() {
+  tc_work
+  echo add >"$TC/ctl/add_mode"
+  : >"$TC/ctl/usb_answers"
+}
+
+case_tc_usb_refuses_before_any_step() {
+  tc_world
+  tc_work
+  tcrun usb.sh --work "$W"
+  eq "$RC" 2 "--tool is needed"
+  tcrun usb.sh --work "$W" --tool "$TC/tool" --stick ../x
+  eq "$RC" 2 "a stick name is a name"
+  tcrun usb.sh --work "$W" --tool "$TC/tool" extra
+  eq "$RC" 2 "no other argument"
+  tcrun usb.sh --work "$W" --tool "$TC/tool" --stick none
+  eq "$RC" 1 "a stick copy that is not there"; has "$OUT" "no stick copy named none" "it says why"
+  : >"$W/usb/.left"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a usb/ that is not empty"; has "$OUT" "usb/ is not empty" "it says why"
+  rm "$W/usb/.left"
+  rmdir "$W/usb"
+  ln -s ../.. "$W/usb"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a usb/ that is a link"; has "$OUT" "reached through a symlink" "it says why"
+  rm "$W/usb"
+  mkdir -m 700 "$W/usb"
+  : >"$W/library/master.db-journal"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a library in use"; has "$OUT" "the library is in use" "it says why"
+  rm "$W/library/master.db-journal"
+  tc_marker_set_here usb_exports 1
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a copy that exported before"; has "$OUT" "already ran the USB acceptance" "it says why"
+  tc_marker_set_here usb_exports 0
+  tc_marker_set_here state exporting
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a copy left exporting"; has "$OUT" "marked 'exporting'" "it says why"
+  tc_marker_set_here state ready
+  printf 'x' >>"$W/library/master.db"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "master.db changed outside the scripts"; has "$OUT" "changed outside these scripts" "it says why"
+  if [ ! -e "$W/audio/usb" ]; then pass; else fail "no track was made"; fi
+  eq "$(grep -c '^usb-' "$TCR/stub-calls.log" || true)" 0 "the tool exported nothing"
+}
+
+case_tc_usb_runs_its_steps_with_an_empty_home() {
+  tc_world
+  tc_usb_ready
+  local before
+  before=$(marker master_sha256)
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  # The stub refuses every export: each step after the setup is a mismatch,
+  # and the run goes on to the end.
+  eq "$RC" 1 "the stub's answers are mismatches"
+  has "$OUT" "empty-folder: MISMATCH" "the first step runs"
+  has "$OUT" "missing-audio: MISMATCH" "every step runs"
+  has "$OUT" "found mismatches" "the run fails at the end"
+  eq "$(marker state)" ready "each export marks ready again"
+  eq "$(marker adds)" 8 "eight tracks added, counted"
+  # Five playlists made, four filled, one track taken out.
+  eq "$(marker playlists)" 10 "every playlist change counted"
+  eq "$(marker usb_exports)" 13 "every export counted"
+  if [ "$(marker master_sha256)" != "$before" ]; then pass; else fail "the setup's changes are recorded"; fi
+  eq "$(find "$W/audio/usb" -name 'rbx usb *.wav' | wc -l)" 8 "the eight click tracks"
+  if [ ! -e "$W/audio/usb-moved" ] && [ -f "$W/audio/usb/rbx usb 7.wav" ]; then pass; else
+    fail "the moved file is back"; fi
+  if [ ! -e "$W/usb-link" ] && [ ! -L "$W/usb-link" ]; then pass; else fail "the link is removed"; fi
+  # Every usb-* call but the listings: HOME an empty folder of the run's
+  # own, under the root.
+  local envlog
+  envlog=$(grep -v '^usb-list ' "$TCR/stub-usb-env.log")
+  has "$envlog" "^usb-export " "the exports are among them"
+  hasnt "$envlog" "empty=False" "the home folder is empty at every call"
+  hasnt "$envlog" "empty=missing" "and there"
+  eq "$(grep -cv "home=$TCR/tmp/run\.[^/ ]*/tmp/home config=$TCR/tmp/run\.[^/ ]*/tmp/home/\.config " <<<"$envlog")" 0 \
+    "HOME and XDG_CONFIG_HOME are the run's own folder"
+  has "$(grep '^usb-export ' "$TCR/stub-calls.log")" "--cancel-after 3\$" "the cancel step"
+  has "$(grep '^usb-export ' "$TCR/stub-calls.log")" "--abort-at publishing\$" "the run ended at publishing"
+  has "$(grep '^usb-export ' "$TCR/stub-calls.log")" "--abort-at finalizing\$" "and at finalizing"
+  has "$(grep '^usb-export ' "$TCR/stub-calls.log")" "--folder $W/library --json" "the copy's own library/"
+  has "$(grep '^usb-export ' "$TCR/stub-calls.log")" "--playlist 999999999\$" "a playlist id no node has"
+  if [ -f "$W/reports/usb-report.json" ] && [ -f "$W/reports/usb-report.txt" ]; then pass; else
+    fail "the report is written"; fi
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder is gone"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a second run is refused"; has "$OUT" "already ran the USB acceptance" "it says why"
+}
+
+case_tc_usb_export_that_writes_the_library_or_the_home() {
+  tc_world
+  tc_usb_ready
+  : >"$TC/ctl/export_changes_db"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/export_changes_db"
+  eq "$RC" 1 "an export that changes master.db stops the run"
+  has "$OUT" "an export changed library/master.db" "it says why"
+  eq "$(marker state)" exporting "and leaves exporting"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  eq "$RC" 1 "a copy left exporting is refused"; has "$OUT" "marked 'exporting'" "it says why"
+  tcrun new-work.sh --base b1 --label h
+  W=$(tail -n1 <<<"$OUT")
+  : >"$TC/ctl/home_write"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/home_write"
+  eq "$RC" 1 "an export that writes into its home folder stops the run"
+  has "$OUT" "wrote into its empty home folder" "it says why"
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder, the home folder with it, is gone"
+  # Stopped by a signal while the link to usb/ is there: it goes however
+  # the run ends.
+  tcrun new-work.sh --base b1 --label k
+  W=$(tail -n1 <<<"$OUT")
+  : >"$TC/ctl/kill_on_usb_link"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/kill_on_usb_link"
+  eq "$RC" 143 "usb.sh stopped by a signal during the link's refusal"
+  if [ ! -e "$W/usb-link" ] && [ ! -L "$W/usb-link" ]; then pass; else fail "usb.sh removes the link on the way out"; fi
+  eq "$(marker state)" exporting "the copy is the record: left exporting"
+}
+
+# tc_stick: a folder standing in for a stick (an export's layout, hidden
+# root and files included); sets STK.
+tc_stick() {
+  STK="$TC/stick"
+  mkdir -p "$STK/.PIONEER/rekordbox" "$STK/Contents/A" "$STK/.Trashes"
+  printf 'pdb\n' >"$STK/.PIONEER/rekordbox/export.pdb"
+  printf 'audio\n' >"$STK/Contents/A/a.wav"
+  printf 'x\n' >"$STK/.hidden"
+  touch -d '2020-01-02 03:04:05' "$STK/Contents/A/a.wav"
+}
+
+case_tc_take_stick() {
+  tc_world
+  tc_stick
+  tcrun take-stick.sh --from "$STK"
+  eq "$RC" 2 "--name is needed"
+  tcrun take-stick.sh --from "$TC/nowhere" --name s
+  eq "$RC" 2 "a folder that is not there"
+  tcrun take-stick.sh --from "$STK/.hidden" --name s
+  eq "$RC" 2 "a file is not a folder"
+  tcrun take-stick.sh --from "$TC/live" --name s
+  eq "$RC" 1 "a protected folder is refused"; has "$OUT" "inside the protected" "it says why"
+  tcrun take-stick.sh --from "$TC" --name s
+  eq "$RC" 1 "a folder holding the root is refused"; has "$OUT" "would be inside" "it says why"
+  if [ ! -e "$TCR/sticks/s" ]; then pass; else fail "nothing is made"; fi
+  local before
+  before=$(cd "$STK" && find . -printf '%p %s %T@ %m\n' | sort)
+  tcrun take-stick.sh --from "$STK" --name s
+  eq "$RC" 0 "a stick's folder is taken ($OUT)"
+  local S="$TCR/sticks/s"
+  eq "$(tail -n1 <<<"$OUT")" "$S" "it prints the copy's path"
+  eq "$(cd "$STK" && find . -printf '%p %s %T@ %m\n' | sort)" "$before" "the folder given is only read"
+  for f in .PIONEER/rekordbox/export.pdb Contents/A/a.wav .hidden; do
+    if cmp -s "$STK/$f" "$S/folder/$f"; then pass; else fail "$f is copied"; fi
+  done
+  if [ -d "$S/folder/.Trashes" ]; then pass; else fail "an empty hidden folder is copied"; fi
+  eq "$(stat -c %Y "$S/folder/Contents/A/a.wav")" "$(stat -c %Y "$STK/Contents/A/a.wav")" "the times are kept"
+  if (cd "$S" && sha256sum --quiet -c SHA256SUMS); then pass; else fail "SHA256SUMS holds"; fi
+  eq "$(wc -l <"$S/SHA256SUMS")" 3 "one line per file"
+  eq "$(find "$S" -perm /222 | wc -l)" 0 "the copy is read-only"
+  eq "$(tc_py_field "$S/stick.json" roots)" '[".PIONEER"]' "stick.json names its root"
+  eq "$(tc_py_field "$S/stick.json" source)" "$STK" "and the folder given"
+  tcrun take-stick.sh --from "$STK" --name s
+  eq "$RC" 1 "a name that exists"; has "$OUT" "copies are never written again" "it says why"
+  # A link (or anything but files and folders) is refused before a copy.
+  ln -s /nowhere "$STK/Contents/link"
+  tcrun take-stick.sh --from "$STK" --name t
+  eq "$RC" 1 "a folder holding a link"; has "$OUT" "neither a file nor a folder" "it says why"
+  if [ ! -e "$TCR/sticks/t" ]; then pass; else fail "no copy is made"; fi
+  rm "$STK/Contents/link"
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder is gone"
+}
+
+case_tc_usb_on_a_stick_copy() {
+  tc_world
+  tc_stick
+  tcrun take-stick.sh --from "$STK" --name s
+  eq "$RC" 0 "a stick's folder is taken ($OUT)"
+  tc_usb_ready
+  tcrun usb.sh --work "$W" --tool "$TC/tool" --stick s
+  eq "$RC" 1 "the stub's refusals are mismatches"
+  for f in .PIONEER/rekordbox/export.pdb Contents/A/a.wav .hidden; do
+    if cmp -s "$STK/$f" "$W/usb/$f"; then pass; else fail "usb/ starts as the stick copy ($f)"; fi
+  done
+  eq "$(stat -c %a "$W/usb/Contents/A/a.wav")" 600 "the copy in usb/ is writable"
+  eq "$(python3 -I -B "$TCS/lib/tc.py" usb-steps "$W/reports/usb-plan.json" | cut -f2 | tr '\n' ' ')" \
+    "empty-folder same-again second-playlist export-track track-taken-out " "steps 1 to 5"
+  eq "$(tc_py_field "$W/reports/usb-report.json" stick)" s "the report names the stick"
+  # A stick copy that no longer matches its sums is refused.
+  tcrun new-work.sh --base b1 --label m
+  W=$(tail -n1 <<<"$OUT")
+  chmod u+w "$TCR/sticks/s/folder/.hidden"
+  printf 'y\n' >"$TCR/sticks/s/folder/.hidden"
+  chmod a-w "$TCR/sticks/s/folder/.hidden"
+  tcrun usb.sh --work "$W" --tool "$TC/tool" --stick s
+  eq "$RC" 1 "a changed stick copy"; has "$OUT" "does not match its SHA256SUMS" "it says why"
+  if [ -z "$(ls -A "$W/usb")" ]; then pass; else fail "usb/ is left empty"; fi
+}
+
+# tc_packable: an accept report pack.sh takes (no track added).
+tc_packable() {
+  cat >"$W/reports/accept-report.json" <<JSON
+{"ok": true, "work": "$W", "commit": "stub", "tracks": [],
+ "key_track": {"tag": "Am", "expect_name": "Am", "new_row": false}}
+JSON
+}
+
+case_tc_pack_packs_usb() {
+  tc_world
+  tc_work
+  tc_packable
+  mkdir -p "$W/usb/PIONEER/rekordbox"
+  printf 'pdb\n' >"$W/usb/PIONEER/rekordbox/export.pdb"
+  : >"$W/usb/.rbxport-write.lock"
+  ln -s /nowhere "$W/usb/link"
+  tcrun pack.sh --work "$W"
+  eq "$RC" 1 "a usb/ holding a link is refused"; has "$OUT" "neither a file nor a folder" "it says why"
+  if [ ! -e "$W/outbox" ]; then pass; else fail "no outbox"; fi
+  rm "$W/usb/link"
+  tcrun pack.sh --work "$W"
+  eq "$RC" 0 "packed ($OUT)"
+  if cmp -s "$W/usb/PIONEER/rekordbox/export.pdb" "$W/outbox/usb/PIONEER/rekordbox/export.pdb" &&
+    [ -f "$W/outbox/usb/.rbxport-write.lock" ]; then pass; else fail "usb/ is packed whole"; fi
+  has "$(cat "$W/outbox/SHA256SUMS")" "usb/PIONEER/rekordbox/export.pdb" "and summed"
+  has "$(cat "$W/outbox/CHECKLIST.txt")" "a stick set aside for testing" "the checklist says what it is for"
+  # An empty usb/ is not packed.
+  tcrun new-work.sh --base b1 --label e
+  W=$(tail -n1 <<<"$OUT")
+  tc_packable
+  tcrun pack.sh --work "$W"
+  eq "$RC" 0 "packed ($OUT)"
+  if [ ! -e "$W/outbox/usb" ]; then pass; else fail "an empty usb/ is not packed"; fi
 }

@@ -93,6 +93,23 @@ Commands:
   cue-report <plan> <results> <survey-before> <survey-after> <audio-before> <audio-after> <report>
              <summary> <work> <commit>
                                          the cue report; exit 1 on any mismatch
+  usb-gen <audio/usb> <manifest>         usb.sh's click tracks, each new
+  usb-files <manifest>                   <name> TAB <file> per track
+  usb-playlists                          <key> TAB <name> TAB <parent key or -> TAB <track names> per
+                                         playlist usb.sh makes
+  usb-plan <manifest> <ids> <tree> <stick or -> <out>
+                                         the USB set (usb.sh): its tracks and playlists by id, and the steps
+  usb-steps <plan>                       <step from 1> TAB <name> per step
+  usb-value <plan> <dotted path>         one value of the plan
+  check-usb <plan> <step> <reports>      one step against its expectations; exit 1 on a mismatch
+  usb-report <plan> <results> <audio-before> <audio-after> <share-before> <share-after> <keys-before>
+             <keys-after> <report> <summary> <work> <commit>
+                                         the USB report; exit 1 on any mismatch
+  stick-listing <folder> <out>           every entry of a stick's folder (nothing followed); exit 1 on
+                                         anything but files and folders
+  same-stick <listing> <listing>         two listings equal, or exit 1
+  stick-json <out> <name> <source> <listing> <commit> <taken>
+                                         a stick copy's stick.json
 """
 import base64
 import hashlib
@@ -3449,6 +3466,411 @@ def cmd_cue_report(plan_path, results_path, survey_before, survey_after, sums_be
     sys.exit(0 if not problems else 1)
 
 
+# ---- USB export (usb.sh, take-stick.sh) -----------------------------------------------
+
+USB_SECONDS = 10
+USB_TRACKS = [("t1", 120.0), ("t2", 122.0), ("t3", 124.0), ("t4", 126.0), ("t5", 128.0), ("t6", 130.0),
+              ("t7", 132.0), ("t8", 134.0)]
+# The playlists usb.sh makes: the folder, two playlists in it, two at the top.
+USB_PLAYLISTS = [("folder", "rbx-usb Folder", None, []), ("first", "rbx-usb First", "folder", ["t1", "t2", "t3"]),
+                 ("second", "rbx-usb Second", "folder", ["t2", "t4"]), ("third", "rbx-usb Third", None, ["t6"]),
+                 ("fourth", "rbx-usb Fourth", None, ["t7", "t8"])]
+USB_STEPS = [
+    ("empty-folder", "an empty folder: usb-show, the dry run, an export of the first playlist, usb-verify"),
+    ("same-again", "the same export again: up to date, nothing written"),
+    ("second-playlist", "a second playlist: the first re-exported with it"),
+    ("export-track", "Export Track: a track in no playlist"),
+    ("track-taken-out", "a track taken out of the first playlist in the copy, then an export: its audio removed"),
+    ("cancel", "an export cancelled after a few progress events: the folder as before"),
+    ("interrupted", "an export ended at publishing (its stage left), then at finalizing (its journal left): "
+                    "usb-show says it needs recovery, the dry run would recover first, the next export recovers "
+                    "and reads back"),
+    ("refusals", "refusals that change nothing: a folder that is a link, the copy's own library/, a playlist "
+                 "id not in the library"),
+    ("missing-audio", "a track whose file is moved away, then an export: skipped and listed, the rest exported"),
+]
+# On a copy of a real stick (usb.sh --stick), steps 1 to 5.
+USB_STICK_STEPS = 5
+
+
+def cmd_usb_gen(folder, manifest):
+    """usb.sh's tracks in audio/usb/: a short click track each, at its own
+    tempo, each file new."""
+    tracks = []
+    for name, tempo in USB_TRACKS:
+        path = os.path.join(folder, f"rbx usb {name[1:]}.wav")
+        write_wav(path, click_pcm(tempo, USB_SECONDS))
+        tracks.append({"name": name, "file": path, "bpm": tempo})
+    dump(manifest, {"tracks": tracks})
+
+
+def cmd_usb_files(manifest):
+    for t in load(manifest)["tracks"]:
+        print(f"{t['name']}\t{t['file']}")
+
+
+def cmd_usb_playlists():
+    """<key> TAB <name> TAB <parent key or -> TAB <track names, space-separated> per playlist usb.sh makes."""
+    for key, name, parent, tracks in USB_PLAYLISTS:
+        print(f"{key}\t{name}\t{parent or '-'}\t{' '.join(tracks)}")
+
+
+def cmd_usb_plan(manifest, ids_path, tree_path, stick, out):
+    """The USB set (usb.sh): the tracks and playlists it made, by name and
+    id, an id no playlist or folder of the tree has, and the steps."""
+    ids = {}
+    for line in load_lines_tsv(ids_path):
+        kind, name, value = line
+        ids.setdefault(kind, {})[name] = value
+    tracks = {}
+    for t in load(manifest)["tracks"]:
+        if t["name"] not in ids.get("track", {}):
+            die(f"no id for track {t['name']}")
+        tracks[t["name"]] = {"id": ids["track"][t["name"]], "file": t["file"],
+                             "base": os.path.basename(t["file"])}
+    playlists = {}
+    for key, name, parent, members in USB_PLAYLISTS:
+        if key not in ids.get("playlist", {}):
+            die(f"no id for playlist {key}")
+        playlists[key] = {"id": ids["playlist"][key], "name": name, "parent": parent, "tracks": members}
+    taken = {str(n.get("id")) for n in load(tree_path).get("playlists") or []}
+    unknown = 999999999
+    while str(unknown) in taken:
+        unknown -= 1
+    steps = [{"name": n, "about": a} for n, a in USB_STEPS]
+    if stick != "-":
+        steps = steps[:USB_STICK_STEPS]
+        steps[0]["about"] = ("the stick's copy: usb-show, the dry run, an export of the first playlist, "
+                             "usb-verify")
+    dump(out, {"stick": None if stick == "-" else stick, "tracks": tracks, "playlists": playlists,
+               "unknown_playlist": str(unknown), "steps": steps})
+
+
+def load_lines_tsv(path):
+    with open(path, encoding="utf-8") as f:
+        return [line.rstrip("\n").split("\t") for line in f if line.strip()]
+
+
+def cmd_usb_steps(plan_path):
+    for i, s in enumerate(load(plan_path)["steps"], 1):
+        print(f"{i}\t{s['name']}")
+
+
+def cmd_usb_value(plan_path, dotted):
+    """One value of the plan (`tracks.t1.id`, `playlists.first.id`, ...)."""
+    value = load(plan_path)
+    for part in dotted.split("."):
+        value = value[part]
+    print(value)
+
+
+def listing_of(path):
+    """A usb-list answer by path; None when there is none."""
+    entries = load_opt(path).get("entries")
+    if entries is None:
+        return None
+    return {e["path"]: e for e in entries}
+
+
+def entry_shown(e):
+    """What a listing compares of an entry: a folder by its presence (its
+    time moves when an export makes and removes its stage in it), anything
+    else by type, size, time, SHA-256 and link target."""
+    if e.get("type") == "dir":
+        return ("dir",)
+    return (e.get("type"), e.get("size"), e.get("mtime_ns"), e.get("sha256"), e.get("target"))
+
+
+def listing_changes(before, after):
+    added = sorted(set(after) - set(before))
+    removed = sorted(set(before) - set(after))
+    changed = sorted(p for p in set(before) & set(after) if entry_shown(before[p]) != entry_shown(after[p]))
+    return {"added": added, "changed": changed, "removed": removed}
+
+
+def audio_on(listing):
+    """The audio files' names on the folder (under Contents/)."""
+    return sorted(os.path.basename(p) for p, e in listing.items()
+                  if e.get("type") == "file" and p.startswith("Contents/") and p.endswith(".wav"))
+
+
+def cmd_check_usb(plan_path, index, reports):
+    """One step of the USB set against its expectations (the files
+    usb-<step>-*.json the step wrote); appends its result to
+    usb-results.jsonl. On a stick's copy, what a stick held before is not
+    known: each export must not fail and may be refused only as upstream
+    refuses a folder as it is (`conflict`: another library's export, two
+    libraries that disagree, edits made on a player), an export must read
+    back, a refusal and an export with nothing to do must leave the folder
+    as it was, and step 2 must be up to date when step 1 exported."""
+    plan = load(plan_path)
+    i = int(index)
+    step = plan["steps"][i - 1]
+    name = step["name"]
+    stick = plan.get("stick") is not None
+    tracks, lists = plan["tracks"], plan["playlists"]
+    base = lambda t: tracks[t]["base"]
+    problems = []
+
+    def j(part):
+        path = os.path.join(reports, f"usb-{i}-{part}.json")
+        value = load_opt(path)
+        if not value:
+            problems.append(f"{part}: no JSON answer")
+        return value
+
+    def outcome(part):
+        return j(part).get("outcome") or {}
+
+    def status(o, want, part, **fields):
+        if o.get("status") != want:
+            detail = o.get("reason") or (o.get("error") or {}).get("message") or ""
+            problems.append(f"{part}: expected {want}, got {o.get('status')} {detail}".rstrip())
+            return
+        for key, value in fields.items():
+            if o.get(key) != value:
+                problems.append(f"{part}: {key} is {o.get(key)!r}, expected {value!r}")
+
+    def read_back(o, part):
+        if o.get("status") != "exported":
+            return
+        rb = o.get("read_back") or {}
+        if rb.get("problems"):
+            problems.append(f"{part}: the read-back found {rb.get('problems')}")
+        if rb.get("source") != "unchanged":
+            problems.append(f"{part}: the read-back says the source is {rb.get('source')}")
+        if rb.get("leftovers") != "none":
+            problems.append(f"{part}: the read-back found leftovers")
+
+    def no_failure(part):
+        o = outcome(part)
+        if o.get("status") == "failed":
+            problems.append(f"{part}: failed: {(o.get('error') or {}).get('message')}")
+        read_back(o, part)
+        return o
+
+    before = listing_of(os.path.join(reports, f"usb-{i}-before.json"))
+    after = listing_of(os.path.join(reports, f"usb-{i}-after.json"))
+    if before is None or after is None:
+        problems.append("usb/ was not listed before and after the step")
+        before, after = before or {}, after or {}
+    changes = listing_changes(before, after)
+
+    def unchanged(what="usb/", b=None, a=None):
+        c = changes if b is None else listing_changes(b, a)
+        if c["added"] or c["changed"] or c["removed"]:
+            problems.append(f"{what} changed: {c}")
+
+    def audio_is(want):
+        got = audio_on(after)
+        if got != sorted(base(t) for t in want):
+            problems.append(f"the audio on the folder is {got}, expected {sorted(base(t) for t in want)}")
+
+    if stick:
+        exports = sorted(p[len(f"usb-{i}-"):-len(".json")] for p in os.listdir(reports)
+                         if p.startswith(f"usb-{i}-export") and p.endswith(".json"))
+        if not exports:
+            problems.append("no export ran")
+        outs = [no_failure(p) for p in exports]
+        for part, o in zip(exports, outs):
+            if o.get("status") == "refused" and o.get("reason") != "conflict":
+                problems.append(f"{part}: refused {o.get('reason')}: {o.get('message')}")
+            if o.get("status") not in ("exported", "refused"):
+                problems.append(f"{part}: {o.get('status') or 'no outcome'}")
+        if all(o.get("status") == "refused" or o.get("up_to_date") for o in outs):
+            unchanged()
+        if name == "same-again":
+            first = load_opt(os.path.join(reports, "usb-1-export.json")).get("outcome") or {}
+            if first.get("status") == "exported" and not (outs and outs[0].get("up_to_date")):
+                problems.append("the same export again is not up to date")
+        if name == "track-taken-out":
+            status(j("remove").get("outcome") or {}, "edited", "remove", changed=True)
+    elif name == "empty-folder":
+        status({"status": j("show").get("state")}, "empty", "usb-show before")
+        p = j("preview").get("preview") or {}
+        if p.get("verdict") != "would_export" or (p.get("counts") or {}).get("tracks_new") != 3:
+            problems.append(f"the dry run: {p.get('verdict')}, {p.get('counts')}")
+        o = outcome("export")
+        status(o, "exported", "export", up_to_date=False, tracks_added=3, skipped=[], recovered=False)
+        read_back(o, "export")
+        v = j("verify")
+        if not v.get("ok") or v.get("tracks") != 3 or v.get("audio_present") != 3:
+            problems.append(f"usb-verify: ok {v.get('ok')}, tracks {v.get('tracks')}, errors {v.get('errors')}")
+        s = j("show-after")
+        if (s.get("state"), s.get("writer"), s.get("this_library")) != ("export", "rbxport", True):
+            problems.append(f"usb-show after: {s.get('state')}, {s.get('writer')}, this library {s.get('this_library')}")
+        audio_is(["t1", "t2", "t3"])
+    elif name == "same-again":
+        status(outcome("export"), "exported", "export", up_to_date=True, tracks_added=0)
+        unchanged()
+    elif name == "second-playlist":
+        sel = {p.get("id"): p.get("origin") for p in ((j("preview").get("preview") or {}).get("selection") or {})
+               .get("playlists") or []}
+        if sel.get(lists["first"]["id"]) != "held" or sel.get(lists["second"]["id"]) != "asked":
+            problems.append(f"the dry run's selection: {sel}, expected the first held and the second asked")
+        o = outcome("export")
+        status(o, "exported", "export", up_to_date=False, tracks_added=1)
+        read_back(o, "export")
+        names = {p.get("name") for p in j("show-after").get("playlists") or []}
+        for key in ("folder", "first", "second"):
+            if lists[key]["name"] not in names:
+                problems.append(f"usb-show after does not list {lists[key]['name']}")
+        audio_is(["t1", "t2", "t3", "t4"])
+    elif name == "export-track":
+        o = outcome("export")
+        status(o, "exported", "export", up_to_date=False, tracks_added=1)
+        read_back(o, "export")
+        if tracks["t5"]["id"] not in (j("show-after").get("loose") or []):
+            problems.append(f"usb-show after: track {tracks['t5']['id']} is not in no playlist")
+        audio_is(["t1", "t2", "t3", "t4", "t5"])
+    elif name == "track-taken-out":
+        status(j("remove").get("outcome") or {}, "edited", "remove", changed=True)
+        o = outcome("export")
+        status(o, "exported", "export", removed=1, tracks_added=0)
+        read_back(o, "export")
+        audio_is(["t1", "t2", "t4", "t5"])
+    elif name == "cancel":
+        o = outcome("export")
+        status(o, "cancelled", "export", recovered=False, recovery_pending=False)
+        if o.get("folder_changed") not in ({"added": [], "changed": [], "removed": []}, None):
+            problems.append(f"the cancel reports a change: {o.get('folder_changed')}")
+        unchanged()
+    elif name == "interrupted":
+        a = j("export-a")
+        if a.get("aborted_at") != "publishing":
+            problems.append(f"the first run was not ended at publishing: {a.get('aborted_at') or a.get('outcome')}")
+        mid = listing_of(os.path.join(reports, f"usb-{i}-after-a.json")) or {}
+        if not any(p.startswith(".rbxport-staging-") and "/" not in p for p in mid):
+            problems.append("the run ended at publishing left no stage")
+        if j("show-a").get("state") != "export":
+            problems.append(f"usb-show after the first run: {j('show-a').get('state')}, expected export")
+        b = j("export-b")
+        if b.get("aborted_at") != "finalizing":
+            problems.append(f"the second run was not ended at finalizing: {b.get('aborted_at') or b.get('outcome')}")
+        if j("show-b").get("state") != "recovery_pending":
+            problems.append(f"usb-show after the second run: {j('show-b').get('state')}, expected recovery_pending")
+        if (j("preview-b").get("preview") or {}).get("verdict") != "would_recover_first":
+            problems.append(f"the dry run after it: {(j('preview-b').get('preview') or {}).get('verdict')}")
+        o = outcome("export-c")
+        status(o, "exported", "export-c", recovered=True)
+        read_back(o, "export-c")
+        if any(p.startswith((".rbxport-staging-", ".rbxport-publication")) for p in after):
+            problems.append("a stage or a journal is left")
+        v = j("verify-c")
+        if not v.get("ok"):
+            problems.append(f"usb-verify after the recovery: {v.get('errors')}")
+        audio_is(["t1", "t2", "t4", "t5", "t6"])
+    elif name == "refusals":
+        for part, reason in (("export-link", "target_unsafe"), ("export-library", "target_unsafe"),
+                             ("export-unknown", "not_found")):
+            status(outcome(part), "refused", part, reason=reason, recovered=False)
+        lb = listing_of(os.path.join(reports, f"usb-{i}-library-before.json"))
+        la = listing_of(os.path.join(reports, f"usb-{i}-library-after.json"))
+        if lb is None or la is None:
+            problems.append("library/ was not listed before and after the step")
+        else:
+            unchanged("library/", lb, la)
+        unchanged()
+    elif name == "missing-audio":
+        missing = [m.get("id") for m in (j("preview").get("preview") or {}).get("missing") or []]
+        if missing != [tracks["t7"]["id"]]:
+            problems.append(f"the dry run's missing tracks: {missing}, expected [{tracks['t7']['id']}]")
+        o = outcome("export")
+        status(o, "exported", "export", tracks_added=1)
+        read_back(o, "export")
+        skipped = [s.get("id") for s in o.get("skipped") or []]
+        if skipped != [tracks["t7"]["id"]]:
+            problems.append(f"skipped: {skipped}, expected [{tracks['t7']['id']}]")
+        if not j("verify").get("ok"):
+            problems.append(f"usb-verify: {j('verify').get('errors')}")
+        audio_is(["t1", "t2", "t4", "t5", "t6", "t8"])
+    result = {"step": i, "name": name, "about": step["about"], "changes": changes, "problems": problems}
+    with open(os.path.join(reports, "usb-results.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(result, ensure_ascii=False) + "\n")
+    print(f"{name}: {'ok' if not problems else 'MISMATCH: ' + '; '.join(problems)}")
+    sys.exit(0 if not problems else 1)
+
+
+def key_names(path):
+    return {r.get("name") for r in load_opt(path).get("rows") or []}
+
+
+def cmd_usb_report(plan_path, results_path, audio_before, audio_after, share_before, share_after, keys_before,
+                   keys_after, out, summary, work, commit):
+    """The USB report: each step's result, the djmdKey rows the adds made
+    (an analysed click track may make one), and the audio and the share
+    folder as they were before the first step."""
+    plan, results = load(plan_path), load_lines(results_path)
+    problems = [f"{r['name']}: {p}" for r in results for p in r["problems"]]
+    if [r["name"] for r in results] != [s["name"] for s in plan["steps"]]:
+        problems.append(f"the steps that ran: {[r['name'] for r in results]}")
+    if load(audio_before) != load(audio_after):
+        problems.append("a file under audio/ changed")
+    if load(share_before) != load(share_after):
+        problems.append("a file under library/share/ changed during the steps")
+    made = sorted(key_names(keys_after) - key_names(keys_before))
+    report = {"work": work, "commit": commit, "stick": plan.get("stick"),
+              "tracks": {k: v["id"] for k, v in plan["tracks"].items()},
+              "playlists": {k: v["id"] for k, v in plan["playlists"].items()},
+              "djmd_key_rows_made": made, "steps": results, "problems": problems, "ok": not problems}
+    dump(out, report)
+    lines = [f"USB acceptance of {work} at {commit}: {'OK' if not problems else 'MISMATCH'}"]
+    if plan.get("stick"):
+        lines.append(f"  on a copy of the stick {plan['stick']}")
+    for r in results:
+        c = r["changes"]
+        lines.append(f"  {r['name']}: {r['about']}")
+        lines.append(f"    usb/: {len(c['added'])} added, {len(c['changed'])} changed, {len(c['removed'])} removed"
+                     + ("" if not r["problems"] else f"; {len(r['problems'])} problem(s)"))
+    lines += [f"  PROBLEM: {p}" for p in problems]
+    text = "\n".join(lines) + "\n"
+    write_text(summary, text)
+    sys.stdout.write(text)
+    sys.exit(0 if not problems else 1)
+
+
+def cmd_stick_listing(folder, out):
+    """Every entry under a stick's folder, nothing followed: its type, size,
+    modification time and, for a file, its SHA-256 (take-stick.sh, before
+    and after the copy, and of the copy). Exit 1 when it holds anything but
+    files and folders: a link, a FIFO, a device."""
+    entries, odd = [], []
+    for here, dirs, files in os.walk(folder):
+        dirs.sort()
+        for name in sorted(dirs) + sorted(files):
+            path = os.path.join(here, name)
+            st = os.lstat(path)
+            rel = os.path.relpath(path, folder)
+            if stat.S_ISDIR(st.st_mode):
+                entries.append({"path": rel, "type": "dir"})
+            elif stat.S_ISREG(st.st_mode):
+                entries.append({"path": rel, "type": "file", "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                                "sha256": sha_file(path)})
+            else:
+                odd.append(rel)
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(here, d))]
+    entries.sort(key=lambda e: e["path"])
+    dump(out, {"entries": entries, "not_copied": sorted(odd)})
+    if odd:
+        die(f"{folder} holds what is neither a file nor a folder: {sorted(odd)[:5]}")
+
+
+def cmd_same_stick(before_path, after_path):
+    """Two listings of a stick's folder, or of it and its copy, are equal:
+    the same paths, types, sizes, times and SHA-256s."""
+    if load(before_path)["entries"] != load(after_path)["entries"]:
+        die("the listings differ")
+
+
+def cmd_stick_json(out, name, source, listing_path, commit, taken):
+    entries = load(listing_path)["entries"]
+    files = [e for e in entries if e["type"] == "file"]
+    roots = sorted(r for r in ("PIONEER", ".PIONEER") if any(e["path"] == r for e in entries))
+    dump(out, {"name": name, "source": source, "taken": taken, "commit": commit, "folder": "folder",
+               "roots": roots, "files": len(files), "bytes": sum(e["size"] for e in files),
+               "entries": entries})
+
+
 COMMANDS = {
     "field": (cmd_field, 2),
     "same-source": (cmd_same_source, 2),
@@ -3509,6 +3931,17 @@ COMMANDS = {
     "cue-status": (cmd_cue_status, 1),
     "check-cue": (cmd_check_cue, 3),
     "cue-report": (cmd_cue_report, 10),
+    "usb-gen": (cmd_usb_gen, 2),
+    "usb-files": (cmd_usb_files, 1),
+    "usb-playlists": (cmd_usb_playlists, 0),
+    "usb-plan": (cmd_usb_plan, 5),
+    "usb-steps": (cmd_usb_steps, 1),
+    "usb-value": (cmd_usb_value, 2),
+    "check-usb": (cmd_check_usb, 3),
+    "usb-report": (cmd_usb_report, 12),
+    "stick-listing": (cmd_stick_listing, 2),
+    "same-stick": (cmd_same_stick, 2),
+    "stick-json": (cmd_stick_json, 6),
 }
 
 
