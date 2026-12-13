@@ -746,3 +746,138 @@ pub enum ReadBackCheck {
     Leftovers,
     Source,
 }
+
+/// What a folder holds ([`read_folder`](crate::read_folder)): its state,
+/// its export root and libraries, who wrote it and for which library, and
+/// its playlists. A folder that is busy or holds a pending journal is not
+/// read past its state: every other field is then `null`, `false` or
+/// empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FolderInfo {
+    pub schema_version: u32,
+    /// The folder as given (lossy UTF-8).
+    pub folder: String,
+    pub state: FolderState,
+    /// The export root upstream reads: `PIONEER` or `.PIONEER`, the one
+    /// holding `rekordbox/export.pdb`, `rekordbox/exportLibrary.db` or
+    /// `DEVSETTING.DAT`; `null` with neither, or with both.
+    pub root: Option<String>,
+    /// Both roots hold one of those files: upstream's export refuses such a
+    /// folder, and its readers read neither.
+    pub both_roots: bool,
+    /// Which libraries are there (under both roots, with `both_roots`);
+    /// `null` when the folder was not read.
+    pub libraries: Option<FolderLibraries>,
+    /// Who wrote the export; `null` without one.
+    pub writer: Option<FolderWriter>,
+    /// The library the export names: the manifest's `DBID`, else rekordbox's
+    /// record's, as a decimal string; `null` when neither names one.
+    pub db_id: Option<String>,
+    /// With a library given: whether the export is that library's, by the
+    /// app's rule (`held_on_stick`); `null` without a library, or when the
+    /// folder holds no record that names one.
+    pub this_library: Option<bool>,
+    /// When rbxport's manifest says the export ran, as it spells it (the
+    /// library's timestamp format); `null` without a manifest.
+    pub written: Option<String>,
+    /// The tracks in the export library (`export.pdb`'s, else
+    /// `exportLibrary.db`'s); `null` when it was not read.
+    pub tracks: Option<usize>,
+    /// The manifest's tracks in no playlist (`djmdContent.ID`s of the
+    /// manifest's library, as strings); empty without a manifest.
+    pub loose: Vec<String>,
+    /// The export library's playlists and folders, in tree order.
+    pub playlists: Vec<FolderPlaylist>,
+    /// With a library given: the playlists the app ticks again for this
+    /// library (`device_sync_state`): the manifest's when it is this
+    /// library's, else those rekordbox's record names when it is this
+    /// library's and the library has them; `null` without a library.
+    pub selected: Option<Vec<FolderSelected>>,
+    /// With a library given: rekordbox's record is this library's and asks
+    /// for automatic sync (`device_sync_state`); `null` without a library.
+    pub automatic: Option<bool>,
+    /// Both libraries are there and agree, by upstream's own rule for a
+    /// first sync (`Snapshot::check_baseline`: a disagreement stops a first
+    /// sync from here); `null` unless both were read.
+    pub libraries_agree: Option<bool>,
+    /// Why the export libraries could not be read (upstream's reader's
+    /// message), `null` when they were read or there are none.
+    pub unreadable: Option<String>,
+}
+
+/// Which export libraries a folder holds, under its root.
+#[allow(clippy::struct_excessive_bools)] // one flag per file, as the JSON has them
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FolderLibraries {
+    /// `rekordbox/export.pdb`.
+    pub device_library: bool,
+    /// `rekordbox/exportExt.pdb`.
+    pub my_tags: bool,
+    /// `rekordbox/exportLibrary.db`.
+    pub one_library: bool,
+    /// The XDJ-R1's library, `DBH/`.
+    pub xdj_r1: bool,
+}
+
+/// One playlist or folder of a folder's export library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FolderPlaylist {
+    pub name: String,
+    /// The names from the top of the tree down to it, joined with ` / `.
+    pub path: String,
+    pub folder: bool,
+    /// Its entries (a track repeated counts each time); 0 for a folder.
+    pub entries: usize,
+    /// The library's `djmdPlaylist.ID` rbxport's manifest records for it;
+    /// `null` when the manifest records none (another writer's, a
+    /// player's, or no manifest).
+    pub library_id: Option<String>,
+}
+
+/// One playlist the app would tick again for this library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FolderSelected {
+    /// `djmdPlaylist.ID`.
+    pub library_id: String,
+    pub name: String,
+}
+
+/// Upstream's read-back of a folder's databases
+/// ([`verify_folder`](crate::verify_folder)): `rbl_export::verify_databases`
+/// as it reports, without recovery, and the SDK's count of the audio files
+/// the libraries name. A folder that is busy or holds a pending journal is
+/// not read: `ok` is false and the counts are 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FolderVerify {
+    pub schema_version: u32,
+    /// The folder as given (lossy UTF-8).
+    pub folder: String,
+    pub state: FolderState,
+    /// Both libraries were read.
+    pub parsed: bool,
+    pub tracks: usize,
+    pub playlists: usize,
+    pub playlist_entries: usize,
+    /// The tracks whose audio is a file on the folder (the SDK's count:
+    /// upstream's databases-only verification does not look at audio).
+    pub audio_present: usize,
+    /// Not read by upstream's databases-only verification: `null`.
+    pub analysis_present: Option<usize>,
+    /// Not read by upstream's databases-only verification: `null`.
+    pub hot_cues: Option<usize>,
+    /// Not read by upstream's databases-only verification: `null`.
+    pub memory_cues: Option<usize>,
+    /// Each track's audio path (relative to the folder, as the library
+    /// names it) that is not a file there.
+    pub missing_audio: Vec<String>,
+    /// Upstream's findings (and its reader's error when it could not read).
+    pub errors: Vec<String>,
+    /// `parsed`, no audio missing and no errors (upstream's
+    /// `VerifyReport::is_ok`), on a folder that holds an export.
+    pub ok: bool,
+}

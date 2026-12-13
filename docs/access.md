@@ -37,7 +37,8 @@ parts, `CueOutcome` and its parts, `ExportRequest`,
 They are inert, so a consumer can validate
 arguments and read outcome JSON without turning `write` on. `read_key`, and
 the read-back an add is checked with (`LibraryCopy::row_snapshot`,
-`summarize_analysis`), are read-only and need no `write`. "No write API"
+`summarize_analysis`), are read-only and need no `write`; so are the
+USB reads (`LibraryCopy::preview_export`, `read_folder`, `verify_folder`). "No write API"
 means "nothing callable that writes".
 
 ## The access mode

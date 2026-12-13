@@ -150,6 +150,11 @@ pub use tags::{swap_key, write_key};
 pub use usb::export_to_folder;
 #[cfg(feature = "rekordbox")]
 pub use usb::{
+    read_folder, verify_folder, FolderInfo, FolderLibraries, FolderPlaylist, FolderSelected,
+    FolderVerify,
+};
+#[cfg(feature = "rekordbox")]
+pub use usb::{
     ChangeState, CheckState, ExportCancelled, ExportFailed, ExportOutcome, ExportProgress,
     ExportRefused, ExportToFolderOptions, ExportWarning, ExportedToFolder, FolderChanges,
     LeftoverState, ReadBack, ReadBackCheck, ReadBackProblem, SkippedTrack,

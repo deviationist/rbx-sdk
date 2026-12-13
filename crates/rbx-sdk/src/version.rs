@@ -26,6 +26,6 @@ pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 pub const EDIT_SCHEMA_VERSION: u32 = 1;
 
 /// The JSON schema version of the USB surface (`usb`, feature `rekordbox`:
-/// the export request and its preview). An export is not a library edit:
-/// it has its own version.
+/// the export request, its preview, the write's outcome and the folder
+/// reads). An export is not a library edit: it has its own version.
 pub const USB_SCHEMA_VERSION: u32 = 1;

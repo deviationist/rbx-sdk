@@ -209,6 +209,255 @@
         "status": "refused"
       }
     },
+    "folder_info": {
+      "both_roots": {
+        "automatic": false,
+        "both_roots": true,
+        "db_id": "1000000001",
+        "folder": "/work/usb",
+        "libraries": {
+          "device_library": true,
+          "my_tags": true,
+          "one_library": true,
+          "xdj_r1": false
+        },
+        "libraries_agree": null,
+        "loose": [
+          "10009"
+        ],
+        "playlists": [],
+        "root": null,
+        "schema_version": 1,
+        "selected": [
+          {
+            "library_id": "900002",
+            "name": "Warm-up"
+          },
+          {
+            "library_id": "900005",
+            "name": "Peak"
+          }
+        ],
+        "state": "export",
+        "this_library": true,
+        "tracks": null,
+        "unreadable": "USB sync conflict: Both PIONEER and .PIONEER contain libraries. Reconcile them before syncing.",
+        "writer": "rbxport",
+        "written": "2026-12-10 21:04:00.000 +00:00"
+      },
+      "busy": {
+        "automatic": null,
+        "both_roots": false,
+        "db_id": null,
+        "folder": "/work/usb",
+        "libraries": null,
+        "libraries_agree": null,
+        "loose": [],
+        "playlists": [],
+        "root": null,
+        "schema_version": 1,
+        "selected": null,
+        "state": "busy",
+        "this_library": null,
+        "tracks": null,
+        "unreadable": null,
+        "writer": null,
+        "written": null
+      },
+      "empty": {
+        "automatic": false,
+        "both_roots": false,
+        "db_id": null,
+        "folder": "/work/usb",
+        "libraries": {
+          "device_library": false,
+          "my_tags": false,
+          "one_library": false,
+          "xdj_r1": false
+        },
+        "libraries_agree": null,
+        "loose": [],
+        "playlists": [],
+        "root": null,
+        "schema_version": 1,
+        "selected": [],
+        "state": "empty",
+        "this_library": null,
+        "tracks": null,
+        "unreadable": null,
+        "writer": null,
+        "written": null
+      },
+      "export": {
+        "automatic": false,
+        "both_roots": false,
+        "db_id": "1000000001",
+        "folder": "/work/usb",
+        "libraries": {
+          "device_library": true,
+          "my_tags": true,
+          "one_library": true,
+          "xdj_r1": false
+        },
+        "libraries_agree": true,
+        "loose": [
+          "10009"
+        ],
+        "playlists": [
+          {
+            "entries": 0,
+            "folder": true,
+            "library_id": "900001",
+            "name": "Sets",
+            "path": "Sets"
+          },
+          {
+            "entries": 3,
+            "folder": false,
+            "library_id": "900002",
+            "name": "Warm-up",
+            "path": "Sets / Warm-up"
+          },
+          {
+            "entries": 4,
+            "folder": false,
+            "library_id": "900005",
+            "name": "Peak",
+            "path": "Peak"
+          },
+          {
+            "entries": 2,
+            "folder": false,
+            "library_id": null,
+            "name": "Player set",
+            "path": "Player set"
+          }
+        ],
+        "root": "PIONEER",
+        "schema_version": 1,
+        "selected": [
+          {
+            "library_id": "900002",
+            "name": "Warm-up"
+          },
+          {
+            "library_id": "900005",
+            "name": "Peak"
+          }
+        ],
+        "state": "export",
+        "this_library": true,
+        "tracks": 9,
+        "unreadable": null,
+        "writer": "rbxport",
+        "written": "2026-12-10 21:04:00.000 +00:00"
+      },
+      "recovery_pending": {
+        "automatic": null,
+        "both_roots": false,
+        "db_id": null,
+        "folder": "/work/usb",
+        "libraries": null,
+        "libraries_agree": null,
+        "loose": [],
+        "playlists": [],
+        "root": null,
+        "schema_version": 1,
+        "selected": null,
+        "state": "recovery_pending",
+        "this_library": null,
+        "tracks": null,
+        "unreadable": null,
+        "writer": null,
+        "written": null
+      },
+      "rekordbox": {
+        "automatic": null,
+        "both_roots": false,
+        "db_id": "1000000001",
+        "folder": "/work/usb",
+        "libraries": {
+          "device_library": true,
+          "my_tags": true,
+          "one_library": true,
+          "xdj_r1": false
+        },
+        "libraries_agree": false,
+        "loose": [],
+        "playlists": [
+          {
+            "entries": 2,
+            "folder": false,
+            "library_id": null,
+            "name": "Player set",
+            "path": "Player set"
+          }
+        ],
+        "root": "PIONEER",
+        "schema_version": 1,
+        "selected": null,
+        "state": "export",
+        "this_library": null,
+        "tracks": 5,
+        "unreadable": null,
+        "writer": "rekordbox",
+        "written": null
+      }
+    },
+    "folder_verify": {
+      "busy": {
+        "analysis_present": null,
+        "audio_present": 0,
+        "errors": [],
+        "folder": "/work/usb",
+        "hot_cues": null,
+        "memory_cues": null,
+        "missing_audio": [],
+        "ok": false,
+        "parsed": false,
+        "playlist_entries": 0,
+        "playlists": 0,
+        "schema_version": 1,
+        "state": "busy",
+        "tracks": 0
+      },
+      "not_ok": {
+        "analysis_present": null,
+        "audio_present": 8,
+        "errors": [
+          "Device Library and OneLibrary disagree on the title of track 'Night Drive'"
+        ],
+        "folder": "/work/usb",
+        "hot_cues": null,
+        "memory_cues": null,
+        "missing_audio": [
+          "/Contents/Juliet/Sets/night-drive.flac"
+        ],
+        "ok": false,
+        "parsed": true,
+        "playlist_entries": 9,
+        "playlists": 4,
+        "schema_version": 1,
+        "state": "export",
+        "tracks": 9
+      },
+      "ok": {
+        "analysis_present": null,
+        "audio_present": 9,
+        "errors": [],
+        "folder": "/work/usb",
+        "hot_cues": null,
+        "memory_cues": null,
+        "missing_audio": [],
+        "ok": true,
+        "parsed": true,
+        "playlist_entries": 9,
+        "playlists": 4,
+        "schema_version": 1,
+        "state": "export",
+        "tracks": 9
+      }
+    },
     "preview": {
       "up_to_date": {
         "counts": {

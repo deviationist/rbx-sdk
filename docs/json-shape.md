@@ -1158,3 +1158,72 @@ them (`planning`, `checking`, `copying`, `database`, `verifying`,
 is the app's rule (`usb-export.md`, *Progress and cancel*). `unit` is
 `tracks` or `bytes` (empty for the SDK's stages); the counts are integers,
 `title` the track just dealt with or empty.
+
+### Folder info
+
+One per `read_folder` call (`usb-export.md`, *Reads*).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `folder` | string | the folder as given (lossy UTF-8) |
+| `state` | string | `busy`, `recovery_pending`, `empty` or `export` (the set may grow). With `busy` and `recovery_pending` the folder is not read further: every field below is `null`, `false` or empty |
+| `root` | string or `null` | `PIONEER` or `.PIONEER`, the export root upstream reads; `null` with neither, and with both |
+| `both_roots` | bool | both roots hold a library (upstream refuses such a folder) |
+| `libraries` | object or `null` | `{ device_library, my_tags, one_library, xdj_r1 }`, bools: `export.pdb`, `exportExt.pdb`, `exportLibrary.db`, `DBH/` under the root (under both without one) |
+| `writer` | string or `null` | `rbxport`, `rekordbox` or `unknown`; `null` with no export |
+| `db_id` | string or `null` | the `DBID` the manifest names, else rekordbox's record, as a decimal string |
+| `this_library` | bool or `null` | with a library given, whether the export is that library's (the app's rule); `null` without one, or when nothing on the folder names a library |
+| `written` | string or `null` | the manifest's time, as it spells it |
+| `tracks` | integer or `null` | the export library's tracks; `null` when it was not read |
+| `loose` | array | the manifest's tracks in no playlist, ids as strings |
+| `playlists` | array | each `{ name, path, folder, entries, library_id }`, in tree order: `path` the breadcrumb, `entries` an integer (0 for a folder), `library_id` the library's id the manifest records for it, a string or `null` |
+| `selected` | array or `null` | with a library given, the playlists the app ticks again for it, each `{ library_id, name }`; `null` without one |
+| `automatic` | bool or `null` | with a library given, rekordbox's record is that library's and asks for automatic sync; `null` without one |
+| `libraries_agree` | bool or `null` | both libraries read and agree by upstream's rule for a first sync; `null` unless both were read |
+| `unreadable` | string or `null` | upstream's reader's message when the libraries could not be read |
+
+```json
+{ "schema_version": 1, "folder": "/work/usb", "state": "export", "root": "PIONEER",
+  "both_roots": false,
+  "libraries": { "device_library": true, "my_tags": true, "one_library": true, "xdj_r1": false },
+  "writer": "rbxport", "db_id": "1000000001", "this_library": true,
+  "written": "2026-12-10 21:04:00.000 +00:00", "tracks": 9, "loose": ["10009"],
+  "playlists": [
+    { "name": "Sets", "path": "Sets", "folder": true, "entries": 0, "library_id": "900001" },
+    { "name": "Warm-up", "path": "Sets / Warm-up", "folder": false, "entries": 3, "library_id": "900002" },
+    { "name": "Player set", "path": "Player set", "folder": false, "entries": 2, "library_id": null } ],
+  "selected": [ { "library_id": "900002", "name": "Warm-up" } ], "automatic": false,
+  "libraries_agree": true, "unreadable": null }
+{ "schema_version": 1, "folder": "/work/usb", "state": "recovery_pending", "root": null,
+  "both_roots": false, "libraries": null, "writer": null, "db_id": null, "this_library": null,
+  "written": null, "tracks": null, "loose": [], "playlists": [], "selected": null,
+  "automatic": null, "libraries_agree": null, "unreadable": null }
+```
+
+### Folder verify
+
+One per `verify_folder` call: upstream's `verify_databases` report, and
+the SDK's audio check (`usb-export.md`, *Reads*).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `folder` | string | the folder as given (lossy UTF-8) |
+| `state` | string | as in *Folder info*; `busy` and `recovery_pending` are not verified |
+| `parsed` | bool | both libraries were read |
+| `tracks`, `playlists`, `playlist_entries` | integer | upstream's counts (`export.pdb`'s) |
+| `audio_present` | integer | the tracks whose audio is a file on the folder |
+| `analysis_present`, `hot_cues`, `memory_cues` | `null` | not read (upstream's databases-only pass reads no analysis file); kept for a later version that reads them |
+| `missing_audio` | array | each track's audio path, as the library names it, that is not a file on the folder |
+| `errors` | array | upstream's findings, as strings, and its reader's error when it could not read |
+| `ok` | bool | the folder holds an export, `parsed`, nothing missing and no errors |
+
+```json
+{ "schema_version": 1, "folder": "/work/usb", "state": "export", "parsed": true,
+  "tracks": 9, "playlists": 4, "playlist_entries": 9, "audio_present": 8,
+  "analysis_present": null, "hot_cues": null, "memory_cues": null,
+  "missing_audio": ["/Contents/Juliet/Sets/night-drive.flac"],
+  "errors": ["Device Library and OneLibrary disagree on the title of track 'Night Drive'"],
+  "ok": false }
+```

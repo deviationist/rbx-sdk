@@ -1,5 +1,6 @@
 //! Shape lock for the USB surface (the export request, its preview, the
-//! write's outcome and progress): a hand-built value of each type
+//! write's outcome and progress, the folder reads): a hand-built value of
+//! each type
 //! serialises to exactly the fixture and
 //! round-trips. Any change here is a deliberate fixture edit in the same PR
 //! (`docs/json-shape.md`, versioning rule). Needs the feature `rekordbox`.
@@ -17,6 +18,7 @@ use rbx_sdk::{
     PreviewSpace, PreviewVerdict, SelectedPlaylist, SelectedTrack, SelectionOrigin,
     USB_SCHEMA_VERSION,
 };
+use rbx_sdk::{FolderInfo, FolderLibraries, FolderPlaylist, FolderSelected, FolderVerify};
 use serde_json::Value;
 
 fn playlist(
@@ -471,6 +473,164 @@ fn progress() -> Vec<ExportProgress> {
     ]
 }
 
+fn not_read(state: FolderState) -> FolderInfo {
+    FolderInfo {
+        schema_version: USB_SCHEMA_VERSION,
+        folder: "/work/usb".into(),
+        state,
+        root: None,
+        both_roots: false,
+        libraries: None,
+        writer: None,
+        db_id: None,
+        this_library: None,
+        written: None,
+        tracks: None,
+        loose: Vec::new(),
+        playlists: Vec::new(),
+        selected: None,
+        automatic: None,
+        libraries_agree: None,
+        unreadable: None,
+    }
+}
+
+fn on_folder(
+    name: &str,
+    path: &str,
+    folder: bool,
+    entries: usize,
+    id: Option<&str>,
+) -> FolderPlaylist {
+    FolderPlaylist {
+        name: name.into(),
+        path: path.into(),
+        folder,
+        entries,
+        library_id: id.map(Into::into),
+    }
+}
+
+/// `read_folder`'s answers: this library's export, a rekordbox stick read
+/// without a library, an empty folder, libraries under both roots, and the
+/// two that are not read further.
+fn folder_infos() -> Vec<(&'static str, FolderInfo)> {
+    let export = FolderInfo {
+        root: Some("PIONEER".into()),
+        libraries: Some(FolderLibraries {
+            device_library: true,
+            my_tags: true,
+            one_library: true,
+            xdj_r1: false,
+        }),
+        writer: Some(FolderWriter::Rbxport),
+        db_id: Some("1000000001".into()),
+        this_library: Some(true),
+        written: Some("2026-12-10 21:04:00.000 +00:00".into()),
+        tracks: Some(9),
+        loose: vec!["10009".into()],
+        playlists: vec![
+            on_folder("Sets", "Sets", true, 0, Some("900001")),
+            on_folder("Warm-up", "Sets / Warm-up", false, 3, Some("900002")),
+            on_folder("Peak", "Peak", false, 4, Some("900005")),
+            on_folder("Player set", "Player set", false, 2, None),
+        ],
+        selected: Some(vec![
+            FolderSelected {
+                library_id: "900002".into(),
+                name: "Warm-up".into(),
+            },
+            FolderSelected {
+                library_id: "900005".into(),
+                name: "Peak".into(),
+            },
+        ]),
+        automatic: Some(false),
+        libraries_agree: Some(true),
+        ..not_read(FolderState::Export)
+    };
+    let rekordbox = FolderInfo {
+        writer: Some(FolderWriter::Rekordbox),
+        this_library: None,
+        written: None,
+        tracks: Some(5),
+        loose: Vec::new(),
+        playlists: vec![on_folder("Player set", "Player set", false, 2, None)],
+        selected: None,
+        automatic: None,
+        libraries_agree: Some(false),
+        ..export.clone()
+    };
+    let empty = FolderInfo {
+        libraries: Some(FolderLibraries::default()),
+        selected: Some(Vec::new()),
+        automatic: Some(false),
+        ..not_read(FolderState::Empty)
+    };
+    let both = FolderInfo {
+        root: None,
+        both_roots: true,
+        tracks: None,
+        playlists: Vec::new(),
+        libraries_agree: None,
+        unreadable: Some(
+            "USB sync conflict: Both PIONEER and .PIONEER contain libraries. Reconcile them \
+             before syncing."
+                .into(),
+        ),
+        ..export.clone()
+    };
+    vec![
+        ("export", export),
+        ("rekordbox", rekordbox),
+        ("empty", empty),
+        ("both_roots", both),
+        ("busy", not_read(FolderState::Busy)),
+        ("recovery_pending", not_read(FolderState::RecoveryPending)),
+    ]
+}
+
+/// `verify_folder`'s answers: an export that reads back, one with audio
+/// missing and its libraries disagreeing, and a busy folder.
+fn folder_verifies() -> Vec<(&'static str, FolderVerify)> {
+    let ok = FolderVerify {
+        schema_version: USB_SCHEMA_VERSION,
+        folder: "/work/usb".into(),
+        state: FolderState::Export,
+        parsed: true,
+        tracks: 9,
+        playlists: 4,
+        playlist_entries: 9,
+        audio_present: 9,
+        analysis_present: None,
+        hot_cues: None,
+        memory_cues: None,
+        missing_audio: Vec::new(),
+        errors: Vec::new(),
+        ok: true,
+    };
+    let not_ok = FolderVerify {
+        audio_present: 8,
+        missing_audio: vec!["/Contents/Juliet/Sets/night-drive.flac".into()],
+        errors: vec![
+            "Device Library and OneLibrary disagree on the title of track 'Night Drive'".into(),
+        ],
+        ok: false,
+        ..ok.clone()
+    };
+    let busy = FolderVerify {
+        state: FolderState::Busy,
+        parsed: false,
+        tracks: 0,
+        playlists: 0,
+        playlist_entries: 0,
+        audio_present: 0,
+        ok: false,
+        ..ok.clone()
+    };
+    vec![("ok", ok), ("not_ok", not_ok), ("busy", busy)]
+}
+
 fn built() -> Value {
     let request = ExportRequest::add(vec!["900002".into(), "900001".into()], vec!["10009".into()]);
     let conflict = refused(
@@ -576,8 +736,24 @@ fn built() -> Value {
             value
         })
         .collect();
+    let mut infos = serde_json::Map::new();
+    for (name, info) in folder_infos() {
+        let value = serde_json::to_value(&info).unwrap();
+        let back: FolderInfo = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, info, "{name} round-trips");
+        infos.insert(name.into(), value);
+    }
+    let mut verifies = serde_json::Map::new();
+    for (name, verify) in folder_verifies() {
+        let value = serde_json::to_value(&verify).unwrap();
+        let back: FolderVerify = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(back, verify, "{name} round-trips");
+        verifies.insert(name.into(), value);
+    }
     serde_json::json!({
         "usb": {
+            "folder_info": infos,
+            "folder_verify": verifies,
             "request": request_value,
             "preview": previews,
             "refusal_reasons": reasons,
@@ -617,8 +793,9 @@ fn every_schema_version_in_the_fixture_is_the_constant() {
         serde_json::from_str(include_str!("fixtures/schema-usb-v1.json")).expect("fixture parses");
     let mut found = 0;
     walk(&fixture, &mut found);
-    // The eight previews and the ten export outcomes.
-    assert_eq!(found, 18);
+    // The eight previews, the ten export outcomes, the six folder infos
+    // and the three folder verifies.
+    assert_eq!(found, 27);
 }
 
 /// An optional field is `null` when absent: `refusal` without a refusal,
@@ -642,5 +819,26 @@ fn absent_values_are_null_not_missing() {
     .unwrap();
     for key in ["state", "writer", "this_library"] {
         assert_eq!(value["folder"].get(key), Some(&Value::Null), "{key}");
+    }
+    // A folder not read past its state: every optional field `null`.
+    let value = serde_json::to_value(not_read(FolderState::Busy)).unwrap();
+    for key in [
+        "root",
+        "libraries",
+        "writer",
+        "db_id",
+        "this_library",
+        "written",
+        "tracks",
+        "selected",
+        "automatic",
+        "libraries_agree",
+        "unreadable",
+    ] {
+        assert_eq!(value.get(key), Some(&Value::Null), "{key}");
+    }
+    let value = serde_json::to_value(&folder_verifies()[0].1).unwrap();
+    for key in ["analysis_present", "hot_cues", "memory_cues"] {
+        assert_eq!(value.get(key), Some(&Value::Null), "{key}");
     }
 }
