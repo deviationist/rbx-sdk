@@ -78,7 +78,9 @@ access tests (`write_access`, `write_access_no_events`), the edit tests
 upstream's messages, and `schema_tags`), on fixtures only (`access.md`,
 `library-edits.md`, `tags.md`), and the `write` build's USB export tests
 (the `usb_*` tests and `schema_usb`, with the pins of upstream's export),
-run as `make test-usb` runs them: `HOME` and `XDG_CONFIG_HOME` an empty
+run as `make test-usb` runs them: built first with the environment as it
+is (`--no-run`; a failure is BROKEN, `cargo test (write: building the USB
+export tests) failed`), then run with `HOME` and `XDG_CONFIG_HOME` an empty
 folder of the run's own and `RBX_SDK_USB_TESTS=1` (`usb-export.md`; a
 failure is BROKEN, `cargo test (write: the USB export tests) failed`), then
 `rbx-golden compare` for every

@@ -299,14 +299,30 @@ pub fn export(
     stick: &Path,
     request: &ExportRequest,
 ) -> rbl_export::ExportReport {
+    export_at(copy, stick, request, None)
+}
+
+/// [`export`] with the root spelling upstream is asked for (`None`: its
+/// own, `PIONEER` on a blank folder; `Hidden`: `.PIONEER`, as the app asks
+/// for on an HFS+ volume).
+pub fn export_at(
+    copy: &LibraryCopy,
+    stick: &Path,
+    request: &ExportRequest,
+    root: Option<rbl_export::ExportRoot>,
+) -> rbl_export::ExportReport {
     no_rekordbox_settings();
     let inputs = usb_export_inputs(copy, stick, request).unwrap();
+    let options = rbl_export::ExportOptions {
+        root,
+        ..inputs.options()
+    };
     let report = rbl_export::export_cancellable(
         stick,
         &inputs.tracks,
         &inputs.playlists,
         &inputs.my_tags,
-        &inputs.options(),
+        &options,
         &mut |_| {},
         &|| false,
     )

@@ -13,7 +13,9 @@
 # playlists, artworks, reloads, cues or usb_exports in .rbx-work, snapshots/
 # (snapshots/cue-* among them), or the edit, delete, playlist, artwork,
 # reload, cue or USB acceptance's first report): this round packs adds only.
-# A usb/ holding anything but files and folders is refused.
+# A usb/ holding anything but files and folders is refused, and so is one
+# holding an interrupted export (.rbxport-publication*, .rbxport-staging-*
+# or .rbxport-retired-* at its top).
 #   pack.sh --work <dir>
 # Prints the outbox's path. docs/library-edits.md, *Test copies*.
 set -euo pipefail
@@ -94,7 +96,15 @@ if [ -e "$W/usb" ] || [ -L "$W/usb" ]; then
   [ -d "$U" ] || tc_die 1 "usb/ is not a folder"
   odd=$(find "$U" -mindepth 1 ! -type f ! -type d -print -quit)
   [ -z "$odd" ] || tc_die 1 "usb/ holds what is neither a file nor a folder ($odd)"
-  [ -n "$(ls -A -- "$U")" ] || U=""
+  # What an export leaves at the top of its folder while it runs: an
+  # interrupted one's journal, staging folder or retired journal. A player
+  # must never be given half of two generations.
+  interrupted=$(find "$U" -mindepth 1 -maxdepth 1 \( -name '.rbxport-publication*' \
+    -o -name '.rbxport-staging-*' -o -name '.rbxport-retired-*' \) -print -quit) ||
+    tc_die 1 "cannot list usb/"
+  [ -z "$interrupted" ] ||
+    tc_die 1 "usb/ holds an interrupted export ($interrupted): a player must not be given it; discard the working copy and export again"
+  if tc_empty_dir "$U"; then U=""; fi
 fi
 
 tc_mkdir_tree "$O"

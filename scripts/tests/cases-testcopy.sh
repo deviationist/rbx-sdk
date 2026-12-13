@@ -101,7 +101,8 @@ if on("usb_answers") and cmd == "playlist" and "list" not in args:
     sys.exit(0)
 # The usb-* commands record their HOME and XDG_CONFIG_HOME (and whether the
 # home folder is empty) in the root's stub-usb-env.log. usb-list lists;
-# usb-export refuses, or with ctl/home_write writes into its home folder,
+# usb-export refuses, or with ctl/home_write writes into its home folder
+# (with ctl/home_unreadable makes it unreadable),
 # with ctl/export_changes_db changes master.db, with ctl/kill_on_usb_link
 # stops the script when its folder is a link; with --abort-at it ends as
 # the tool does. The reads answer nothing.
@@ -125,6 +126,8 @@ if cmd.startswith("usb-"):
     if cmd == "usb-export":
         if on("home_write"):
             open(os.path.join(home, "stub-settings"), "w").close()
+        if on("home_unreadable"):
+            os.chmod(home, 0o300)
         if on("export_changes_db"):
             with open(db, "ab") as f:
                 f.write(b"e")
@@ -2435,6 +2438,15 @@ case_tc_usb_export_that_writes_the_library_or_the_home() {
   eq "$RC" 1 "an export that writes into its home folder stops the run"
   has "$OUT" "wrote into its empty home folder" "it says why"
   eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder, the home folder with it, is gone"
+  # A home folder that cannot be listed is never taken as empty.
+  tcrun new-work.sh --base b1 --label u
+  W=$(tail -n1 <<<"$OUT")
+  : >"$TC/ctl/home_unreadable"
+  tcrun usb.sh --work "$W" --tool "$TC/tool"
+  rm "$TC/ctl/home_unreadable"
+  eq "$RC" 1 "an export that leaves its home folder unreadable stops the run"
+  has "$OUT" "cannot list $TCR/tmp/run." "it says why"
+  eq "$(ls -A "$TCR/tmp")" "" "the run's temp folder, the home folder with it, is gone"
   # Stopped by a signal while the link to usb/ is there: it goes however
   # the run ends.
   tcrun new-work.sh --base b1 --label k
@@ -2471,7 +2483,22 @@ case_tc_take_stick() {
   eq "$RC" 1 "a protected folder is refused"; has "$OUT" "inside the protected" "it says why"
   tcrun take-stick.sh --from "$TC" --name s
   eq "$RC" 1 "a folder holding the root is refused"; has "$OUT" "would be inside" "it says why"
-  if [ ! -e "$TCR/sticks/s" ]; then pass; else fail "nothing is made"; fi
+  TC_ENV=(RBX_TESTCOPY_PROTECTED="$TC/live:$TC/live/share:$TC/music:$STK/Contents")
+  tcrun take-stick.sh --from "$STK" --name s
+  TC_ENV=()
+  eq "$RC" 1 "a folder holding a protected one is refused"
+  has "$OUT" "holds the protected $STK/Contents" "it says why"
+  mkdir -p "$TC/notastick/Contents"
+  tcrun take-stick.sh --from "$TC/notastick" --name s
+  eq "$RC" 1 "a folder with no export root is refused"; has "$OUT" "holds no PIONEER or .PIONEER" "it says why"
+  mkdir -p "$TC/smalldisk"
+  printf '#!/bin/sh\necho "Avail"\necho 10\n' >"$TC/smalldisk/df"
+  chmod +x "$TC/smalldisk/df"
+  TC_ENV=(PATH="$TC/smalldisk:$PATH")
+  tcrun take-stick.sh --from "$STK" --name s
+  TC_ENV=()
+  eq "$RC" 1 "a folder larger than the free space is refused"; has "$OUT" "is larger than the free space" "it says why"
+  if [ ! -e "$TCR/sticks" ]; then pass; else fail "nothing is made"; fi
   local before
   before=$(cd "$STK" && find . -printf '%p %s %T@ %m\n' | sort)
   tcrun take-stick.sh --from "$STK" --name s
@@ -2546,6 +2573,16 @@ case_tc_pack_packs_usb() {
   eq "$RC" 1 "a usb/ holding a link is refused"; has "$OUT" "neither a file nor a folder" "it says why"
   if [ ! -e "$W/outbox" ]; then pass; else fail "no outbox"; fi
   rm "$W/usb/link"
+  # An interrupted export: its journal, a staging folder or a retired
+  # journal at the top of usb/.
+  local left
+  for left in .rbxport-publication .rbxport-staging-x1 .rbxport-retired-x1; do
+    mkdir "$W/usb/$left"
+    tcrun pack.sh --work "$W"
+    rmdir "$W/usb/$left"
+    eq "$RC" 1 "a usb/ holding $left is refused"; has "$OUT" "holds an interrupted export" "it says why"
+    if [ ! -e "$W/outbox" ]; then pass; else fail "no outbox"; fi
+  done
   tcrun pack.sh --work "$W"
   eq "$RC" 0 "packed ($OUT)"
   if cmp -s "$W/usb/PIONEER/rekordbox/export.pdb" "$W/outbox/usb/PIONEER/rekordbox/export.pdb" &&

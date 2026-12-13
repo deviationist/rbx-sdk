@@ -41,17 +41,23 @@ check:
 # `write`) run upstream's export, which copies the DJ's
 # settings from this machine's rekordbox settings folder: HOME and
 # XDG_CONFIG_HOME point at a new empty folder (removed after), so there is
-# none. Cargo's and rustup's own homes stay where they are. The USB tests
-# run only with RBX_SDK_USB_TESTS=1, which only this target sets: the other
-# test lines skip them, so they never run with the real HOME.
+# none. Cargo's and rustup's own homes stay where they are. The test
+# binaries are built first, with the environment as it is: built with the
+# empty HOME, a compile wrapper that keeps state under HOME would write into
+# the empty folder, and the tests that check it is empty would fail. The
+# USB tests run only with RBX_SDK_USB_TESTS=1, which only this target sets:
+# the other test lines skip them, so they never run with the real HOME.
+USB_FEATURES = rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write
+USB_TESTS = --test usb_selection --test usb_preview --test usb_preview_no_events --test schema_usb \
+	--test usb_export --test usb_export_refusals --test usb_export_no_events --test usb_upstream_pins \
+	--test usb_reads --test usb_reads_no_events
+
 test-usb:
+	cargo test --locked -p rbx-sdk --features $(USB_FEATURES) $(USB_TESTS) --no-run
 	@empty="$$(mktemp -d)" && [ -d "$$empty" ] || exit 1; \
 	CARGO_HOME="$${CARGO_HOME:-$$HOME/.cargo}" RUSTUP_HOME="$${RUSTUP_HOME:-$$HOME/.rustup}" \
 	HOME="$$empty" XDG_CONFIG_HOME="$$empty/.config" RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 \
-	cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write \
-		--test usb_selection --test usb_preview --test usb_preview_no_events --test schema_usb \
-		--test usb_export --test usb_export_refusals --test usb_export_no_events --test usb_upstream_pins \
-		--test usb_reads --test usb_reads_no_events; \
+	cargo test --locked -p rbx-sdk --features $(USB_FEATURES) $(USB_TESTS); \
 	status=$$?; rmdir "$$empty"; exit $$status
 
 test:

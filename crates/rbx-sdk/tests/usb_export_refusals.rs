@@ -57,9 +57,9 @@ fn refused(lib: &UsbLib, folder: &Path, r: &ExportRequest) -> ExportRefused {
     refusal
 }
 
-/// The folder checks: not there, not a folder, a symlink, the home folder
-/// (decision 11 of cycle 4, the SDK's own), inside the library's folder,
-/// the library's folder, holding it.
+/// The folder checks: not there, not a folder, a symlink (`link/` too),
+/// the home folder (decision 11 of cycle 4, the SDK's own), inside the
+/// library's folder, the library's folder, holding it.
 #[test]
 fn the_folder_checks() {
     if !usb_common::enabled() {
@@ -82,10 +82,18 @@ fn the_folder_checks() {
     let link = lib.root.path().join("link");
     std::os::unix::fs::symlink(&stick, &link).unwrap();
     let before = tree(&stick);
-    assert_eq!(
-        refused(&lib, &link, &r).reason,
-        ExportRefusalReason::TargetUnsafe
-    );
+    // However it is spelled: `link/` and `link/.` too (`lstat("link/")`
+    // follows the link).
+    let spelled = |tail: &str| std::path::PathBuf::from(format!("{}{tail}", link.display()));
+    for folder in [link.clone(), spelled("/"), spelled("/.")] {
+        let refusal = refused(&lib, &folder, &r);
+        assert_eq!(refusal.reason, ExportRefusalReason::TargetUnsafe);
+        assert!(
+            refusal.message.contains("is a symlink"),
+            "{}",
+            refusal.message
+        );
+    }
     assert_eq!(tree(&stick), before);
     // The home folder: under `make test-usb` an empty temp folder.
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));

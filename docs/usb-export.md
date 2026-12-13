@@ -37,7 +37,10 @@ is none before it exports. No test lists this machine's volumes: the
 write's device list (for the root spelling) answers through a stand-in
 (`testing::with_volume_file_system`), but on the macOS run's disk images. The `usb_*` tests run only with
 `RBX_SDK_USB_TESTS=1`, which only `make test-usb` sets; every other test
-line skips them, so they never run with the real `HOME`.
+line skips them, so they never run with the real `HOME`. `make test-usb`
+builds them first with the environment as it is (`--no-run`), then runs
+them with the empty `HOME`: built there, a compile wrapper that keeps
+state under `HOME` would write into the empty folder.
 
 End to end (slice S19): the dev tool's `usb-show`, `usb-verify`,
 `usb-preview`, `usb-export` (with `--cancel-after` and `--abort-at`) and
@@ -230,7 +233,8 @@ would, and estimates the tracks and the space.
 The steps, in the order the write will take them:
 
 1. **The folder** (*What the SDK refuses first*): not there, or not a
-   folder: `not_found`; `target_unsafe` for a symlink; for `/`, any folder
+   folder: `not_found`; `target_unsafe` for a symlink (however it is
+   spelled: `link/` too); for `/`, any folder
    directly under it (the resolved folder has one component, or is where
    one of `/`'s symlink entries resolves to: `/bin` to `/usr/bin`, macOS's
    `/tmp`, `/var` and `/etc` to `/private/...`), macOS's
@@ -400,13 +404,17 @@ as it spells it. `tracks`: the export library's (`export.pdb`'s, else
 its breadcrumb, its entries and the library id the manifest records for
 it (matched by the device id the manifest gives it); the app lists a
 stick's playlists from `export.pdb` too (`playlists_on_device`,
-`commands.rs:1791`, names only, folders left out). `libraries_agree`:
-both libraries read and agree by upstream's rule for a first sync
-(`Snapshot::check_baseline` with no manifest baseline: a track or
+`commands.rs:1791`, names only, folders left out). A playlist whose
+parents loop back on themselves (a corrupt tree) leads to no top: it is
+listed after the others, at the top, by sequence, as the app lists every
+playlist of the file whatever its parent, and `unreadable` names it.
+`libraries_agree`: both libraries read and agree by upstream's rule for
+a first sync (`Snapshot::check_baseline` with no manifest baseline: a track or
 playlist the two describe differently stops a first sync from here), `null`
 unless both are there. `unreadable`: upstream's reader's message when the
 libraries could not be read (libraries under both roots, a file that does
-not parse); what was read besides is still given.
+not parse); what was read besides is still given. When they were read, it
+names the playlists in a parent loop, if any.
 
 **With a library** (`Some(&copy)`, a private copy): `this_library`, whether
 the export is that library's by the app's `held_on_stick` rule
@@ -414,8 +422,11 @@ the export is that library's by the app's `held_on_stick` rule
 manifest with none whose record names it; with no manifest, the record
 names it); `selected`, the playlists the app ticks again for it
 (`device_sync_state`: the manifest's, folders left out, when its `DBID` is
-the library's; else the playlists rekordbox's record ticks, when the
-record is the library's, that the library has, with its names); and
+the library's and the folder holds rekordbox's record too, since the app
+reads the library's `DBID` only then (`commands.rs:1743`): with this
+library's manifest and no record, nothing is ticked; else the playlists
+rekordbox's record ticks, when the record is the library's, that the
+library has, with its names); and
 `automatic`, the record's automatic sync when the record is the
 library's. Without one, the three are `null`.
 
@@ -430,7 +441,10 @@ audio or analysis files, so the SDK adds one check of its own: every
 track's audio, as `export.pdb` names it, a file on the folder
 (`audio_present`, `missing_audio`), as upstream's full verification counts
 it (`verification.rs:272`); a path with a component that is not a plain
-name is an error and is not looked up. `analysis_present`, `hot_cues` and
+name is an error and is not looked up, and so is one that resolves outside
+the folder (a link in a folder on the way), as upstream's `checked_under`
+(`lib.rs:556`) refuses it; a link is not a file. `analysis_present`,
+`hot_cues` and
 `memory_cues` are `null`: nothing reads the analysis files. `ok`: the
 folder holds an export, `parsed`, no audio missing and no errors
 (upstream's `VerifyReport::is_ok`). An upstream error (a library that does
@@ -522,8 +536,13 @@ the options, `write_export_registered` (`:2358`) for the progress and its
    none), the root spelling the app picks from the volume's file system
    (`rbl_devices::list`, `ExportRoot::for_file_system`: `.PIONEER` on a
    blank HFS+ volume, else `PIONEER`; a folder that is no listed volume's
-   mount point is `PIONEER`), a preparation cache in the call's private
-   temp folder, `expected_volume`; no conversion, no XDJ-R1, no Verify all
+   mount point is `PIONEER`; the folder and each listed mount point are
+   compared resolved, so `.`, `..` or a link on the way still finds the
+   volume; the list, which asks the OS for every volume, is asked only
+   when the folder is a mount point, on another device than its parent,
+   since no other folder can match it), a preparation cache in the
+   call's private temp folder, `expected_volume`; no conversion, no
+   XDJ-R1, no Verify all
    files, no overrides. Every progress event is passed on. `Ok` but not
    verified is `failed`, "The exported generation was not verified.";
    `Cancelled` is `cancelled`; a conflict the preview did not show (the

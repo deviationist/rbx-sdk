@@ -401,11 +401,20 @@ tc_tool_home() {
   local tool=$1 home="$TMPDIR/home" rc=0
   shift
   [ -d "$home" ] || mkdir -m 700 -- "$home" || tc_die 1 "cannot make $home"
-  [ -z "$(ls -A -- "$home")" ] || tc_die 1 "the tool's home folder $home is not empty"
+  tc_empty_dir "$home" || tc_die 1 "the tool's home folder $home is not empty"
   env -i PATH="$PATH" LANG="$LANG" TMPDIR="$TMPDIR" HOME="$home" XDG_CONFIG_HOME="$home/.config" \
     "$tool" "$@" || rc=$?
-  [ -z "$(ls -A -- "$home")" ] || tc_die 1 "the tool wrote into its empty home folder $home"
+  tc_empty_dir "$home" || tc_die 1 "the tool wrote into its empty home folder $home"
   return "$rc"
+}
+
+# tc_empty_dir <dir>: true when the folder holds nothing. A folder that
+# cannot be listed (unreadable, gone) is never taken as empty: find's exit
+# status is checked, and the run stops.
+tc_empty_dir() {
+  local found
+  found=$(find "$1" -mindepth 1 -print -quit) || tc_die 1 "cannot list $1"
+  [ -z "$found" ]
 }
 
 # tc_py <command> <args...>: the JSON and audio helper (Python, standard

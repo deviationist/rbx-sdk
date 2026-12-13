@@ -20,7 +20,8 @@ fn refusal(reason: ExportRefusalReason, message: String) -> ExportRefusal {
 ///
 /// - not there, or not a folder: `not_found` (the app's own refusal,
 ///   "That device is no longer connected.", `commands.rs:2212`);
-/// - a symlink: `target_unsafe` (upstream's export would follow it);
+/// - a symlink, however it is spelled (`link/` too): `target_unsafe`
+///   (upstream's export would follow it);
 /// - `/`, a folder directly under `/`, or the user's home folder or a
 ///   folder above it, resolved: `target_unsafe` ([`system_folder`]; the
 ///   SDK's own, stricter than the app, decision 11 of cycle 4);
@@ -43,7 +44,9 @@ pub(crate) fn check(
     library: &Path,
 ) -> Result<Result<(), ExportRefusal>, LibraryError> {
     let shown = folder.display();
-    let meta = match fs::symlink_metadata(folder) {
+    // As spelled without a trailing `/` (or `/.`): `lstat("link/")`
+    // follows the link.
+    let meta = match fs::symlink_metadata(folder.components().collect::<PathBuf>()) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(Err(refusal(
@@ -401,21 +404,79 @@ pub(crate) fn available_space(folder: &Path) -> Option<u64> {
 /// HFS+, else `None` (upstream's `PIONEER`). A folder that is not a listed
 /// device's mount point is `None`, as in the app.
 ///
-/// `write_export`, `commands.rs:2575` to `:2578`. The device list asks the
-/// OS for its volumes and the space on each; it reads nothing on them. A
+/// `write_export`, `commands.rs:2575` to `:2578`. The app is given only a
+/// listed device's mount point, spelled as the list spells it; the SDK
+/// takes any spelling, so the two sides are compared resolved
+/// ([`listed_file_system`]): `.`, `..` or a link on the way to a mount
+/// point still finds its device.
+///
+/// The device list asks the OS for every volume and the space on each
+/// (which wakes an automounted network share); it reads nothing on them.
+/// So it is asked only when the folder is itself a mount point
+/// ([`is_mount_point`]): any other folder is no device's mount point, so
+/// the list could not match it, and the answer, `None`, is the app's. A
 /// test's stand-in answers instead when one is set on this thread
 /// (`testing::with_volume_file_system`), so no test lists this machine's
 /// volumes.
 #[cfg(feature = "write")]
 pub(crate) fn preferred_root(folder: &Path) -> Option<rbl_export::ExportRoot> {
-    let file_system = match volume_stand_in::current() {
-        Some(volume_stand_in::Volume(file_system)) => file_system,
-        None => rbl_devices::list()
-            .into_iter()
-            .find(|device| device.mount_point == folder)
-            .map(|device| device.file_system),
+    let file_system = if let Some(volume_stand_in::Volume(file_system)) = volume_stand_in::current()
+    {
+        file_system
+    } else {
+        let target = fs::canonicalize(folder).ok()?;
+        if !is_mount_point(&target) {
+            return None;
+        }
+        listed_file_system(
+            &target,
+            rbl_devices::list()
+                .into_iter()
+                .map(|device| (device.mount_point, device.file_system)),
+        )
     };
     file_system.and_then(|fs| rbl_export::ExportRoot::for_file_system(&fs))
+}
+
+/// The file system of the listed device mounted at `target` (resolved):
+/// each mount point is compared as the list spells it and resolved, so a
+/// device listed by a link's spelling is found too. `None` when no listed
+/// device is mounted there.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+fn listed_file_system(
+    target: &Path,
+    devices: impl IntoIterator<Item = (PathBuf, String)>,
+) -> Option<String> {
+    devices
+        .into_iter()
+        .find(|(mount_point, _)| {
+            mount_point == target || fs::canonicalize(mount_point).is_ok_and(|m| m == target)
+        })
+        .map(|(_, file_system)| file_system)
+}
+
+/// Whether `target` (resolved) is a mount point: `/`, or a folder on
+/// another device than its parent folder (`st_dev`). The only folders a
+/// device list can name. A folder whose device cannot be read is taken as
+/// one, so the list decides; so is every folder where `st_dev` is not
+/// read (not Unix).
+#[cfg(unix)]
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+fn is_mount_point(target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = target.parent() else {
+        return true;
+    };
+    match (fs::metadata(target), fs::metadata(parent)) {
+        (Ok(here), Ok(above)) => here.dev() != above.dev(),
+        _ => true,
+    }
+}
+
+#[cfg(not(unix))]
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+fn is_mount_point(_target: &Path) -> bool {
+    true
 }
 
 /// The test stand-in for [`preferred_root`]'s device list: the file system
@@ -556,6 +617,48 @@ mod tests {
             "{}",
             refused.message
         );
+    }
+
+    /// The device list is matched with both sides resolved: `.`, `..` or a
+    /// link on the way to a mount point finds its device, and so does a
+    /// device the list names by a link's spelling.
+    #[test]
+    fn a_mount_point_is_found_however_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let stick = base.join("STICK");
+        fs::create_dir(&stick).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&stick, &link).unwrap();
+        let listed = |at: &Path| vec![(at.to_path_buf(), "hfs".to_owned())];
+        for spelled in [stick.join("."), stick.join("../STICK"), link.clone()] {
+            let target = fs::canonicalize(&spelled).unwrap();
+            assert_eq!(
+                listed_file_system(&target, listed(&stick)).as_deref(),
+                Some("hfs"),
+                "{}",
+                spelled.display()
+            );
+        }
+        assert_eq!(
+            listed_file_system(&stick, listed(&link)).as_deref(),
+            Some("hfs")
+        );
+        assert_eq!(listed_file_system(&base, listed(&stick)), None);
+        assert_eq!(listed_file_system(&stick, Vec::new()), None);
+    }
+
+    /// Only a mount point asks the device list: a folder on its parent's
+    /// device is none.
+    #[test]
+    fn a_folder_on_its_parents_device_is_no_mount_point() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir(base.join("STICK")).unwrap();
+        assert!(!is_mount_point(&base.join("STICK")));
+        assert!(is_mount_point(Path::new("/")));
+        #[cfg(target_os = "linux")]
+        assert!(is_mount_point(Path::new("/proc")));
     }
 
     /// A folder that cannot be read is listed and not entered.
