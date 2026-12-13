@@ -4,18 +4,24 @@ Writing a player library to a folder: the audio under `Contents/`, the
 analysis files and artwork, and the databases under `PIONEER/rekordbox/`
 (`export.pdb`, `exportExt.pdb`, `exportLibrary.db`), through upstream's
 export pipeline (`rbl-export`). This page has the selection the SDK builds
-for it (*Selection*), the preview of an export (*Preview*) and the export
-itself (*The write*, `export_to_folder`). The selection and the preview
-need the feature `rekordbox`; the write needs `write` too (`access.md`).
+for it (*Selection*), the preview of an export (*Preview*), the reads of
+what a folder holds (*Reads*, `read_folder` and `verify_folder`) and the
+export itself (*The write*, `export_to_folder`). The selection, the
+preview and the reads need the feature `rekordbox`; the write needs
+`write` too (`access.md`).
 The code is `crates/rbx-sdk/src/usb/`, the JSON shape is in
 `json-shape.md` (*USB*).
 The plan, with the operator's decisions (numbered below as there), is
 `plans/usb-export.md`.
 
 Status of this page: the selection and the preview are implemented (cycle
-4, slice S16), and the write (slice S17). Tests: `tests/usb_selection.rs`
+4, slice S16), the write (slice S17) and the reads (slice S18). Tests:
+`tests/usb_selection.rs`
 (the selection), `tests/usb_preview.rs` (the preview),
 `tests/usb_preview_no_events.rs` (the preview writes nothing),
+`tests/usb_reads.rs` (the reads: each state, each writer, both roots and
+either one, two libraries that disagree, one that does not parse, missing
+audio), `tests/usb_reads_no_events.rs` (the reads write nothing),
 `tests/usb_export.rs` (the write, read back: each case of *The write*,
 cancel, an interrupted export, the read-back's checks made to fail, and on
 macOS only disk images), `tests/usb_export_refusals.rs` (each refusal,
@@ -326,6 +332,124 @@ the entries upstream's reconciliation stats.
 - `Err` is for what is not a verdict: the library cannot be read, the
   folder's lock or an entry cannot be read for an I/O reason, or a call
   panicked.
+
+## Reads
+
+Two reads of a folder, with `rekordbox`: `read_folder(folder, library)`,
+what it holds (`FolderInfo`), and `verify_folder(folder)`, upstream's
+read-back of its databases (`FolderVerify`). rb's `usb show` asks them.
+Neither writes, to the folder or anywhere else; neither recovers an
+interrupted export (decision 10: only an export does, as in the app);
+neither waits on a writer. The code is `crates/rbx-sdk/src/usb/reads.rs`.
+
+**The order**, as the app's device read (`device_sync_state`,
+`commands.rs:1731`), with the lease that does not wait:
+
+1. **The folder**: not there, or not a folder: `Err`, `NotFound`. The
+   write's folder checks (*What the SDK refuses first*: a link, `/`, the
+   home folder, beside the library) are not made, since nothing is
+   written: a folder is read wherever it is, and a link to one is
+   followed.
+2. **The folder's lock, without waiting** (upstream's `try_read_lease`,
+   which opens an existing lock file for reading and makes none): another
+   program holds it: `state` `busy`, and the folder is not read further.
+   The shared lease is held while the folder is read, so no export can
+   start writing meanwhile. The app takes the same lease waiting
+   (`read_lease`); the SDK never waits.
+3. **A pending journal** (`rbl_export::recovery_pending`):
+   `recovery_pending`, and the folder is not read further: its files may
+   be half of two generations. The app answers "This USB needs recovery.
+   Sync it before browsing or ejecting it."; rb says the next
+   `rb usb export` finishes or rolls it back.
+4. **The rest**, with upstream's readers: the manifest
+   (`Manifest::load`), rekordbox's record (`sync_record::read`), and both
+   libraries (`snapshot::Snapshot::read`: `export.pdb` parsed with
+   `rbl-pdb`, `exportLibrary.db` opened read-only), as the preview reads
+   them. Not `device_library::read_without_recovery` (it waits on a
+   writer) and not `rbl_export::verify` (it recovers first).
+
+**How each state is told.** `busy` and `recovery_pending` as above. Then
+`export` when either root holds `rekordbox/export.pdb` or
+`rekordbox/exportLibrary.db`, or the folder holds rbxport's manifest; else
+`empty` (as the preview's `folder.state`).
+
+**`FolderInfo`.** `root`: the root upstream reads, `PIONEER` or
+`.PIONEER`, by its own rule (the one holding `rekordbox/export.pdb`,
+`rekordbox/exportLibrary.db` or `DEVSETTING.DAT`, `lib.rs:540`); `null`
+with neither, and with both, which `both_roots` says (upstream's export
+refuses such a folder and its readers read neither, so `unreadable` gives
+its message). `libraries`: which files are there under the root (under
+both without one): `device_library` (`export.pdb`), `my_tags`
+(`exportExt.pdb`), `one_library` (`exportLibrary.db`), `xdj_r1` (`DBH/`).
+`writer`: `rbxport` with a manifest, `rekordbox` with rekordbox's record
+and no manifest, `unknown` with an export library and neither. `db_id`:
+the manifest's `DBID`, else the record's. `written`: the manifest's time,
+as it spells it. `tracks`: the export library's (`export.pdb`'s, else
+`exportLibrary.db`'s). `loose`: the manifest's tracks in no playlist.
+`playlists`: the export library's playlists and folders in tree order
+(each folder before what it holds, siblings by their sequence), each with
+its breadcrumb, its entries and the library id the manifest records for
+it (matched by the device id the manifest gives it); the app lists a
+stick's playlists from `export.pdb` too (`playlists_on_device`,
+`commands.rs:1791`, names only, folders left out). `libraries_agree`:
+both libraries read and agree by upstream's rule for a first sync
+(`Snapshot::check_baseline` with no manifest baseline: a track or
+playlist the two describe differently stops a first sync from here), `null`
+unless both are there. `unreadable`: upstream's reader's message when the
+libraries could not be read (libraries under both roots, a file that does
+not parse); what was read besides is still given.
+
+**With a library** (`Some(&copy)`, a private copy): `this_library`, whether
+the export is that library's by the app's `held_on_stick` rule
+(`commands.rs:1339`: the manifest's `DBID` is the library's, or an older
+manifest with none whose record names it; with no manifest, the record
+names it); `selected`, the playlists the app ticks again for it
+(`device_sync_state`: the manifest's, folders left out, when its `DBID` is
+the library's; else the playlists rekordbox's record ticks, when the
+record is the library's, that the library has, with its names); and
+`automatic`, the record's automatic sync when the record is the
+library's. Without one, the three are `null`.
+
+**`FolderVerify`.** Upstream's `verify_databases` (`lib.rs:2997`,
+`verification.rs:65`), the pass upstream's export runs after publication:
+both libraries present and parsed (`parsed`), each `export.pdb` track
+record valid and agreeing with `exportLibrary.db` on hot-cue auto-load,
+the two libraries equal (a difference is named in `errors`), and the
+XDJ-R1 library's files as the manifest recorded them; `tracks`,
+`playlists` and `playlist_entries` are its counts. It does not look at
+audio or analysis files, so the SDK adds one check of its own: every
+track's audio, as `export.pdb` names it, a file on the folder
+(`audio_present`, `missing_audio`), as upstream's full verification counts
+it (`verification.rs:272`); a path with a component that is not a plain
+name is an error and is not looked up. `analysis_present`, `hot_cues` and
+`memory_cues` are `null`: nothing reads the analysis files. `ok`: the
+folder holds an export, `parsed`, no audio missing and no errors
+(upstream's `VerifyReport::is_ok`). An upstream error (a library that does
+not parse, both roots) is in `errors`, with `parsed` false. A busy folder
+and one with a pending journal are not verified: their `state` says why,
+`ok` is false.
+
+**What it reads.** In the folder: its lock file (opened for reading and
+locked shared, when there is one), the manifest, rekordbox's record, both
+libraries, `exportExt.pdb`'s and `DEVSETTING.DAT`'s presence, `DBH/`, and
+for `verify_folder` the XDJ-R1 library's files when the manifest records
+them and each track's audio (stat'ed). With a library: the copy's
+`DBID` and playlist names. Nothing outside the folder and the copy.
+
+**Errors.** `Err` only when the folder is not there or is not a folder
+(`NotFound`), its lock file cannot be opened for an I/O reason (`Io`), or
+a reader panicked (`Internal`). Everything about what the folder holds is
+in the answer.
+
+**Known limits.**
+
+- On a folder with no lock file (never written by rbxport's pipeline),
+  there is no lease to hold: an export that starts while the folder is
+  read is not held off, and the read can see its first files. The read
+  never waits either way.
+- A FIFO or another special file named `.rbxport-write.lock`,
+  `PIONEER/rbxport/manifest.json` or one of the libraries blocks the read
+  that opens it, as for the preview.
 
 ## The write
 

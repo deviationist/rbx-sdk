@@ -1275,6 +1275,21 @@ folder); `usb-export.md` (*Reads*).
 
 Checks: as S16, with `--test usb_reads --test usb_reads_no_events`.
 
+**As built (S18)**: the API as above; the JSON gained, additively, what
+the reads needed to say (`usb-export.md`, *Reads*; `json-shape.md`,
+*Folder info*, *Folder verify*). `FolderInfo` has `unreadable` (upstream's
+reader's message when the libraries cannot be read: both roots, a file
+that does not parse; rb's "unreadable"), `libraries` and `tracks` `null`
+when the folder was not read, `db_id` a decimal string, and `selected` and
+`automatic` `null` without a library (the app's rules need one);
+`playlists` holds folders too, depth first. `FolderVerify` has
+`schema_version`, `folder` and `state` (a busy folder and one with a
+pending journal are not verified); `verify_databases` reads no audio and
+no analysis file, so `audio_present` and `missing_audio` are the SDK's own
+check of each track's audio on the folder, and `analysis_present`,
+`hot_cues` and `memory_cues` are `null`. The write's folder checks are not
+made by the reads: nothing is written.
+
 #### S19: tooling and the end-to-end flow (SDK)
 
 Branch `feat/usb-tooling`, after S18. Agent: `builder`. Review: short

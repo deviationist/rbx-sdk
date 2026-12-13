@@ -50,7 +50,8 @@ test-usb:
 	HOME="$$empty" XDG_CONFIG_HOME="$$empty/.config" RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 \
 	cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write \
 		--test usb_selection --test usb_preview --test usb_preview_no_events --test schema_usb \
-		--test usb_export --test usb_export_refusals --test usb_export_no_events --test usb_upstream_pins; \
+		--test usb_export --test usb_export_refusals --test usb_export_no_events --test usb_upstream_pins \
+		--test usb_reads --test usb_reads_no_events; \
 	status=$$?; rmdir "$$empty"; exit $$status
 
 test:

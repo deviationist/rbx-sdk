@@ -337,6 +337,10 @@ pub(crate) struct Held {
     pub state: FolderState,
     pub writer: Option<FolderWriter>,
     pub this_library: Option<bool>,
+    /// rbxport's manifest and rekordbox's sync record, as read (for the
+    /// folder reads, `reads`).
+    pub manifest: Option<rbl_export::Manifest>,
+    pub record: Option<rbl_export::SyncRecord>,
 }
 
 /// Reads [`Held`] from `folder`: the export roots' libraries, rbxport's
@@ -376,6 +380,8 @@ pub(crate) fn held(folder: &Path, db_id: u64) -> Held {
         state,
         writer,
         this_library,
+        manifest,
+        record,
     }
 }
 

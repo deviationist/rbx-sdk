@@ -189,7 +189,12 @@ edit's own answer (`docs/library-edits.md`, *Cues*).
    options, with progress and a cancel, and a read-back of the databases,
    the selection, the folder's other files and playlists, and the source
    library and audio, which are only read. Missing audio is skipped and
-   reported, as the app does. See `docs/usb-export.md`.
+   reported, as the app does. `read_folder` and `verify_folder` are the
+   folder reads: what a folder holds (its state, root, libraries, writer,
+   whose library, its playlists) and upstream's read-back of its databases;
+   a folder being written (`busy`) or with an interrupted export
+   (`recovery_pending`) is reported and not read further, never waited on
+   or recovered. See `docs/usb-export.md`.
 
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as

@@ -251,7 +251,12 @@ settings files, the refusals and their words); for the write
 (`crates/rbx-sdk/src/usb/export.rs`), `write_export_registered` (the
 `can_cancel` rule), `sync_error`, `export_media_failed`,
 `media_failure_source`, `media_failed`, `MEDIA_FAILED` and
-`MEDIA_FAILURE_CODES` (a failure's words) and `disconnected_during_export`.
+`MEDIA_FAILURE_CODES` (a failure's words) and `disconnected_during_export`;
+for the folder reads (`crates/rbx-sdk/src/usb/reads.rs`),
+`device_sync_state` (the order of the lease and the journal check, the
+`selected` and `automatic` rules) and `playlists_on_device`; in
+`crates/rbl-export/src/`, `verify_databases` (what it checks, and that it
+still does not recover) and `export_root_name_with`'s rule for a root.
 The words themselves are pinned against the source by
 `usb::export::tests::the_words_are_the_apps`; the rules are not. In `src-tauri/src/device_settings.rs`:
 `library_defaults` and `dev_defaults`. In `src/lib/preferences.ts`: the

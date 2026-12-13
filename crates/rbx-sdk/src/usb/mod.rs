@@ -19,6 +19,10 @@
 //! remove, and the space it needs. It writes nothing and never recovers an
 //! interrupted export.
 //!
+//! [`read_folder`] and [`verify_folder`] (`reads`) are the folder reads:
+//! what a folder holds, and upstream's read-back of its databases. They
+//! never write, never recover and never wait on a writer.
+//!
 //! `export_to_folder` (feature `write`, `export`) is the write: the same
 //! steps as the preview, recovery of an interrupted export first, then
 //! upstream's export (`rbl_export::export_cancellable`) with the app's
@@ -38,6 +42,7 @@ pub(crate) mod options;
 pub(crate) mod preview;
 #[cfg(feature = "write")]
 pub(crate) mod readback;
+mod reads;
 pub(crate) mod selection;
 
 #[cfg(feature = "write")]
@@ -52,3 +57,5 @@ pub use model::{
     FolderWriter, MissingAudio, MissingPlaylist, PreviewCounts, PreviewFolder, PreviewSelection,
     PreviewSpace, PreviewVerdict, SelectedPlaylist, SelectedTrack, SelectionOrigin,
 };
+pub use model::{FolderInfo, FolderLibraries, FolderPlaylist, FolderSelected, FolderVerify};
+pub use reads::{read_folder, verify_folder};
