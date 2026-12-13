@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Take a copy of a stick's folder, as take-base.sh takes a library: the
 # operator's tool, run on a stick they chose (its mount point, or a folder
-# copied from it), never by a test against a real device.
+# copied from it), never by a test against a real device. Mount the stick
+# read-only first: a stick mounted read-write (vfat above all) gets its
+# access times written as it is read.
 #   take-stick.sh --from <folder> --name <name>
+# Refused before anything is listed: a folder in a protected one or holding
+# one, a folder holding the root, one with no PIONEER or .PIONEER folder at
+# its top (not a stick's export), and one larger than the free space under
+# the root.
 # Lists the folder (nothing followed: every file's size, time and SHA-256),
 # copies it whole, its hidden files included (PIONEER may be .PIONEER), into
 # <root>/sticks/<name>/folder/ (cp --reflink=auto, times kept), lists it
@@ -42,8 +48,22 @@ tc_not_protected "$FROM"
 STICKS=$(tc_exact "$TC_ROOT/sticks") || exit
 STICK=$(tc_exact "$STICKS/$NAME") || exit
 if _tc_within "$STICK" "$FROM"; then tc_die 1 "the copy would be inside $FROM"; fi
-[ -d "$STICKS" ] || tc_mkdir "$STICKS"
+for p in "${TC_PROTECTED[@]}"; do
+  if _tc_within "$p" "$FROM"; then tc_die 1 "$FROM holds the protected $p"; fi
+done
 [ ! -e "$STICK" ] || tc_die 1 "stick copy $NAME exists at $STICK: copies are never written again"
+root=""
+for r in PIONEER .PIONEER; do
+  if [ -d "$FROM/$r" ] && [ ! -L "$FROM/$r" ]; then root=$r; fi
+done
+[ -n "$root" ] || tc_die 1 "$FROM holds no PIONEER or .PIONEER folder at its top: it is not a stick's export"
+need=$(du -s -B1 --apparent-size -- "$FROM" | cut -f1) || tc_die 1 "cannot size $FROM"
+free=$(df -B1 --output=avail -- "$TC_ROOT" | tail -n1 | tr -d ' ') || tc_die 1 "cannot read the free space under $TC_ROOT"
+for n in "$need" "$free"; do
+  case $n in '' | *[!0-9]*) tc_die 1 "cannot compare $FROM's size ($need) with the free space ($free)" ;; esac
+done
+[ "$need" -lt "$free" ] || tc_die 1 "$FROM ($need bytes) is larger than the free space under $TC_ROOT ($free bytes)"
+[ -d "$STICKS" ] || tc_mkdir "$STICKS"
 TMP=$(mktemp -d "$TMPDIR/take-stick.XXXXXX")
 
 tc_log "listing $FROM"
