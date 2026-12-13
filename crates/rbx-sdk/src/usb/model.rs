@@ -787,7 +787,8 @@ pub struct FolderInfo {
     /// The manifest's tracks in no playlist (`djmdContent.ID`s of the
     /// manifest's library, as strings); empty without a manifest.
     pub loose: Vec<String>,
-    /// The export library's playlists and folders, in tree order.
+    /// The export library's playlists and folders, in tree order; those
+    /// in a parent loop after them, at the top (`unreadable` names them).
     pub playlists: Vec<FolderPlaylist>,
     /// With a library given: the playlists the app ticks again for this
     /// library (`device_sync_state`): the manifest's when it is this
@@ -802,7 +803,10 @@ pub struct FolderInfo {
     /// sync from here); `null` unless both were read.
     pub libraries_agree: Option<bool>,
     /// Why the export libraries could not be read (upstream's reader's
-    /// message), `null` when they were read or there are none.
+    /// message); or, when they were read, what in them could not be placed
+    /// (playlists whose parents loop back on themselves, named, and listed
+    /// at the top of `playlists`); `null` when everything was read or there
+    /// are none.
     pub unreadable: Option<String>,
 }
 

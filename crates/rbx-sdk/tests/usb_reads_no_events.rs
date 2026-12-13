@@ -2,12 +2,14 @@
 //! nothing. Every folder under the sticks standing in for a USB, and every
 //! folder under the library and the audio, is watched; through both reads
 //! (with and without a library) of an empty folder, of this library's
-//! export, of a rekordbox stick, of another library's export, of a folder
-//! whose lock a writer holds (`busy`), of one with a pending journal
-//! (`recovery_pending`, which nothing recovers), of one with libraries
-//! under both roots and of one whose two libraries disagree, no event that
-//! writes is seen: nothing made, changed, moved or removed, no lock file
-//! made. Upstream's export, which makes the folders, runs before the watch
+//! export, of one under `.PIONEER` only, of a rekordbox stick, of another
+//! library's export, of a folder whose lock a writer holds (`busy`), of one
+//! with a pending journal (`recovery_pending`, which nothing recovers), of
+//! one with libraries under both roots, of one whose two libraries
+//! disagree and of one with a rollback journal beside `exportLibrary.db`
+//! (`exportLibrary.db-journal`, which a read-only open must leave), no
+//! event that writes is seen: nothing made, changed, moved or removed, no
+//! lock file made. Upstream's export, which makes the folders, runs before the watch
 //! starts.
 //!
 //! Own binary on purpose (as the edit tests' `*_no_events.rs`): the claim
@@ -30,7 +32,7 @@ use std::path::{Path, PathBuf};
 use rbx_sdk::testing::ids;
 use rbx_sdk::{read_folder, verify_folder, FolderState};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
-use usb_common::{export, request, track, usb_library, DB_ID, OTHER_DB_ID};
+use usb_common::{export, export_at, request, track, usb_library, DB_ID, OTHER_DB_ID};
 
 /// Every event since the last drain, with the watch's path and the name.
 fn drain(
@@ -129,6 +131,19 @@ fn the_folder_reads_write_nothing() {
     )
     .unwrap();
     fs::remove_file(disagree.join("PIONEER/rbxport/manifest.json")).unwrap();
+    let hidden = lib.stick("hidden");
+    export_at(
+        &copy,
+        &hidden,
+        &request(&[ids::WARM_UP], &[]),
+        Some(rbl_export::ExportRoot::Hidden),
+    );
+    assert!(hidden.join(".PIONEER/rekordbox/exportLibrary.db").is_file());
+    assert!(!hidden.join("PIONEER").exists());
+    let journal = lib.stick("journal");
+    export(&copy, &journal, &request(&[ids::PEAK], &[]));
+    let journal_file = journal.join("PIONEER/rekordbox/exportLibrary.db-journal");
+    fs::write(&journal_file, b"").unwrap();
 
     let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
     let mut watches = Vec::new();
@@ -138,12 +153,14 @@ fn the_folder_reads_write_nothing() {
     let cases = [
         (&empty, FolderState::Empty, false),
         (&ours, FolderState::Export, true),
+        (&hidden, FolderState::Export, true),
         (&rekordbox, FolderState::Export, true),
         (&theirs, FolderState::Export, true),
         (&busy, FolderState::Busy, false),
         (&pending, FolderState::RecoveryPending, false),
         (&both, FolderState::Export, false),
         (&disagree, FolderState::Export, false),
+        (&journal, FolderState::Export, true),
     ];
     for (folder, state, ok) in cases {
         for library in [None, Some(&copy)] {
@@ -175,5 +192,6 @@ fn the_folder_reads_write_nothing() {
         "the empty folder stays empty"
     );
     assert!(pending.join(".rbxport-publication").is_dir());
+    assert_eq!(fs::read(&journal_file).unwrap(), b"", "the journal is left");
     drop(lock_holder);
 }

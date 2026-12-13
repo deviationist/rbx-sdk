@@ -379,8 +379,14 @@ fn each_refusal_changes_nothing() {
     {
         let link = lib.root.path().join("link");
         std::os::unix::fs::symlink(&stick, &link).unwrap();
-        let p = look(&lib, &copy, &link, &r);
-        assert_eq!(refused(&p).0, ExportRefusalReason::TargetUnsafe);
+        // `link/` too: `lstat("link/")` follows the link.
+        let slash = std::path::PathBuf::from(format!("{}/", link.display()));
+        for folder in [&link, &slash] {
+            let p = look(&lib, &copy, folder, &r);
+            let (reason, message) = refused(&p);
+            assert_eq!(reason, ExportRefusalReason::TargetUnsafe, "{message}");
+            assert!(message.contains("is a symlink"), "{message}");
+        }
     }
     let inside = lib.folder().join("usb");
     fs::create_dir(&inside).unwrap();

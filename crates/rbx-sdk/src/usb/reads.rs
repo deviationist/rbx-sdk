@@ -195,7 +195,9 @@ fn read(folder: &Path, library: Option<&LibraryCopy>) -> Result<FolderInfo, Libr
             Ok(snapshot) => {
                 if let Some(read) = snapshot.legacy.as_ref().or(snapshot.one.as_ref()) {
                     out.tracks = Some(read.tracks.len());
-                    out.playlists = playlists(read, &held);
+                    let (listed, looped) = playlists(read, &held);
+                    out.playlists = listed;
+                    out.unreadable = looped;
                 }
                 if snapshot.legacy.is_some() && snapshot.one.is_some() {
                     // Upstream's rule for a first sync: with no manifest
@@ -217,7 +219,13 @@ fn read(folder: &Path, library: Option<&LibraryCopy>) -> Result<FolderInfo, Libr
 /// library's, the playlists it ticks that the library has, with the
 /// library's names. `automatic` is the record's when the record is this
 /// library's.
+///
+/// The app reads the library's `DBID` only when the folder holds
+/// rekordbox's record (`commands.rs:1743`), and takes 0 otherwise: a
+/// folder with this library's manifest and no record ticks nothing. As
+/// there.
 fn selected(copy: &LibraryCopy, held: &Held, db_id: u64) -> (Vec<FolderSelected>, bool) {
+    let db_id = if held.record.is_some() { db_id } else { 0 };
     let ours = held
         .record
         .as_ref()
@@ -260,7 +268,13 @@ fn selected(copy: &LibraryCopy, held: &Held, db_id: u64) -> (Vec<FolderSelected>
 /// what it holds, siblings by their sequence), each with its breadcrumb,
 /// its entries and the library id the manifest records for it (matched by
 /// the device id the manifest gives it, `export_id`).
-fn playlists(library: &Library, held: &Held) -> Vec<FolderPlaylist> {
+///
+/// A playlist whose parents loop back on themselves (a corrupt tree) never
+/// leads to the top: it is listed after the others, at the top (its name
+/// its breadcrumb, by sequence), as the app lists every playlist of the
+/// file whatever its parent (`playlists_on_device`), and the second value
+/// names it, for `unreadable`.
+fn playlists(library: &Library, held: &Held) -> (Vec<FolderPlaylist>, Option<String>) {
     let recorded: HashMap<u32, u64> = held
         .manifest
         .iter()
@@ -268,6 +282,13 @@ fn playlists(library: &Library, held: &Held) -> Vec<FolderPlaylist> {
         .filter(|p| p.export_id != 0 && p.library_id != 0)
         .map(|p| (p.export_id, p.library_id))
         .collect();
+    let listed = |p: &rbl_export::snapshot::Playlist, path: String| FolderPlaylist {
+        name: p.name.clone(),
+        path,
+        folder: p.folder,
+        entries: p.tracks.len(),
+        library_id: recorded.get(&p.id).map(ToString::to_string),
+    };
     let ids: std::collections::HashSet<u32> = library.playlists.iter().map(|p| p.id).collect();
     let mut children: BTreeMap<u32, Vec<&rbl_export::snapshot::Playlist>> = BTreeMap::new();
     for p in &library.playlists {
@@ -300,15 +321,24 @@ fn playlists(library: &Library, held: &Held) -> Vec<FolderPlaylist> {
                     .map(|c| (*c, format!("{path} / {}", c.name))),
             );
         }
-        out.push(FolderPlaylist {
-            name: p.name.clone(),
-            path,
-            folder: p.folder,
-            entries: p.tracks.len(),
-            library_id: recorded.get(&p.id).map(ToString::to_string),
-        });
+        out.push(listed(p, path));
     }
-    out
+    let mut looped: Vec<&rbl_export::snapshot::Playlist> = library
+        .playlists
+        .iter()
+        .filter(|p| !seen.contains(&p.id))
+        .collect();
+    if looped.is_empty() {
+        return (out, None);
+    }
+    looped.sort_by_key(|p| (p.sequence, p.id));
+    let names: Vec<&str> = looped.iter().map(|p| p.name.as_str()).collect();
+    let note = format!(
+        "the playlist tree loops back on itself; listed at the top: {}",
+        names.join(", ")
+    );
+    out.extend(looped.into_iter().map(|p| listed(p, p.name.clone())));
+    (out, Some(note))
 }
 
 fn verify(folder: &Path) -> Result<FolderVerify, LibraryError> {
@@ -366,8 +396,18 @@ fn verify(folder: &Path) -> Result<FolderVerify, LibraryError> {
 /// Each track's audio, as `export.pdb` names it, a file on the folder (as
 /// upstream's full verification counts it, `verification.rs:272`): a path
 /// with a component that is not a plain name (`..`, a root) is an error and
-/// is not looked up; a link is not a file.
+/// is not looked up; a path that resolves outside the folder (a link in a
+/// folder on the way) is an error and is not counted, as upstream's
+/// `checked_under` (`lib.rs:556`) refuses it; a link is not a file.
 fn audio(folder: &Path, library: &Library, out: &mut FolderVerify) {
+    let root = match fs::canonicalize(folder) {
+        Ok(root) => root,
+        Err(e) => {
+            out.errors
+                .push(format!("{} cannot be resolved: {e}", folder.display()));
+            return;
+        }
+    };
     for track in &library.tracks {
         let relative = Path::new(track.path.trim_start_matches('/'));
         if relative.as_os_str().is_empty()
@@ -379,10 +419,86 @@ fn audio(folder: &Path, library: &Library, out: &mut FolderVerify) {
                 .push(format!("Invalid device-relative path: {}", track.path));
             continue;
         }
-        if fs::symlink_metadata(folder.join(relative)).is_ok_and(|m| m.is_file()) {
+        let path = folder.join(relative);
+        if fs::canonicalize(&path).is_ok_and(|resolved| !resolved.starts_with(&root)) {
+            out.errors.push(format!(
+                "A device file points outside the USB: {}",
+                track.path
+            ));
+            continue;
+        }
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             out.audio_present += 1;
         } else {
             out.missing_audio.push(track.path.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rbl_export::snapshot::Playlist;
+
+    fn playlist(id: u32, parent: u32, name: &str, folder: bool, sequence: u32) -> Playlist {
+        Playlist {
+            id,
+            parent,
+            name: name.to_owned(),
+            folder,
+            sequence,
+            tracks: Vec::new(),
+        }
+    }
+
+    /// Playlists whose parents loop back on themselves (a corrupt tree)
+    /// are not dropped: listed after the others, at the top, by sequence,
+    /// and named in the note for `unreadable`. A tree with no loop has no
+    /// note.
+    #[test]
+    fn a_parent_loop_is_listed_and_named() {
+        let held = Held {
+            state: FolderState::Export,
+            writer: None,
+            this_library: None,
+            manifest: None,
+            record: None,
+        };
+        let mut library = Library {
+            tracks: Vec::new(),
+            playlists: vec![
+                playlist(1, 0, "Sets", true, 1),
+                playlist(2, 1, "Peak", false, 1),
+                playlist(3, 4, "Loop A", true, 2),
+                playlist(4, 3, "Loop B", true, 1),
+                playlist(5, 3, "Inside", false, 3),
+            ],
+        };
+        let (listed, note) = playlists(&library, &held);
+        let shown: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|p| (p.name.as_str(), p.path.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Sets", "Sets"),
+                ("Peak", "Sets / Peak"),
+                ("Loop B", "Loop B"),
+                ("Loop A", "Loop A"),
+                ("Inside", "Inside"),
+            ]
+        );
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "the playlist tree loops back on itself; listed at the top: \
+                 Loop B, Loop A, Inside"
+            )
+        );
+        library.playlists.truncate(2);
+        let (listed, note) = playlists(&library, &held);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(note, None);
     }
 }

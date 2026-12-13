@@ -234,6 +234,80 @@ fn this_librarys_export() {
     assert_eq!(read_folder(&stick, Some(&copy)).unwrap(), info);
 }
 
+/// This library's export with rekordbox's record gone: still this
+/// library's (the manifest says so), but the app ticks nothing again, as
+/// it reads the library's `DBID` only when the folder holds a record
+/// (`device_sync_state`, `commands.rs:1743`).
+#[test]
+fn a_manifest_without_a_record_ticks_nothing() {
+    if !usb_common::enabled() {
+        return;
+    }
+    let lib = usb_library(DB_ID);
+    let copy = lib.copy();
+    let stick = lib.stick("usb");
+    export(&copy, &stick, &request(&[ids::WARM_UP], &[]));
+    assert!(rbl_export::sync_record::read(&stick).is_some());
+    let before = read_folder(&stick, Some(&copy)).unwrap();
+    assert_eq!(before.selected.map(|s| s.len()), Some(1));
+    for name in ["playlists3.sync", "playlists3Plus.sync"] {
+        let file = stick.join("PIONEER/rekordbox").join(name);
+        if file.exists() {
+            fs::remove_file(file).unwrap();
+        }
+    }
+    assert!(rbl_export::sync_record::read(&stick).is_none());
+    let info = read_folder(&stick, Some(&copy)).unwrap();
+    assert_eq!(info.writer, Some(FolderWriter::Rbxport));
+    assert_eq!(info.this_library, Some(true));
+    assert_eq!(info.selected, Some(Vec::new()));
+    assert_eq!(info.automatic, Some(false));
+}
+
+/// A link in a folder on the way to a track's audio, leading out of the
+/// folder: the file there is not counted as on the folder, and each such
+/// track is an error (upstream's `checked_under`), not missing audio.
+#[test]
+fn audio_through_a_link_out_of_the_folder_is_not_counted() {
+    if !usb_common::enabled() {
+        return;
+    }
+    let lib = usb_library(DB_ID);
+    let copy = lib.copy();
+    let stick = lib.stick("usb");
+    export(&copy, &stick, &request(&[ids::WARM_UP], &[]));
+    let first = snapshot_audio(&stick);
+    let dir = stick
+        .join(first.trim_start_matches('/'))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let snapshot = rbl_export::snapshot::Snapshot::read(&stick).unwrap();
+    let under: Vec<String> = snapshot
+        .legacy
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| t.path.clone())
+        .filter(|path| stick.join(path.trim_start_matches('/')).starts_with(&dir))
+        .collect();
+    let outside = lib.root.path().join("outside");
+    fs::rename(&dir, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    let verify = verify_folder(&stick).unwrap();
+    assert!(!verify.ok, "{verify:?}");
+    assert_eq!(verify.audio_present, verify.tracks - under.len());
+    assert!(verify.missing_audio.is_empty(), "{verify:?}");
+    let mut errors = verify.errors.clone();
+    errors.sort();
+    let mut want: Vec<String> = under
+        .iter()
+        .map(|path| format!("A device file points outside the USB: {path}"))
+        .collect();
+    want.sort();
+    assert_eq!(errors, want);
+}
+
 /// The first track's audio path in `export.pdb`.
 fn snapshot_audio(stick: &Path) -> String {
     let snapshot = rbl_export::snapshot::Snapshot::read(stick).unwrap();
