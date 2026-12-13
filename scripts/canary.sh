@@ -393,15 +393,21 @@ eval_candidate() {
   # rekordbox settings folder, so they run as the Makefile's test-usb runs
   # them: HOME and XDG_CONFIG_HOME an empty folder of the run's own (the
   # toolchain's homes kept), and RBX_SDK_USB_TESTS=1, without which they
-  # skip. On fixtures and temp folders only.
+  # skip. On fixtures and temp folders only. As there, the test binaries
+  # are built first with the environment as it is: built with the empty
+  # HOME, a compile wrapper that keeps state under HOME would write into it.
   local usb_home
+  local -a usb_tests=(--features "rekordbox,test-support,write" --test usb_selection --test usb_preview
+    --test usb_preview_no_events --test schema_usb --test usb_export --test usb_export_refusals
+    --test usb_export_no_events --test usb_upstream_pins --test usb_reads --test usb_reads_no_events)
+  if ! run_in_tree "$tree" "$chan" "$LOGF" cargo test --locked -p rbx-sdk "${usb_tests[@]}" --no-run; then
+    CAUSE="cargo test (write: building the USB export tests) failed"
+    return 0
+  fi
   usb_home=$(mktemp -d "$WORK/home.XXXXXX")
   if ! run_in_tree "$tree" "$chan" "$LOGF" env CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
     RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" HOME="$usb_home" XDG_CONFIG_HOME="$usb_home/.config" \
-    RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 cargo test --locked -p rbx-sdk \
-    --features rekordbox,test-support,write --test usb_selection --test usb_preview \
-    --test usb_preview_no_events --test schema_usb --test usb_export --test usb_export_refusals \
-    --test usb_export_no_events --test usb_upstream_pins --test usb_reads --test usb_reads_no_events; then
+    RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 cargo test --locked -p rbx-sdk "${usb_tests[@]}"; then
     CAUSE="cargo test (write: the USB export tests) failed"
     return 0
   fi

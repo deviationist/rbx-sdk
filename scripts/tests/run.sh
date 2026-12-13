@@ -1105,8 +1105,12 @@ case_rekordbox_tests_and_sets() {
   eq "$(calls ' --test library_share_check --test library_artwork --test edit_artwork --test edit_artwork_no_events ')" 1 "the write run has the share guard, image check and artwork tests"
   eq "$(calls ' --test edit_reload --test edit_reload_no_events ')" 1 "the write run has the Reload Tag tests"
   eq "$(calls ' --test library_cues --test edit_cue --test edit_cue_no_events ')" 1 "the write run has the cue tests"
-  eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support,write --test usb_selection ')" 1 "the USB run once"
+  eq "$(calls 'cargo test --locked -p rbx-sdk --features rekordbox,test-support,write --test usb_selection ')" 2 "the USB tests built once, then run once"
+  eq "$(calls ' --test usb_reads --test usb_reads_no_events --no-run |')" 1 "built on their own first"
   eq "$(calls ' --test usb_export --test usb_export_refusals --test usb_export_no_events --test usb_upstream_pins --test usb_reads --test usb_reads_no_events |')" 1 "the USB run has the write and read tests"
+  eq "$(wc -l <"$T/ctl/usb-env.log")" 2 "the build, then the run"
+  eq "$(head -n1 "$T/ctl/usb-env.log" | grep -c "^empty=[a-z]* RBX_SDK_USB_TESTS= HOME=$T/home ")" 1 \
+    "the build has the environment as it is (the canary's HOME, no gate)"
   eq "$(grep -c '^empty=yes RBX_SDK_USB_TESTS=1 HOME=.*/home\.[A-Za-z0-9]* XDG_CONFIG_HOME=.*/home\.[A-Za-z0-9]*/\.config$' "$T/ctl/usb-env.log")" 1 "with the gate on and HOME and XDG_CONFIG_HOME an empty folder"
   eq "$(calls 'compare set=')" 4 "default+rbxport compared for control and candidate"
   hasnt "$(cat "$T/ctl/calls.log")" "set=library" "no library compare without a baseline"

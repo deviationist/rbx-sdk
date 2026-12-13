@@ -37,7 +37,10 @@ is none before it exports. No test lists this machine's volumes: the
 write's device list (for the root spelling) answers through a stand-in
 (`testing::with_volume_file_system`), but on the macOS run's disk images. The `usb_*` tests run only with
 `RBX_SDK_USB_TESTS=1`, which only `make test-usb` sets; every other test
-line skips them, so they never run with the real `HOME`.
+line skips them, so they never run with the real `HOME`. `make test-usb`
+builds them first with the environment as it is (`--no-run`), then runs
+them with the empty `HOME`: built there, a compile wrapper that keeps
+state under `HOME` would write into the empty folder.
 
 End to end (slice S19): the dev tool's `usb-show`, `usb-verify`,
 `usb-preview`, `usb-export` (with `--cancel-after` and `--abort-at`) and
