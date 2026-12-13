@@ -7,9 +7,10 @@ Cycle 2 (artwork, Reload Tag): proposed 2026-12-07, the operator's
 decisions 5 to 11 recorded 2026-12-07 (*Decisions recorded*), released
 2026-12-09 as SDK `0.12.0` and rb-cli `0.14.0`. Cycle 3 (cues): planned
 2026-12-09 (*Cycle 3*), the operator's decisions 12 to 14 recorded
-2026-12-09 (*Decisions recorded*), for SDK `0.13.0` and rb-cli `0.15.0`.
-Cycle 4 is the USB export, planned in
-`usb-export.md` (the operator's decision, 2026-12-09). Base branch: `main`. Slug:
+2026-12-09 (*Decisions recorded*), released 2026-12-09 as SDK `0.13.0` and
+rb-cli `0.15.0`. **This plan is complete**: cycles 1 to 3 are released.
+Cycle 4 is the USB export to a folder (the operator's decision,
+2026-12-09), planned in `usb-export.md` (*Cycle 4*). Base branch: `main`. Slug:
 `more-edits`. The follow-ups of `edit-delete-tracks.md` (*Follow-ups*, and
 the fields its decision 1 left out), surveyed together and cut into
 development cycles (`docs/releasing.md`, *Development cycles*), each one SDK
@@ -2605,8 +2606,10 @@ are taken (*Decisions recorded*).
 
 ## Follow-ups
 
-- Cycle 3 (cues), planned and decided in *Cycle 3*.
-- Cycle 4: the USB export (`usb-export.md`).
+- Cycle 3 (cues), planned and decided in *Cycle 3*; released as SDK
+  `0.13.0` and rb-cli `0.15.0`.
+- Cycle 4: the USB export to a folder, planned in `usb-export.md`
+  (*Cycle 4*).
 - After cycle 2: packing an artwork-edited or reloaded copy for the
   operator's check on the rekordbox machine (*Risks (cycle 2)*, 9).
 - The *Further items*: My Tag catalog edits, playlist move, Sort Items,

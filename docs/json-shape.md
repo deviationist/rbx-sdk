@@ -1,7 +1,7 @@
 # JSON shape
 
-What `rbx-sdk` returns, as serde types and as JSON. There are three surfaces,
-each with its own schema version and its own fixture:
+What `rbx-sdk` returns, as serde types and as JSON. Each surface has its own
+schema version and its own fixture:
 
 | Surface | Version constant | Types | Fixture |
 |---|---|---|---|
@@ -9,13 +9,14 @@ each with its own schema version and its own fixture:
 | Tags (feature `rekordbox`; the key writes need `write`) | `TAGS_SCHEMA_VERSION` (2) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v2.json` |
 | Library (feature `rekordbox`) | `LIBRARY_SCHEMA_VERSION` (1) | `src/library/model.rs` | `tests/fixtures/schema-library-v1.json` |
 | Edits (feature `rekordbox`; the edits themselves need `write`) | `EDIT_SCHEMA_VERSION` (1) | `src/library/edit/model.rs`, `LibraryPathFor` in `src/path_map.rs`, `PlaylistRef` in `src/library/model.rs` (a deleted track's playlists, the library reads' shape) | `tests/fixtures/schema-edit-v1.json` |
+| USB (feature `rekordbox`) | `USB_SCHEMA_VERSION` (1) | `src/usb/model.rs` | `tests/fixtures/schema-usb-v1.json` |
 
 Field names are `snake_case`. No upstream type appears in the shape. Times are
 milliseconds (analysis) or whole seconds (`duration_sec`, tags and library). A
 key written `a | b` means one of the two.
 
-The analysis surface comes first; *Tags*, *Library* and *Edits* follow
-*Versioning rule*.
+The analysis surface comes first; *Tags*, *Library*, *Edits* and *USB*
+follow *Versioning rule*.
 
 ## File outcome
 
@@ -200,6 +201,10 @@ The edit surface then gained the reload outcome (`reload_tags`, *Reload
 outcome*) and the refusal reasons `file_unreachable`, `unsupported_format`
 and `unreadable` (new values of the `#[non_exhaustive]` edit reason): new
 types and values, so additive, and the edit version stays 1.
+The USB surface (*USB*) came with version 1: an export is not a library
+edit, so it has its own constant, `USB_SCHEMA_VERSION`, and its own
+fixture (`tests/fixtures/schema-usb-v1.json`); the other surfaces'
+versions stay.
 
 ## Tags
 
@@ -991,3 +996,88 @@ when the local path is stored as it is.
 
 The table dump behind `LibraryCopy::tables` (`{ name, columns, rows }`) is
 doc-hidden tooling, not part of the versioned shape.
+
+## USB
+
+Feature `rekordbox`: USB export to a folder (`usb-export.md`). Its own
+surface, with its own version: `schema_version` is `USB_SCHEMA_VERSION`,
+`1`. The rules are in `usb-export.md`.
+
+### Export request
+
+`ExportRequest`: `{ playlists, tracks, mode }`. `playlists` and `tracks`
+are arrays of ids as strings (`djmdPlaylist.ID`, a folder's included, and
+`djmdContent.ID`), each in its own decimal spelling; `mode` is `add` (the
+set may grow: the Rust enum is `#[non_exhaustive]`, and so is the struct).
+
+```json
+{ "playlists": ["900002", "900001"], "tracks": ["10009"], "mode": "add" }
+```
+
+### Export preview
+
+One per `LibraryCopy::preview_export` call.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | `1` |
+| `folder` | object | `{ path, state, writer, this_library }`: the folder as given (lossy UTF-8); `state` `busy`, `recovery_pending`, `empty` or `export`, `null` when the folder was not looked into (refused before: not there, not a folder, unsafe); `writer` `rbxport`, `rekordbox` or `unknown`, `null` with no export; `this_library` a bool by the app's rule, `null` when the folder holds no record that names a library |
+| `selection` | object | `{ playlists, loose, tracks }` below; empty (`[]`, `[]`, `0`) when refused before the selection is built |
+| `verdict` | string | `would_export`, `up_to_date`, `would_recover_first` or `would_refuse` (the set may grow) |
+| `refusal` | object or `null` | with `would_refuse` only: `{ reason, message }` |
+| `counts` | object or `null` | upstream's estimate: `{ tracks_new, tracks_changed, tracks_kept, tracks_removed, tracks_missing, tracks_adopted }` (integers; `tracks_adopted` is part of `tracks_kept`). Given with `would_export`, `up_to_date` and a `no_space` refusal; `null` otherwise |
+| `space` | object or `null` | with `counts`: `{ copy_bytes, reuse_bytes, freed_bytes, peak_bytes, net_additional_bytes, available_bytes, enough_space, approximate, unknown_size }`. Bytes as integers (`net_additional_bytes` may be negative); `available_bytes` and `enough_space` `null` when unknown |
+| `missing` | array | each track of the whole built selection whose audio is not a file here, in selection order (information: never a refusal; the export skips such tracks and reports them): `{ id, title, path, local_path, playlists }`. `path` is the path the export would read (the stored one); `local_path` the path map's for it, `null` when no pair covers it; `playlists` the selected playlists that hold it, each `{ id, path }` with its breadcrumb (`Sets / Warm-up`), `[]` for a track in no playlist |
+
+`selection.playlists`: each `{ id, name, path, folder, entries, origin }`
+in the selection's order (the library tree's), then the folder's own that
+the export leaves as they are. `id` is a string, `null` for a kept
+playlist that is not the library's; `path` the breadcrumb; `entries` the
+entries (repeats counted, 0 for a folder); `origin` `asked`, `held` or
+`kept` (the set may grow). `selection.loose`: the tracks in no playlist,
+each `{ id, title, origin }` (`asked` or `held`). `selection.tracks`: the
+selection's tracks, each counted once.
+
+`refusal.reason` is one of `read_only_mode`, `app_running`, `not_found`,
+`target_unsafe`, `folder_busy`, `nothing_to_export`,
+`no_space`, `conflict`; the preview gives `not_found`, `target_unsafe`,
+`nothing_to_export`, `folder_busy`, `no_space` and `conflict`. The set may
+grow (the Rust enum is `#[non_exhaustive]`). A `conflict`'s message is
+upstream's own.
+
+```json
+{ "schema_version": 1,
+  "folder": { "path": "/work/usb", "state": "export", "writer": "rbxport", "this_library": true },
+  "selection": {
+    "playlists": [
+      { "id": "900001", "name": "Sets", "path": "Sets", "folder": true, "entries": 0, "origin": "asked" },
+      { "id": "900002", "name": "Warm-up", "path": "Sets / Warm-up", "folder": false, "entries": 3, "origin": "asked" },
+      { "id": "900005", "name": "Peak", "path": "Peak", "folder": false, "entries": 4, "origin": "held" },
+      { "id": null, "name": "Player set", "path": "Player set", "folder": false, "entries": 2, "origin": "kept" } ],
+    "loose": [ { "id": "10009", "title": "Mid Tempo", "origin": "asked" } ],
+    "tracks": 9 },
+  "verdict": "would_export", "refusal": null,
+  "counts": { "tracks_new": 4, "tracks_changed": 1, "tracks_kept": 3, "tracks_removed": 2,
+              "tracks_missing": 1, "tracks_adopted": 1 },
+  "space": { "copy_bytes": 41000000, "reuse_bytes": 30500000, "freed_bytes": 12000000,
+             "peak_bytes": 44200000, "net_additional_bytes": 29700000,
+             "available_bytes": 58000000000, "enough_space": true,
+             "approximate": true, "unknown_size": false },
+  "missing": [ { "id": "10011", "title": "Windows Track", "path": "C:\\Music\\Juliet\\windows-track.wav",
+                 "local_path": "/srv/music/Juliet/windows-track.wav",
+                 "playlists": [ { "id": "900002", "path": "Sets / Warm-up" } ] } ] }
+{ "schema_version": 1,
+  "folder": { "path": "/work/usb", "state": "recovery_pending", "writer": "rbxport", "this_library": true },
+  "selection": { "playlists": [], "loose": [], "tracks": 0 },
+  "verdict": "would_recover_first", "refusal": null, "counts": null, "space": null, "missing": [] }
+{ "schema_version": 1,
+  "folder": { "path": "/work/usb", "state": "export", "writer": "rbxport", "this_library": false },
+  "selection": { "playlists": [], "loose": [], "tracks": 0 },
+  "verdict": "would_refuse",
+  "refusal": { "reason": "conflict",
+               "message": "This USB belongs to a different or older unverified master library. Import its contents in rekordbox before changing its ownership." },
+  "counts": null, "space": null, "missing": [] }
+```
+
+(The second and third are shortened: a `would_recover_first` gives the
+selection and the missing tracks, and a `conflict` the selection.)

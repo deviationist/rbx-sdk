@@ -1,6 +1,6 @@
 export GIT_TERMINAL_PROMPT=0
 
-.PHONY: check test test-scripts public-check fmt helper \
+.PHONY: check test test-usb test-scripts public-check fmt helper \
         golden-corpus golden-baseline golden-compare golden-reference golden-agree \
         mirror-sync canary bump release-tag bump-consumers
 
@@ -32,9 +32,24 @@ check:
 		--test library_share_check --test library_artwork \
 		--test library_cues --test edit_cue --test edit_cue_no_events \
 		--test write_checks --test write_checks_apps
+	$(MAKE) test-usb
 	RBXPORT_TEST=1 cargo test --locked -p rbx-addtrack
 	$(MAKE) test-scripts
 	$(MAKE) public-check
+
+# The USB export tests run upstream's export, which copies the DJ's
+# settings from this machine's rekordbox settings folder: HOME and
+# XDG_CONFIG_HOME point at a new empty folder (removed after), so there is
+# none. Cargo's and rustup's own homes stay where they are. The USB tests
+# run only with RBX_SDK_USB_TESTS=1, which only this target sets: the other
+# test lines skip them, so they never run with the real HOME.
+test-usb:
+	@empty="$$(mktemp -d)" && [ -d "$$empty" ] || exit 1; \
+	CARGO_HOME="$${CARGO_HOME:-$$HOME/.cargo}" RUSTUP_HOME="$${RUSTUP_HOME:-$$HOME/.rustup}" \
+	HOME="$$empty" XDG_CONFIG_HOME="$$empty/.config" RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 \
+	cargo test --locked -p rbx-sdk --features rbx-sdk/rekordbox,rbx-sdk/test-support \
+		--test usb_selection --test usb_preview --test usb_preview_no_events --test schema_usb; \
+	status=$$?; rmdir "$$empty"; exit $$status
 
 test:
 	cargo test --locked -p rbx-sdk --no-default-features

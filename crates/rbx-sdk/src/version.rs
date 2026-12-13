@@ -24,3 +24,8 @@ pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
 /// `delete_tracks` and the read-back, feature `rekordbox`; the edits
 /// themselves need `write`).
 pub const EDIT_SCHEMA_VERSION: u32 = 1;
+
+/// The JSON schema version of the USB surface (`usb`, feature `rekordbox`:
+/// the export request and its preview). An export is not a library edit:
+/// it has its own version.
+pub const USB_SCHEMA_VERSION: u32 = 1;

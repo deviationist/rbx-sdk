@@ -13,8 +13,13 @@ version = "0.13.0"
 rbl-analysis = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 rbl-anlz = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 rbl-audio = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-core = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 rbl-db = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-devices = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-export = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 rbl-index = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-onelibrary = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
+rbl-pdb = { git = "https://github.com/chrisle/rbxport.git", tag = "v1.11.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -39,6 +39,11 @@
 //! So do the My Tag edit of one track (`edit_my_tags`), Reload Tag of
 //! one track (`reload_tags`) and the cue edit (`edit_cue`: one change to a
 //! track's hot cues and memory cues, addressed by the track or the cue).
+//!
+//! The `usb` module (feature `rekordbox`) is USB export to a folder: the
+//! app's export selection for playlist and track ids (`ExportRequest`),
+//! and its preview (`LibraryCopy::preview_export`), a read that writes
+//! nothing (`docs/usb-export.md`).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
@@ -60,6 +65,8 @@ mod sha256;
 pub mod tags;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+#[cfg(feature = "rekordbox")]
+pub mod usb;
 mod version;
 
 pub use access::AccessMode;
@@ -137,7 +144,13 @@ pub use tags::{
 };
 #[cfg(feature = "write")]
 pub use tags::{swap_key, write_key};
+#[cfg(feature = "rekordbox")]
+pub use usb::{
+    ExportMode, ExportPreview, ExportRefusal, ExportRefusalReason, ExportRequest, FolderState,
+    FolderWriter, MissingAudio, MissingPlaylist, PreviewCounts, PreviewFolder, PreviewSelection,
+    PreviewSpace, PreviewVerdict, SelectedPlaylist, SelectedTrack, SelectionOrigin,
+};
 pub use version::{
     EDIT_SCHEMA_VERSION, LIBRARY_SCHEMA_VERSION, SCHEMA_VERSION, SDK_VERSION, TAGS_SCHEMA_VERSION,
-    UPSTREAM_TAG,
+    UPSTREAM_TAG, USB_SCHEMA_VERSION,
 };
