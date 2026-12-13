@@ -11,7 +11,9 @@ says so. Cycle 4 is export to a folder (E1), for SDK `0.14.0` and rb-cli
 decided; each place a decision settles is marked with its number.
 Decision 6 was corrected on 2026-12-12 (*Decisions recorded*): missing
 audio is skipped and reported, as the app's Export Playlist and Track do,
-with no refusal and no `skip_missing` option.
+with no refusal and no `skip_missing` option. Decision 11 of cycle 4 was
+taken on 2026-12-13, a marked departure (stricter): `/`, the user's home
+folder and the top-level system folders are refused as `target_unsafe`.
 
 Upstream is read at the pinned tag, `v1.11.0`; every upstream `file:line`
 below is there. `lib.rs` alone means `crates/rbl-export/src/lib.rs`, and
@@ -472,9 +474,10 @@ cycle: **follow rbxport's app as closely as possible; any departure is the
 operator's explicit choice, marked.** Decisions 2 to 10 were put with
 each option that departs from the app marked, each recommending the
 mirror; the operator took every one as recommended (*Decisions recorded*,
-*Operator, cycle 4*). Two marked departures stand: decision 11 of
-`more-edits.md` carried into decision 6, and the per-call preparation
-cache of decision 8.
+*Operator, cycle 4*). Three marked departures stand: decision 11 of
+`more-edits.md` carried into decision 6, the per-call preparation
+cache of decision 8, and decision 11 of cycle 4 (the root, the home
+folder and the top-level system folders refused; 2026-12-13).
 
 What is new: the first SDK write whose target is not a copy of a
 `master.db` but a folder that may be, or become, a stick a player reads,
@@ -802,7 +805,16 @@ follows*, for a folder:
    (decision 11 carried over) never reaches `export_cancellable` with that
    path, which upstream would read from the working directory; how the
    write keeps it from upstream (left out and reported skipped, or handed
-   over unreadable) is S17's to choose and to pin with a test.
+   over unreadable) is S17's to choose and to pin with a test. **S17
+   chose: handed over unreadable**, as
+   `/.rbx-sdk-path-not-absolute-here/<SHA-256 of the stored path>` (a
+   folder checked not to exist before each call; the call's private temp
+   folder otherwise), so upstream treats the track as any missing source,
+   as the app treats a missing file: skipped and reported, or the folder's
+   copy kept with `source-unavailable`. Left out, the track's copy on the
+   folder would have been removed as no longer selected, which the app
+   does not do. The path is the same every call, so the selection stays up
+   to date (`usb-export.md`, *The write*).
 6. **The preview**: `plan::preview` with the write's own options. Its
    conflicts are `refused` with upstream's message, before the crate has
    made a folder or a lock file; its space against the folder's free space
@@ -958,6 +970,7 @@ with the selection, not that a player takes them (*Risks (cycle 4)*, 1).
 | A folder that does not exist | refuses ("That device is no longer connected.") | `not_found` | make it (`create_dir_all`) |
 | A folder that is a link (a link higher up the path is resolved for the library checks) | sends mount points only | `target_unsafe` | follow it |
 | A folder inside the library's folder or the installed library's, or holding either | sends mount points only | `target_unsafe` | write beside the library |
+| `/`, the user's home folder or a top-level system folder (`/usr`, `/etc`, `/var`, `/bin`, `/opt`, `/srv`, `/home`, `/tmp` itself, `/Users`, `/Volumes` itself, `/System`, `/Library` and the like), after `canonicalize`; a folder below one is fine | sends mount points only | `target_unsafe` (decision 11 of cycle 4, a marked departure: stricter) | write `Contents/` and `PIONEER/` there |
 | A track id that is not a live track | sends tracks it shows | `not_found` | — (the app's selection leaves it off without a word) |
 | A history playlist's id | not in the tree it exports from | `not_found` | — |
 | `sync: None`, `cues: None`, `db_id_override`, `my_tag_master_db_id_override`, a `SourceTrack` with `device` or `fallback` filled, `root: Hidden` on a volume that is not HFS+ | never | unreachable: upstream's types are private and the mirror sets each as the app does, pinned by tests | take each |
@@ -1069,7 +1082,7 @@ before it exports.
 | Refusals | each row of *What the SDK refuses first*, each with the folder's listing and the library's SHA-256 unchanged and no folder or lock file made; `folder_busy` with a lease held by the test; `app_running` through the process stand-in; `no_space` with a stand-in for free space; every `conflict` reached through the preview, with nothing made |
 | Another writer | a "rekordbox stick" made as upstream makes one (`rekordbox_stick.rs`: an export, its manifest removed): adopted tracks, its playlists kept, the read-back's kept-playlist check; another library's rbxport export refused; two libraries that disagree refused |
 | Cancel | `cancelled` returning true after the first `copying` event: `cancelled`, no stage left, the folder as before (on a fresh folder, the crate's empty folders and lock file only) |
-| Interrupted | a child process (the test binary run again on one ignored test) aborts in its progress callback at `publishing`: the reads answer `recovery_pending`, the preview `would_recover_first`, the next export `recovered: true` and reads back |
+| Interrupted | a child process (the test binary run again on one ignored test) aborts in its progress callback at `publishing`: the reads answer `recovery_pending`, the preview `would_recover_first`, the next export `recovered: true` and reads back. **As built (S17)**: upstream's journal does not exist yet at the `publishing` event (publication starts after it; `tests/usb_upstream_pins.rs` pins this), so an abort there leaves only the stage, which the next export removes; the journal case aborts at `finalizing`, the first event after the publication is committed. Both are tested; the folder reads come with S18 |
 | Read-back | each check made to fail on purpose (a file changed beside the export between the call and the read-back, through a test hook): `failed`, `read_back` naming it |
 | Upstream pins | the crate takes `cues: None`, `sync: None`, the overrides; it makes folders before its first refusal; it maps a failure to `Cancelled` once the flag is set; `plan::preview` refuses a pending journal with its message; each pinned `Conflict` message. The nightly canary runs them with `write` |
 | JSON | `tests/schema_usb.rs`: `FolderInfo`, `FolderVerify`, `ExportPreview`, every `ExportOutcome` status |
@@ -1198,9 +1211,11 @@ and Track, SYNC later (3); any folder, a mounted stick included, no eject
 (4); another writer's export as the crate takes it (5); the stored path
 (6); the app's default stick settings (7); the app's default formats (8);
 only the rekordbox app refuses, nothing lifts it (9); recovery only
-through an export (10). Two **marked departures** stand: decision 11 of
+through an export (10). Decision 11 was the operator's on 2026-12-13.
+Three **marked departures** stand: decision 11 of
 `more-edits.md` carried into 6 (a stored path not absolute here is
-missing), and the per-call preparation cache of 8.
+missing), the per-call preparation cache of 8, and 11 (the root, the home
+folder and the top-level system folders refused).
 
 ### Slices (cycle 4)
 
@@ -1337,6 +1352,12 @@ cache of 8.
 | 8 | Formats, and upstream's preparation cache | **(a) The app's defaults**: both libraries, analysis, artwork; audio copied as it is; no Maximum CDJ compatibility, no XDJ-R1, no Verify all files. A preparation cache in the call's private temp folder, removed when the call returns: **a marked small departure**, since the app keeps its cache between runs (up to 8 GiB); the stick gets the same bytes. Not taken: (b) with Maximum CDJ compatibility; (c) with XDJ-R1 as well. |
 | 9 | Which programs refuse a write to the folder | **(b) As the app**: only the rekordbox app refuses ("Quit rekordbox before syncing this USB."), checked at the start and again before the call, and nothing lifts it; rb's `usb export` takes no `--force`. Not taken: (a) the SDK's tier 2 with its override (a departure: stricter, and an override the app lacks); (c) (b) with an override (a departure). |
 | 10 | Recovering an interrupted export | **(a) As the app**: only an export recovers; the reads, the dry run and read-only mode report a pending journal and stop. Not taken: (b) a call of its own and `rb usb recover` (a departure). |
+
+### Operator, cycle 4 (2026-12-13)
+
+| # | Question | Decision |
+|---|---|---|
+| 11 | Folders an export must never be given | **A marked departure, stricter than the app**: refuse as `target_unsafe` a target that is `/`, the user's home folder, or a top-level system folder (`/usr`, `/etc`, `/var`, `/bin`, `/opt`, `/srv`, `/home`, `/tmp` itself, `/Users`, `/Volumes` itself, `/System`, `/Library` and the like), compared after `canonicalize`. Any folder below them (a stick's mount under `/media/...` or `/Volumes/<name>`, a test folder under `/tmp/...`) is fine. The app is given only the mount points it lists, so it never meets such a folder; the SDK takes any folder (decision 4), where an export would write `Contents/`, `PIONEER/` and its lock file at the top. Applied by the folder check the preview and the write share (`usb/folder.rs`, `system_folder`), tested on the paths alone (no test points an export at a system folder) and through the write on the home folder (an empty temp folder under `make test-usb`). |
 
 ## Not covered
 
