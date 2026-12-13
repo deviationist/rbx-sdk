@@ -4,7 +4,7 @@ A headless Rust library built on the Rekordbox library crates (`rbl-*`) of
 [rbxport](https://github.com/chrisle/rbxport). It uses those crates as they
 are, pinned to one upstream release, and changes no upstream code.
 
-Status: `0.13.0`. Phase 1 (analysis, compute only), the read side of phase 2
+Status: `0.14.0`. Phase 1 (analysis, compute only), the read side of phase 2
 (tag reads and library reads, feature `rekordbox`), path mapping and read-only
 mode are built. **Read-only is the default**: a normal build has no write API
 at all (the `write` feature is off), and with it every write entry point
@@ -71,6 +71,13 @@ Loop on or off and deletes a cue, each under the rules rbxport's app keeps
 (the 20 ms match and the ten memory entries, the picker's sixteen colours)
 and checked first by `LibraryCopy::check_cue_change`, so a dry run gives the
 edit's own answer (`docs/library-edits.md`, *Cues*).
+Since `0.14.0` the SDK exports to a USB stick or a folder, as rbxport's
+Export Playlist, Folder and Track do (`export_to_folder`, feature `write`):
+the selection built as the app builds it, a dry run (`preview_export`) that
+writes nothing, progress and a cancel, missing audio skipped and reported,
+and every export read back with upstream's own readers; the source library
+is only read. A folder can be read and verified without writing
+(`read_folder`, `verify_folder`) (`docs/usb-export.md`).
 
 ## Scope, in order
 

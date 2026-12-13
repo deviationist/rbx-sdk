@@ -49,6 +49,21 @@ jobs:
         --test edit_add
         --test edit_artwork
         --test edit_reload
+      # The USB export tests, built with the environment as it is and run
+      # with HOME and XDG_CONFIG_HOME empty (the export reads this machine's
+      # rekordbox settings), as `make test-usb` does; *_no_events are
+      # inotify, so left out. usb_export holds the FAT32 and HFS+ disk-image
+      # test, which runs on macOS only.
+      USB_TESTS: >-
+        -p rbx-sdk
+        --features rbx-sdk/rekordbox,rbx-sdk/test-support,rbx-sdk/write
+        --test usb_selection
+        --test usb_preview
+        --test schema_usb
+        --test usb_export
+        --test usb_export_refusals
+        --test usb_upstream_pins
+        --test usb_reads
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -104,6 +119,8 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # TESTS is a list of arguments
           cargo test --locked $TESTS --no-run
+          # shellcheck disable=SC2086 # USB_TESTS is a list of arguments
+          cargo test --locked $USB_TESTS --no-run
 
       # Saved after the build and before the run, also when the build
       # failed, so a failing test (or a macOS compile error in the SDK's own
@@ -122,3 +139,14 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # TESTS is a list of arguments
           cargo test --locked $TESTS --no-fail-fast
+
+      - name: Run the USB export tests, with an empty home
+        run: |
+          real="$HOME"
+          empty="$(mktemp -d)"
+          # shellcheck disable=SC2086 # USB_TESTS is a list of arguments
+          HOME="$empty" XDG_CONFIG_HOME="$empty/.config" \
+            CARGO_HOME="${CARGO_HOME:-$real/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$real/.rustup}" \
+            RBXPORT_TEST=1 RBX_SDK_USB_TESTS=1 \
+            cargo test --locked $USB_TESTS --no-fail-fast
+          test -z "$(ls -A "$empty")" || { echo "the empty home was written: $(ls -A "$empty")"; exit 1; }
