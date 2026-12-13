@@ -1,5 +1,6 @@
 //! USB export to a folder (feature `rekordbox`): the app's export
-//! selection, mirrored, and upstream's preview of it.
+//! selection, mirrored, upstream's preview of it, and the write
+//! (`export_to_folder`, feature `write`).
 //!
 //! rbxport's export crate (`rbl-export`) writes a player library to a
 //! folder from built tracks and playlists; its app builds them from the
@@ -18,16 +19,34 @@
 //! remove, and the space it needs. It writes nothing and never recovers an
 //! interrupted export.
 //!
+//! `export_to_folder` (feature `write`, `export`) is the write: the same
+//! steps as the preview, recovery of an interrupted export first, then
+//! upstream's export (`rbl_export::export_cancellable`) with the app's
+//! options, and a read-back (`readback`) of the folder, the databases and
+//! the sources. `export` is the only file that calls upstream's export
+//! writes.
+//!
 //! The rules are `docs/usb-export.md`; the JSON shape is
 //! `docs/json-shape.md` (*USB*), with its own version,
 //! [`USB_SCHEMA_VERSION`](crate::USB_SCHEMA_VERSION).
 
+#[cfg(feature = "write")]
+mod export;
 pub(crate) mod folder;
 mod model;
 pub(crate) mod options;
 pub(crate) mod preview;
+#[cfg(feature = "write")]
+pub(crate) mod readback;
 pub(crate) mod selection;
 
+#[cfg(feature = "write")]
+pub use export::export_to_folder;
+pub use model::{
+    ChangeState, CheckState, ExportCancelled, ExportFailed, ExportOutcome, ExportProgress,
+    ExportRefused, ExportToFolderOptions, ExportWarning, ExportedToFolder, FolderChanges,
+    LeftoverState, ReadBack, ReadBackCheck, ReadBackProblem, SkippedTrack,
+};
 pub use model::{
     ExportMode, ExportPreview, ExportRefusal, ExportRefusalReason, ExportRequest, FolderState,
     FolderWriter, MissingAudio, MissingPlaylist, PreviewCounts, PreviewFolder, PreviewSelection,

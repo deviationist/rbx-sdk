@@ -1748,6 +1748,31 @@ rbx_sdk::tags::swap_key(p, None, None, &o)
 write_key (p, "8A", &o)
 swap_key::<&str>(p, None, None, &o)
 include!("w.rs")
+rbl_export::export_cancellable(d, t, p, m, &o, &mut f, &c)
+rbl_export::export(d, t, p)
+rbl_export :: recover(d)
+rbl_export::verify(d)
+rbl_export::add_in_place_to_playlist(d, t)
+rbl_export::create_library(d)
+rbl_export::copy_my_settings(d, s)
+rbl_export::device_library::apply(d, f, &e)
+device_library::write_grid(d, f, &g)
+rbl_devices::eject::eject(p)
+rbl_devices::format::format(p, l)
+rbl_devices::settings::write(p, &s)
+rbl_devices::settings::edit(p, f)
+rbl_export::sync_record::write(d, &r)
+manifest.save(d)
+rbl_export::Manifest::save_at(d, p)
+cache.prune(8)
+cache.invalidate(p)
+cache.with_converted(p, f, &mut g, &c)
+rbl_export::cache::PreparationCache::original(&c, p)
+rbl_export::device_library::grid_write_lease(d)
+rbl_core::durable::read_lock(d)
+rbl_core::durable::Publication::new(d, n)
+rbl_core::durable::persist_new(a, b)
+rbl_core::durable::remove_tree(p)
 EOF
 
   # Aliases and re-exports of flagged items.
@@ -1781,12 +1806,25 @@ use rbl_db::key_tag::{self, *};
 use rbl_db::key_tag as k;
 use std::fs::{write, rename};
 use std::fs::copy;
+use rbl_export::{recover, Manifest};
+use rbl_export::*;
+use rbl_export as e;
+use rbl_devices::settings::{write, DevSetting};
+use rbl_devices::*;
+use rbl_core::durable::{Publication, VolumeIdentity};
+use rbl_core::durable::*;
+use rbl_core::durable as d;
 EOF
 
   # OpenMode::ReadOnly and an ordinary alias are fine.
   lib 'use rbl_index::SortColumn as C; use std::fmt::Write as _; pub fn r() { let _ = OpenMode::ReadOnly; let mut v = vec![1]; v.truncate(0); }'
   ws >/dev/null; rc=$?
   eq "$rc" 0 "ReadOnly, harmless aliases and Vec::truncate pass"
+
+  # Upstream's export reads are not writes.
+  lib 'use rbl_export::{Manifest, ExportRoot}; use rbl_devices::settings::{DevSetting, KeyDisplay}; pub fn r(d: &std::path::Path) { let _ = rbl_export::verify_databases(d); let _ = rbl_export::recovery_pending(d); let _ = rbl_export::export_root_name_with(d, None); let _ = rbl_export::plan::preview; let _ = rbl_export::verification_failure; let _ = rbl_devices::list(); let _ = rbl_core::durable::try_read_lease(d); let _ = rbl_core::durable::VolumeIdentity::capture(d); let _ = rbl_export::sync_record::read(d); }'
+  ws >/dev/null; rc=$?
+  eq "$rc" 0 "upstream's export reads pass"
 
   # Upstream's key-tag reader is not a write.
   lib 'use rbl_db::key_tag::{self, read_key, KeySwap, KeyTagError}; pub fn r(p: &std::path::Path) { let _ = key_tag::read_key(p); let _ = read_key(p); }'

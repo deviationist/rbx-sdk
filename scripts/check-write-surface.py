@@ -38,6 +38,18 @@ import os
 import re
 import sys
 
+# Upstream's export calls that write (`rbl_export::<name>`), for the
+# `upstream_export` rule: `export*` but the root-name reads, `recover`,
+# `verify` (it recovers first), the in-place adds, `create_library*`,
+# `copy_my_settings`.
+EXPORT_WRITES = (
+    r"(?:export(?!_root)\w*|recover|verify|add_in_place_to_playlist\w*|create_library\w*"
+    r"|copy_my_settings)\b"
+)
+
+# `rbl_core::durable`'s writes export uses, for `upstream_export`.
+DURABLE_WRITES = r"(?:read_lock|Publication|persist_new|remove_tree)\b"
+
 # rule id -> regex over code with comments and strings blanked.
 CALL = r"(?:\s*::\s*<[^;{}]*?>)?\s*\("  # optional turbofish, then the call
 RULES = {
@@ -69,6 +81,31 @@ RULES = {
     # A call of a key write by any path (the SDK's own, or upstream's
     # imported bare); a `fn` definition of that name is not a call.
     "key_write": r"\b(?:write_key|swap_key)" + CALL,
+    # Upstream's export writes, which write to a folder (a USB stick): the
+    # export pipeline, recovery (and `verify`, which recovers first), the
+    # in-place playlist adds, a new device library, the My Settings copy, a
+    # stick's own playlists and grids, its grid write lease, the sync
+    # record's and the manifest's writes, the preparation cache's writes;
+    # the device crate's eject, format and settings writes; and the durable
+    # writes of `rbl_core` export uses (its write lock, the publication,
+    # `persist_new`, `remove_tree`). By path or imported (a glob included).
+    # The reads beside them (`export_root*`, `verify_databases`,
+    # `recovery_pending`, `rbl_devices::list`, `try_read_lease`,
+    # `read_lease`, `VolumeIdentity`) are not matched.
+    "upstream_export": (
+        r"\brbl_export\s*::\s*(?:" + EXPORT_WRITES + r"|\{[^}]*\b(?:" + EXPORT_WRITES
+        + r")[^}]*\}|\*)"
+        r"|\bdevice_library\s*::\s*(?:apply|write_grid|grid_write_lease)\b"
+        r"|\bsync_record\s*::\s*(?:write\b|\{[^}]*\bwrite\b|\*)"
+        r"|\bManifest\s*::\s*save(?:_at)?\b|\.\s*save(?:_at)?\s*\("
+        r"|\bPreparationCache\s*::\s*(?:prune|invalidate|original|with_converted)\b"
+        r"|\.\s*(?:prune|invalidate|with_converted)\s*\("
+        r"|\bdurable\s*::\s*(?:" + DURABLE_WRITES + r"|\{[^}]*\b(?:" + DURABLE_WRITES
+        + r")[^}]*\}|\*)"
+        r"|\brbl_devices\s*::\s*(?:(?:eject|format)\b|\*)"
+        r"|\brbl_devices\s*::\s*settings\s*::\s*(?:(?:write|write_changes|edit|recover)\b"
+        r"|\{[^}]*\b(?:write|write_changes|edit|recover)\b|\*)"
+    ),
     "include": r"\binclude!\s*\(",
     # Statement rules (over whole `use` items); see use_findings().
     "alias": "",
@@ -80,7 +117,7 @@ FN_BEFORE = re.compile(r"\bfn\s+$")
 USE_STMT = re.compile(r"\buse\s[^;]*;")
 ALIAS_WATCH = re.compile(
     r"\b(?:fs|File|OpenOptions|Writer|OpenMode|ReadWrite|tempfile|rustix|libc|rusqlite|"
-    r"key_tag|write_key|swap_key|"
+    r"key_tag|write_key|swap_key|rbl_export|rbl_devices|device_library|durable|"
     r"remove_\w+|rename\w*|create_dir\w*|copy|write|set_\w+|hard_link|symlink\w*|"
     r"unlink\w*|chmod\w*|fchmod\w*|ftruncate|truncate|persist\w*|\w*xattr)\b"
 )

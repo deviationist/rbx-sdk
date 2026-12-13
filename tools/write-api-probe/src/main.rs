@@ -16,6 +16,7 @@ mod probe {
     use rbx_sdk::edit_my_tags;
     use rbx_sdk::edit_playlist;
     use rbx_sdk::edit_track;
+    use rbx_sdk::export_to_folder;
     use rbx_sdk::reload_tags;
     use rbx_sdk::swap_key;
     use rbx_sdk::write_key;
@@ -48,5 +49,16 @@ mod probe {
         let cue = rbx_sdk::CueChange::Delete { cue: "1".into() };
         let cue_options = rbx_sdk::EditCueOptions::default();
         let _ = rbx_sdk::edit_cue(master, &cue, &cue_options);
+        let request = rbx_sdk::ExportRequest::add(vec!["1".to_string()], Vec::new());
+        let export_options = rbx_sdk::ExportToFolderOptions::default();
+        let folder = std::path::Path::new("usb");
+        let _ = rbx_sdk::export_to_folder(
+            master,
+            folder,
+            &request,
+            &export_options,
+            &mut |_| {},
+            &|| false,
+        );
     }
 }

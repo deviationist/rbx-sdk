@@ -9,7 +9,7 @@ schema version and its own fixture:
 | Tags (feature `rekordbox`; the key writes need `write`) | `TAGS_SCHEMA_VERSION` (2) | `src/tags/model.rs` | `tests/fixtures/schema-tags-v2.json` |
 | Library (feature `rekordbox`) | `LIBRARY_SCHEMA_VERSION` (1) | `src/library/model.rs` | `tests/fixtures/schema-library-v1.json` |
 | Edits (feature `rekordbox`; the edits themselves need `write`) | `EDIT_SCHEMA_VERSION` (1) | `src/library/edit/model.rs`, `LibraryPathFor` in `src/path_map.rs`, `PlaylistRef` in `src/library/model.rs` (a deleted track's playlists, the library reads' shape) | `tests/fixtures/schema-edit-v1.json` |
-| USB (feature `rekordbox`) | `USB_SCHEMA_VERSION` (1) | `src/usb/model.rs` | `tests/fixtures/schema-usb-v1.json` |
+| USB (feature `rekordbox`; the export itself needs `write`) | `USB_SCHEMA_VERSION` (1) | `src/usb/model.rs` | `tests/fixtures/schema-usb-v1.json` |
 
 Field names are `snake_case`. No upstream type appears in the shape. Times are
 milliseconds (analysis) or whole seconds (`duration_sec`, tags and library). A
@@ -204,7 +204,9 @@ types and values, so additive, and the edit version stays 1.
 The USB surface (*USB*) came with version 1: an export is not a library
 edit, so it has its own constant, `USB_SCHEMA_VERSION`, and its own
 fixture (`tests/fixtures/schema-usb-v1.json`); the other surfaces'
-versions stay.
+versions stay. It then gained the export's outcome and progress
+(`export_to_folder`, *Export outcome*, *Export progress*): new types, so
+additive, and the USB version stays 1.
 
 ## Tags
 
@@ -1081,3 +1083,78 @@ upstream's own.
 
 (The second and third are shortened: a `would_recover_first` gives the
 selection and the missing tracks, and a `conflict` the selection.)
+
+### Export outcome
+
+One per `export_to_folder` call (feature `write`; the types need
+`rekordbox` only). The `status` field tells the four apart.
+
+| `status` | Fields |
+|---|---|
+| `exported` | `schema_version`, `folder` (as given), `mode` (`add`), `recovered` (an interrupted export's journal was finished or rolled back first), `up_to_date` (nothing written: upstream's own check), `tracks`, `playlists` (what the folder's libraries hold now), `tracks_added`, `tracks_updated`, `reused`, `in_place` (of `reused`: library files already on the folder), `removed`, `playlists_added`, `playlists_removed`, `bytes_copied`, `analysis_files`, `artwork_files` (integers), `skipped`, `failed_tracks`, `warnings`, `read_back`, `elapsed_ms` |
+| `refused` | `schema_version`, `folder`, `reason`, `message`, `recovered` |
+| `cancelled` | `schema_version`, `folder`, `recovered`, `recovery_pending` (the folder holds an interrupted export's journal), `folder_changed` (`{ added, changed, removed }`: paths relative to the folder, `/`-separated, of what differs from how the call found it) |
+| `failed` | `schema_version`, `folder`, `error` (`{ kind, message }`), `folder_changed` (a bool: the folder may differ from how the call found it), `recovery_pending`, `previous_restored` (upstream's check failed after publication and the previous generation is back), `read_back` (the read-back's findings when it is the read-back that failed, else `null`) |
+
+`skipped`: each `{ id, title, path, local_path }`: a selected track whose
+audio was not there to read, left out of the folder and its playlists;
+`id` and `path` (the stored path) `null` when upstream skipped a track the
+selection did not list as missing; `local_path` the path map's for `path`,
+`null` without a pair. `failed_tracks`: upstream's `"title: reason"`
+strings. `warnings`: each `{ track_id, title, reason, detail }`, upstream's
+(`reason` as upstream spells it: `source-unavailable`, `update-failed`, ...;
+`detail` a string or `null`).
+
+`read_back`: `{ databases, selection, kept_playlists, other_files,
+leftovers, source, problems }`. `databases` and `selection` are `ok` or
+`mismatch`; `other_files` and `source` are `unchanged` or `changed`;
+`leftovers` is `none` or `found`; `kept_playlists` an integer; `problems`
+each `{ check, detail }`, `check` one of `databases`, `selection`,
+`kept_playlists`, `other_files`, `leftovers`, `source` (the set may grow),
+empty when every check passed. A `kept_playlists` problem makes
+`selection` `mismatch`.
+
+`refused.reason` is one of the preview's reasons (*Export preview*):
+`read_only_mode`, `app_running`, `not_found`, `target_unsafe`,
+`folder_busy`, `nothing_to_export`, `no_space`, `conflict`. `failed.error.kind`:
+`not_found` (the folder went away, or could not be found again), `unreadable`
+(an I/O error: a full folder, a drive that failed a read or write, a file
+that could not be read), `refused` (a conflict upstream's export raised that
+the preview did not show, its message upstream's), `internal` (not
+verified, a panic, the read-back, any other upstream failure).
+
+```json
+{ "status": "exported", "schema_version": 1, "folder": "/work/usb", "mode": "add",
+  "recovered": false, "up_to_date": false, "tracks": 37, "playlists": 3,
+  "tracks_added": 12, "tracks_updated": 0, "reused": 25, "in_place": 0, "removed": 2,
+  "playlists_added": 1, "playlists_removed": 0, "bytes_copied": 1203391744,
+  "analysis_files": 36, "artwork_files": 8,
+  "skipped": [ { "id": "10011", "title": "Windows Track", "path": "C:\\Music\\Juliet\\windows-track.wav",
+                 "local_path": "/srv/music/Juliet/windows-track.wav" } ],
+  "failed_tracks": [], "warnings": [],
+  "read_back": { "databases": "ok", "selection": "ok", "kept_playlists": 1, "other_files": "unchanged",
+                 "leftovers": "none", "source": "unchanged", "problems": [] },
+  "elapsed_ms": 161250 }
+{ "status": "refused", "schema_version": 1, "folder": "/work/usb", "reason": "app_running",
+  "message": "Quit rekordbox before syncing this USB.", "recovered": false }
+{ "status": "cancelled", "schema_version": 1, "folder": "/work/usb", "recovered": false,
+  "recovery_pending": false,
+  "folder_changed": { "added": [".rbxport-write.lock", "Contents", "PIONEER", "PIONEER/USBANLZ", "PIONEER/rekordbox"],
+                      "changed": [], "removed": [] } }
+{ "status": "failed", "schema_version": 1, "folder": "/work/usb",
+  "error": { "kind": "not_found", "message": "The USB was disconnected during the sync. Plug it back in and sync again; the sync picks up from there. (No such file or directory (os error 2))" },
+  "folder_changed": true, "recovery_pending": true, "previous_restored": false, "read_back": null }
+```
+
+### Export progress
+
+`ExportProgress`, given to the export's progress callback (not part of an
+outcome; serialisable for a caller that streams it): `{ stage, can_cancel,
+done, total, unit, bytes_done, bytes_total, tracks_done, tracks_total,
+copied, reused, title }`. `stage` is a string: the SDK's `recovering`,
+`selecting`, `previewing` and `reading_back`, and upstream's as it names
+them (`planning`, `checking`, `copying`, `database`, `verifying`,
+`publishing`, `finalizing`; the set may grow with upstream). `can_cancel`
+is the app's rule (`usb-export.md`, *Progress and cancel*). `unit` is
+`tracks` or `bytes` (empty for the SDK's stages); the counts are integers,
+`title` the track just dealt with or empty.

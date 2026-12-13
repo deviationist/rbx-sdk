@@ -171,6 +171,25 @@ edit's own answer (`docs/library-edits.md`, *Cues*).
    `delete`, `edit.sh` and `delete.sh`, and an end-to-end flow on a
    populated fixture base (add, analyse, edit, delete). See
    `docs/library-edits.md`.
+5. **USB export to a folder**: what rbxport's app writes to a stick (the
+   audio under `Contents/`, the analysis files and artwork, `export.pdb`,
+   `exportExt.pdb` and `exportLibrary.db`), through upstream's own export
+   pipeline, from playlist, folder and track ids. The selection is the
+   app's, restated from its code (Export Playlist, Export Folder, Export
+   Track: the playlists the folder holds from this library exported again,
+   and what is asked added). `LibraryCopy::preview_export` is the dry run, a
+   read: the selection, what would be copied, kept, removed and missing,
+   the space, and whether it would refuse. `export_to_folder` (feature
+   `write`) is the export: read-only mode, rekordbox not running (nothing
+   lifts it), the folder's checks (not a link and holding none, not `/` or
+   a folder directly under it, not the home folder or above it, not beside
+   the library), the folder's lock
+   not held, an interrupted export recovered first, then upstream's preview
+   (its refusals before anything is made), upstream's export with the app's
+   options, with progress and a cancel, and a read-back of the databases,
+   the selection, the folder's other files and playlists, and the source
+   library and audio, which are only read. Missing audio is skipped and
+   reported, as the app does. See `docs/usb-export.md`.
 
 This repo is the library only. Anything that uses it (a CLI, a service, an
 integration in another app) lives in its own repo and depends on this one as

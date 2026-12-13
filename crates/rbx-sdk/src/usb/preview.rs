@@ -169,8 +169,20 @@ impl LibraryCopy {
         folder: &Path,
         request: &ExportRequest,
     ) -> Result<ExportPreview, LibraryError> {
-        guard("previewing the export", || preview(self, folder, request))?
+        guard("previewing the export", || {
+            preview(self, folder, request).map(|(preview, _)| preview)
+        })?
     }
+}
+
+/// What the write takes from its preview besides the verdict: the inputs
+/// upstream's preview estimated (the selection and the settings), and the
+/// folder's shared lease, still held (`None` when the folder had no lock
+/// file). Given only with `would_export` and `up_to_date`.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) struct Prepared {
+    pub inputs: Inputs,
+    pub lease: Option<std::fs::File>,
 }
 
 fn empty_preview(folder: &Path) -> ExportPreview {
@@ -199,27 +211,30 @@ fn with_refusal(mut out: ExportPreview, refusal: ExportRefusal) -> ExportPreview
 
 /// The preview, in the order the write takes its steps
 /// (`docs/plans/usb-export.md`, *The write*, steps 2 to 6).
-fn preview(
+///
+/// The write calls it after its own steps 1 to 5 and keeps the [`Prepared`]
+/// inputs and lease it gives with `would_export` and `up_to_date`.
+pub(crate) fn preview(
     copy: &LibraryCopy,
     folder: &Path,
     request: &ExportRequest,
-) -> Result<ExportPreview, LibraryError> {
+) -> Result<(ExportPreview, Option<Prepared>), LibraryError> {
     let out = empty_preview(folder);
     // Step 2: the folder, before anything in it is read.
     if let Err(refusal) = folder::check(folder, &copy.source_path)? {
-        return Ok(with_refusal(out, refusal));
+        return Ok((with_refusal(out, refusal), None));
     }
     // Step 3: the arguments that need no library.
     if let Err(refusal) = check_request(request) {
-        return Ok(with_refusal(out, refusal));
+        return Ok((with_refusal(out, refusal), None));
     }
     // Step 4: the folder's lock, without waiting, held to the end.
     let mut out = out;
-    let _lease = match folder::lease(folder)? {
+    let lease = match folder::lease(folder)? {
         Ok(lease) => lease,
         Err(refusal) => {
             out.folder.state = Some(super::model::FolderState::Busy);
-            return Ok(with_refusal(out, refusal));
+            return Ok((with_refusal(out, refusal), None));
         }
     };
     let share = folder_of(&copy.source_path).join("share");
@@ -241,24 +256,27 @@ fn preview(
     // Step 5: the ids in the library, then the selection and its missing
     // audio.
     if let Err(refusal) = check_ids(&source, request) {
-        return Ok(with_refusal(out, refusal));
+        return Ok((with_refusal(out, refusal), None));
     }
     let built = build_selection(&source, folder, request)?;
     out.selection = view(&built, request, None);
     out.missing = missing(copy, &built);
     if pending {
         out.verdict = PreviewVerdict::WouldRecoverFirst;
-        return Ok(out);
+        return Ok((out, None));
     }
     // Step 6: upstream's preview, with the write's options.
     let root_name = match rbl_export::export_root_name_with(folder, None) {
         Ok(name) => name,
-        Err(e) => return Ok(with_refusal(out, export_refusal(e)?)),
+        Err(e) => return Ok((with_refusal(out, export_refusal(e)?), None)),
     };
-    let inputs = Inputs {
+    let mut inputs = Inputs {
         settings: Settings::for_folder(folder, root_name),
         selection: built,
     };
+    // As the write hands it: a path that is not absolute here never
+    // reaches upstream, so its estimate never stats the working directory.
+    selection::keep_from_upstream(&mut inputs.selection.tracks, copy.private_dir());
     let options = inputs.settings.options(&inputs.selection);
     let plan = match rbl_export::plan::preview(
         folder,
@@ -268,10 +286,16 @@ fn preview(
         &options,
     ) {
         Ok(plan) => plan,
-        Err(e) => return Ok(with_refusal(out, export_refusal(e)?)),
+        Err(e) => return Ok((with_refusal(out, export_refusal(e)?), None)),
     };
     out.selection = view(&inputs.selection, request, Some(&plan.playlists));
-    Ok(estimated(out, &plan, folder))
+    let out = estimated(out, &plan, folder);
+    let prepared = matches!(
+        out.verdict,
+        PreviewVerdict::WouldExport | PreviewVerdict::UpToDate
+    )
+    .then_some(Prepared { inputs, lease });
+    Ok((out, prepared))
 }
 
 /// Step 7's answer and step 8: upstream's counts and space, the folder's

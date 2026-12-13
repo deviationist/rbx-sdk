@@ -1,11 +1,18 @@
 //! The USB surface's types (feature `rekordbox`): what an export is asked
-//! for ([`ExportRequest`]) and what its preview says ([`ExportPreview`]).
-//! The JSON shape is `docs/json-shape.md` (*USB*); `schema_version` is
+//! for ([`ExportRequest`]), what its preview says ([`ExportPreview`]), and
+//! what the write (`export_to_folder`, feature `write`) is given
+//! ([`ExportToFolderOptions`]), reports while it runs ([`ExportProgress`])
+//! and did ([`ExportOutcome`]). The JSON shape is `docs/json-shape.md`
+//! (*USB*); `schema_version` is
 //! [`USB_SCHEMA_VERSION`](crate::USB_SCHEMA_VERSION).
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use crate::access::AccessMode;
+use crate::error::ErrorInfo;
+use crate::path_map::PathMap;
 
 /// What to export to a folder: the app's Export Playlist, Export Folder and
 /// Export Track (`docs/usb-export.md`, *Selection*).
@@ -289,7 +296,8 @@ pub struct ExportRefusal {
 
 /// Why an export is declined. Stable: it is in the JSON. The preview gives
 /// `not_found`, `target_unsafe`, `nothing_to_export`, `folder_busy`,
-/// `no_space` and `conflict`; the write adds the others.
+/// `no_space` and `conflict`; the write adds `read_only_mode` and
+/// `app_running`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -303,8 +311,11 @@ pub enum ExportRefusalReason {
     /// a playlist or folder of the tree (a history's id included), not a
     /// live track.
     NotFound,
-    /// The folder is not one to export to: a symlink, inside the library's
-    /// folder or the installed library's, or holding either.
+    /// The folder is not one to export to: a symlink; `/`, the user's home
+    /// folder or a top-level system folder (`/usr`, `/tmp` itself,
+    /// `/Volumes` itself and the like); inside the library's folder or the
+    /// installed library's, or holding either. The write also gives it for
+    /// the installed library given as the source.
     TargetUnsafe,
     /// Another program holds the folder's write lock.
     FolderBusy,
@@ -415,4 +426,323 @@ pub struct MissingPlaylist {
     pub id: String,
     /// The names from the top of the tree down to it, joined with ` / `.
     pub path: String,
+}
+
+/// How `export_to_folder` runs (feature `write`). Start from [`Default`]
+/// and set what differs.
+///
+/// There is no override of the program check: rekordbox (the app) running
+/// refuses the export, and nothing lifts it, as in rbxport's app
+/// (decision 9 of `docs/plans/usb-export.md`).
+#[derive(Clone, Default, PartialEq)]
+pub struct ExportToFolderOptions {
+    /// `ReadOnly` (the default) refuses the call before anything is looked
+    /// at, the folder and the library included (`docs/access.md`).
+    pub access: AccessMode,
+    /// The database passphrase. `None` is rekordbox's own.
+    pub passphrase: Option<String>,
+    /// The library-path to local-path map, only to name each skipped
+    /// track's `local_path`: the export never reads from it (decision 6).
+    pub path_map: Option<PathMap>,
+}
+
+/// `Debug` never prints the passphrase.
+impl fmt::Debug for ExportToFolderOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExportToFolderOptions")
+            .field("access", &self.access)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .field("path_map", &self.path_map)
+            .finish()
+    }
+}
+
+/// Where an export has got to: upstream's progress event
+/// (`rbl_export::ExportProgress`), every one passed on, unthrottled, on the
+/// calling thread, and the SDK's own stages around it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ExportProgress {
+    /// The stage. The SDK's before upstream's export runs: `recovering` (an
+    /// interrupted export's journal is finished or rolled back),
+    /// `selecting`, `previewing`. Upstream's, as it names them: `planning`,
+    /// `checking`, `copying`, `database`, `verifying`, `publishing`,
+    /// `finalizing` (the set may grow with upstream). The SDK's after it:
+    /// `reading_back`.
+    pub stage: String,
+    /// Whether a cancel now still leaves the folder as it was: the app's
+    /// rule (`commands.rs:2409`), true up to and through `database`, false
+    /// from `verifying` on, and while recovering and reading back.
+    pub can_cancel: bool,
+    /// Tracks dealt with so far in this stage, and how many there are.
+    pub done: usize,
+    pub total: usize,
+    /// `tracks` or `bytes` (upstream's unit for the event); empty for the
+    /// SDK's own stages.
+    pub unit: String,
+    /// For a per-file event (`unit` `bytes`): the bytes of this file.
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    /// For a per-file event: the tracks before this one, and in the stage.
+    pub tracks_done: usize,
+    pub tracks_total: usize,
+    /// Tracks copied and reused so far.
+    pub copied: usize,
+    pub reused: usize,
+    /// The track just dealt with; empty when the event names none.
+    pub title: String,
+}
+
+/// What one `export_to_folder` call did. The `status` field tells the four
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+// One per call, never held in bulk: `exported` stays unboxed, as its JSON.
+#[allow(clippy::large_enum_variant)]
+pub enum ExportOutcome {
+    /// The selection is on the folder, published and read back (or the
+    /// folder already held it: `up_to_date`).
+    Exported(ExportedToFolder),
+    /// Declined before upstream's export ran: the folder is as it was,
+    /// except that a pending journal may have been finished or rolled back
+    /// first (`recovered`).
+    Refused(ExportRefused),
+    /// Stopped by the caller before publication: the folder keeps its
+    /// previous export.
+    Cancelled(ExportCancelled),
+    /// Something went wrong; `folder_changed` says whether the folder may
+    /// differ from how the call found it.
+    Failed(ExportFailed),
+}
+
+/// An export made and read back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ExportedToFolder {
+    pub schema_version: u32,
+    /// The folder as given (lossy UTF-8).
+    pub folder: String,
+    pub mode: ExportMode,
+    /// An interrupted export's journal was finished or rolled back first.
+    pub recovered: bool,
+    /// Nothing was written: the folder already held this selection as the
+    /// library has it now (upstream's own check).
+    pub up_to_date: bool,
+    /// The tracks and playlists the folder's libraries hold now.
+    pub tracks: usize,
+    pub playlists: usize,
+    /// Tracks new to the folder, and tracks whose audio changed and was
+    /// copied again.
+    pub tracks_added: usize,
+    pub tracks_updated: usize,
+    /// Tracks whose audio was on the folder already, unchanged, and left.
+    pub reused: usize,
+    /// Of `reused`: library files that already live on the folder, pointed
+    /// at where they are.
+    pub in_place: usize,
+    /// Tracks taken off the folder: the selection no longer holds them.
+    pub removed: usize,
+    /// Playlists new to the folder, and taken off it (folders excluded).
+    pub playlists_added: usize,
+    pub playlists_removed: usize,
+    pub bytes_copied: u64,
+    pub analysis_files: usize,
+    /// Four per image, as rekordbox writes them.
+    pub artwork_files: usize,
+    /// Tracks whose audio was not there to read: left out of the folder and
+    /// of its playlists, as the app's Export Playlist and Track do
+    /// (decision 6, corrected 2026-12-12).
+    pub skipped: Vec<SkippedTrack>,
+    /// Tracks left out because their audio could not be read or copied,
+    /// upstream's `title: reason`.
+    pub failed_tracks: Vec<String>,
+    /// Upstream's warnings: `source-unavailable` (the folder's copy kept,
+    /// as its source is gone) and the rest.
+    pub warnings: Vec<ExportWarning>,
+    /// What the read-back checked.
+    pub read_back: ReadBack,
+    pub elapsed_ms: u64,
+}
+
+/// A selected track left out because its audio was not there to read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SkippedTrack {
+    /// The track's id; `null` when upstream skipped a track the SDK's
+    /// selection did not list as missing (its file went in between).
+    pub id: Option<String>,
+    /// The title, as upstream reports it.
+    pub title: String,
+    /// The stored path (`FolderPath`), as the preview's `missing` gives it;
+    /// `null` with `id`.
+    pub path: Option<String>,
+    /// Where the path map puts `path`, when a pair covers it; never read.
+    pub local_path: Option<String>,
+}
+
+/// One of upstream's warnings about a track (`rbl_export::ExportWarning`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ExportWarning {
+    pub track_id: String,
+    pub title: String,
+    /// Upstream's reason, as it spells it: `source-unavailable`,
+    /// `update-failed`, ...
+    pub reason: String,
+    pub detail: Option<String>,
+}
+
+/// An export declined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ExportRefused {
+    pub schema_version: u32,
+    pub folder: String,
+    pub reason: ExportRefusalReason,
+    pub message: String,
+    /// An interrupted export's journal was finished or rolled back before
+    /// the refusal: the folder changed by that much.
+    pub recovered: bool,
+}
+
+/// An export the caller stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ExportCancelled {
+    pub schema_version: u32,
+    pub folder: String,
+    pub recovered: bool,
+    /// The folder holds an interrupted export's journal: upstream turns
+    /// every failure into a cancel once the flag is set, a failed
+    /// publication's included; the next export finishes or rolls it back.
+    pub recovery_pending: bool,
+    /// What differs on the folder from how the call found it: on a folder
+    /// that had none, upstream's empty `Contents/`, `USBANLZ/` and
+    /// `rekordbox/` folders and its lock file.
+    pub folder_changed: FolderChanges,
+}
+
+/// An export that went wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ExportFailed {
+    pub schema_version: u32,
+    pub folder: String,
+    /// The kind and, for a full folder, a drive error and a folder gone,
+    /// the app's words.
+    pub error: ErrorInfo,
+    /// Whether the folder may differ from how the call found it.
+    pub folder_changed: bool,
+    /// The folder holds an interrupted export's journal; the next export
+    /// finishes or rolls it back.
+    pub recovery_pending: bool,
+    /// The new generation failed upstream's check after publication and the
+    /// previous one is back (upstream's `PreviousLibraryRestored`).
+    pub previous_restored: bool,
+    /// When the failure is the SDK's read-back: what it found. The folder
+    /// then holds an export that did not read back as expected.
+    pub read_back: Option<ReadBack>,
+}
+
+/// What differs on a folder, by path relative to it (`/`-separated).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct FolderChanges {
+    /// Entries that were not there.
+    pub added: Vec<String>,
+    /// Files and links whose type, size or modification time changed.
+    pub changed: Vec<String>,
+    /// Entries no longer there.
+    pub removed: Vec<String>,
+}
+
+impl FolderChanges {
+    /// Nothing differs.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// What the read-back after an export found (`docs/usb-export.md`, *The
+/// read-back*). Every check runs; `problems` names each mismatch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ReadBack {
+    /// Upstream's `verify_databases`: both libraries parse and agree, and
+    /// their track count is the export's.
+    pub databases: CheckState,
+    /// The selection in both libraries: each playlist and folder in its
+    /// place with its entries, each track's fields, audio, analysis and
+    /// cues.
+    pub selection: CheckState,
+    /// How many playlists the folder held that the selection does not name
+    /// (another writer's, a player's), each checked still there with the
+    /// same entries.
+    pub kept_playlists: usize,
+    /// Every entry on the folder that an export does not write.
+    pub other_files: ChangeState,
+    /// No stage and no journal left on the folder.
+    pub leftovers: LeftoverState,
+    /// The `master.db` given (its SHA-256), the selected audio files and
+    /// the share folder's files the selection names (size and time).
+    pub source: ChangeState,
+    /// Each mismatch, in check order; empty when every check passed.
+    pub problems: Vec<ReadBackProblem>,
+}
+
+impl ReadBack {
+    /// Every check passed.
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+/// A check that compares with what was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Ok,
+    Mismatch,
+}
+
+/// A check that something stayed as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeState {
+    Unchanged,
+    Changed,
+}
+
+/// Whether an export left its stage or journal behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftoverState {
+    None,
+    Found,
+}
+
+/// One mismatch the read-back found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ReadBackProblem {
+    pub check: ReadBackCheck,
+    pub detail: String,
+}
+
+/// The read-back's checks, in the order they run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ReadBackCheck {
+    Databases,
+    Selection,
+    KeptPlaylists,
+    OtherFiles,
+    Leftovers,
+    Source,
 }

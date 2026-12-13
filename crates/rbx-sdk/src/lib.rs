@@ -43,7 +43,9 @@
 //! The `usb` module (feature `rekordbox`) is USB export to a folder: the
 //! app's export selection for playlist and track ids (`ExportRequest`),
 //! and its preview (`LibraryCopy::preview_export`), a read that writes
-//! nothing (`docs/usb-export.md`).
+//! nothing; with `write`, the export itself (`export_to_folder`), its
+//! options, progress and outcome types needing `rekordbox` only
+//! (`docs/usb-export.md`).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::missing_errors_doc)]
@@ -144,6 +146,14 @@ pub use tags::{
 };
 #[cfg(feature = "write")]
 pub use tags::{swap_key, write_key};
+#[cfg(feature = "write")]
+pub use usb::export_to_folder;
+#[cfg(feature = "rekordbox")]
+pub use usb::{
+    ChangeState, CheckState, ExportCancelled, ExportFailed, ExportOutcome, ExportProgress,
+    ExportRefused, ExportToFolderOptions, ExportWarning, ExportedToFolder, FolderChanges,
+    LeftoverState, ReadBack, ReadBackCheck, ReadBackProblem, SkippedTrack,
+};
 #[cfg(feature = "rekordbox")]
 pub use usb::{
     ExportMode, ExportPreview, ExportRefusal, ExportRefusalReason, ExportRequest, FolderState,

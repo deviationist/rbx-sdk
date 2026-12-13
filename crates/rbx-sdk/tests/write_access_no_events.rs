@@ -25,6 +25,7 @@ use rbx_sdk::{
 use rbx_sdk::{edit_cue, BeatLoop, CueChange, CuePad, EditCueOptions};
 use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp};
 use rbx_sdk::{edit_playlist, EditPlaylistOptions, NewPlaylistKind, PlaylistChange};
+use rbx_sdk::{export_to_folder, ExportRequest, ExportToFolderOptions};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 fn drain(fd: &rustix::fd::OwnedFd) -> Vec<(ReadFlags, String)> {
@@ -265,6 +266,30 @@ fn write_calls_raise_no_event() {
             let _ = edit_cue(&dir.path().join("master.db"), &change, &options);
             for file in &files {
                 let _ = edit_cue(file, &change, &options);
+            }
+        }
+    }
+    // A read-only export, its folder the watched folder and each file, its
+    // library the folder as a library and each file.
+    for options in [
+        ExportToFolderOptions::default(),
+        ExportToFolderOptions {
+            passphrase: Some("wrong".into()),
+            ..ExportToFolderOptions::default()
+        },
+    ] {
+        for request in [
+            ExportRequest::add(vec!["900002".into()], Vec::new()),
+            ExportRequest::add(Vec::new(), vec!["10000".into()]),
+        ] {
+            let master = dir.path().join("master.db");
+            for folder in std::iter::once(dir.path()).chain(files.iter().map(PathBuf::as_path)) {
+                let _ =
+                    export_to_folder(&master, folder, &request, &options, &mut |_| {}, &|| false);
+                for file in &files {
+                    let _ =
+                        export_to_folder(file, folder, &request, &options, &mut |_| {}, &|| false);
+                }
             }
         }
     }

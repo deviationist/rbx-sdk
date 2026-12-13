@@ -357,3 +357,68 @@ pub fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     walk(dir, dir, &mut out);
     out
 }
+
+/// What one `export_to_folder` call gave, with every progress event.
+#[cfg(feature = "write")]
+pub struct Exported {
+    pub outcome: rbx_sdk::ExportOutcome,
+    pub events: Vec<rbx_sdk::ExportProgress>,
+}
+
+/// The SDK's write of `request` from `lib` to `stick`, allowed to write,
+/// with no cancel and the device list answering "no listed volume"
+/// (`PIONEER`), so no test lists this machine's volumes.
+#[cfg(feature = "write")]
+pub fn write(lib: &UsbLib, stick: &Path, request: &ExportRequest) -> Exported {
+    write_with(lib, stick, request, &write_options(None), &|_| false)
+}
+
+/// The write's options: read-write, the fixture's passphrase, `map`.
+#[cfg(feature = "write")]
+pub fn write_options(map: Option<PathMap>) -> rbx_sdk::ExportToFolderOptions {
+    rbx_sdk::ExportToFolderOptions {
+        access: rbx_sdk::AccessMode::ReadWrite,
+        passphrase: Some(FIXTURE_PASSPHRASE.into()),
+        path_map: map,
+    }
+}
+
+/// [`write`] with its options and a cancel that is asked with the events
+/// seen so far.
+#[cfg(feature = "write")]
+pub fn write_with(
+    lib: &UsbLib,
+    stick: &Path,
+    request: &ExportRequest,
+    options: &rbx_sdk::ExportToFolderOptions,
+    cancel: &dyn Fn(&[rbx_sdk::ExportProgress]) -> bool,
+) -> Exported {
+    no_rekordbox_settings();
+    let events = std::cell::RefCell::new(Vec::new());
+    let outcome = rbx_sdk::testing::with_volume_file_system(None, || {
+        rbx_sdk::export_to_folder(
+            &lib.master,
+            stick,
+            request,
+            options,
+            &mut |p| events.borrow_mut().push(p.clone()),
+            &|| cancel(&events.borrow()),
+        )
+    });
+    Exported {
+        outcome,
+        events: events.into_inner(),
+    }
+}
+
+/// The `exported` outcome, or a panic naming what came instead.
+#[cfg(feature = "write")]
+pub fn exported(outcome: &rbx_sdk::ExportOutcome) -> &rbx_sdk::ExportedToFolder {
+    match outcome {
+        rbx_sdk::ExportOutcome::Exported(done) => {
+            assert!(done.read_back.is_ok(), "{:?}", done.read_back);
+            done
+        }
+        other => panic!("not exported: {other:#?}"),
+    }
+}

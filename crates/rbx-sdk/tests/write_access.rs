@@ -1,6 +1,6 @@
 //! The access mode: a read-only write call (a key write, `add_track`,
 //! `edit_track`, `delete_tracks`, `edit_my_tags`, `reload_tags`,
-//! `edit_playlist`, `edit_cue`) refuses
+//! `edit_playlist`, `edit_cue`, `export_to_folder`) refuses
 //! before it looks at anything. Needs the feature `write`
 //! (`docs/access.md`). What a granted key write does is `tests/key_tag.rs`.
 #![cfg(feature = "write")]
@@ -24,6 +24,10 @@ use rbx_sdk::{edit_my_tags, MyTagEdit, MyTagOp, MyTagsOutcome};
 use rbx_sdk::{
     edit_playlist, EditPlaylistOptions, NewPlaylistKind, PlaylistChange, PlaylistOp,
     PlaylistOutcome, PlaylistRefusalReason,
+};
+use rbx_sdk::{
+    export_to_folder, ExportOutcome, ExportRefusalReason, ExportRequest, ExportToFolderOptions,
+    USB_SCHEMA_VERSION,
 };
 use rbx_sdk::{reload_tags, ReloadOutcome};
 
@@ -96,6 +100,10 @@ fn the_defaults_are_read_only() {
     assert_eq!(DeleteTracksOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(EditPlaylistOptions::default().access, AccessMode::ReadOnly);
     assert_eq!(EditCueOptions::default().access, AccessMode::ReadOnly);
+    assert_eq!(
+        ExportToFolderOptions::default().access,
+        AccessMode::ReadOnly
+    );
 }
 
 /// `add_track` read-only: refused before the target, the local path or the
@@ -861,6 +869,103 @@ fn the_cue_refusal_json_matches_the_documented_shape() {
             "track": "123456789",
             "reason": "read_only_mode",
             "message": MESSAGE,
+        })
+    );
+}
+
+/// `export_to_folder` read-only: refused before the library, the folder,
+/// the ids or the options are looked at, whatever they are (the folder
+/// not there, a file, the library itself as the folder); the callbacks are
+/// never called; nothing changes, the library's folder and the stick's
+/// list as they did, and no lock file is made.
+#[test]
+fn a_read_only_export_refuses_before_looking_at_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = fixture_library(dir.path(), &LibrarySpec::default()).unwrap();
+    let stick = dir.path().join("usb");
+    fs::create_dir(&stick).unwrap();
+    let before = snapshot(&master);
+    let listing = |at: &Path| {
+        let mut names: Vec<_> = fs::read_dir(at)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing(dir.path());
+    let shapes = [
+        ExportToFolderOptions::default(),
+        ExportToFolderOptions {
+            passphrase: Some("wrong".into()),
+            path_map: Some(PathMap::parse("C:/Music=/srv/music").unwrap()),
+            ..ExportToFolderOptions::default()
+        },
+    ];
+    let folders = [
+        stick.clone(),
+        dir.path().join("missing"),
+        master.clone(),
+        dir.path().to_path_buf(),
+        PathBuf::new(),
+    ];
+    let requests = [
+        ExportRequest::add(vec!["900002".into()], Vec::new()),
+        ExportRequest::add(Vec::new(), Vec::new()),
+        ExportRequest::add(vec!["x".into()], vec!["007".into()]),
+    ];
+    for options in &shapes {
+        for folder in &folders {
+            for request in &requests {
+                for source in [master.as_path(), Path::new("missing.db")] {
+                    let out = export_to_folder(
+                        source,
+                        folder,
+                        request,
+                        options,
+                        &mut |p| panic!("progress before the refusal: {p:?}"),
+                        &|| panic!("the cancel was asked before the refusal"),
+                    );
+                    let ExportOutcome::Refused(r) = out else {
+                        panic!("not refused: {} {out:?}", folder.display());
+                    };
+                    assert_eq!(r.reason, ExportRefusalReason::ReadOnlyMode);
+                    assert_eq!(r.message, MESSAGE);
+                    assert_eq!(r.schema_version, USB_SCHEMA_VERSION);
+                    assert_eq!(r.folder, folder.display().to_string());
+                    assert!(!r.recovered);
+                }
+            }
+        }
+    }
+    assert_eq!(snapshot(&master), before, "bytes and stat unchanged");
+    assert_eq!(
+        listing(dir.path()),
+        names,
+        "nothing created beside the library"
+    );
+    assert!(listing(&stick).is_empty(), "no lock file, no folder");
+}
+
+#[test]
+fn the_export_refusal_json_matches_the_documented_shape() {
+    let out = export_to_folder(
+        Path::new("master.db"),
+        Path::new("/work/usb"),
+        &ExportRequest::add(vec!["900002".into()], Vec::new()),
+        &ExportToFolderOptions::default(),
+        &mut |_| {},
+        &|| false,
+    );
+    assert_eq!(
+        serde_json::to_value(&out).unwrap(),
+        serde_json::json!({
+            "status": "refused",
+            "schema_version": 1,
+            "folder": "/work/usb",
+            "reason": "read_only_mode",
+            "message": MESSAGE,
+            "recovered": false,
         })
     );
 }
